@@ -5528,3 +5528,13 @@ may ask, and answering it already is the consent, so confirm's blanket "ask abou
 everything" now skips the `ask` tool (`askNow` in `permission/gate.ts`). It is the only
 exemption, and it's narrow: a user rule of `ask` or `deny` for it still holds, and todo,
 memory and the rest are still confirmed — they change state, a question doesn't.
+
+### The footer counts what the session has spent
+
+The footer carried no absolute token count on purpose: the context figure only has to
+answer "compact now or not". Spend is a different question — what has this cost so far
+— and no ratio answers it, so the meter's `spent.total` (subagents included, kept
+through compaction and seeded from history on resume, the figure `/context` breaks down)
+now sits after the cache rate as `1.2M tokens`. It says `tokens`, not `tok`, so it can't
+be read as the speed next to it, and on a narrow screen it gives way right after the
+speed: it informs, the percentage and cache rate drive decisions.

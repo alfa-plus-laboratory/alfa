@@ -18,7 +18,7 @@ While it works:
   ┆ belongs in parseValue, not in the caller
 › 
 ~/code/parser
-anthropic/claude-opus-5 · ▓▓▓░░░░░ 41% ctx · cache 96% · 48 tok/s
+anthropic/claude-opus-5 · ▓▓▓░░░░░ 41% ctx · cache 96% · 1.2M tokens · 48 tok/s
 ```
 
 The alfa mark on the running line moves while a turn runs: a brightness sweep while
@@ -33,8 +33,8 @@ The pinned rows show the plan's progress (one row, not the checklist), every sub
 yet closed — running, queued, or suspended (finished, and wakeable by the main agent with
 its memory) — and background processes still running. `/agents <id> suspend` stops one
 and keeps it; `/agents <id> kill` removes it for good, `/agents kill` removes them all. The footer shows the context bar, the actual cache hit rate (`/cache-hit`,
-first requests excluded; `—` when unknown) and the latest output speed (`~` while
-estimating). At launch the empty input box shows one tip behind a `tips` label; once
+first requests excluded; `—` when unknown), the tokens this session has spent, subagents
+included, and the latest output speed (`~` while estimating). At launch the empty input box shows one tip behind a `tips` label; once
 the first message is sent the box stays empty.
 
 Consecutive tools:
