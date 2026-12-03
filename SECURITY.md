@@ -40,7 +40,9 @@ Only the latest release. `alfa upgrade` installs it.
 These are documented design limits. A report that goes past them is welcome; one that
 restates them is not a vulnerability.
 
-- Auto mode's classifier is a probabilistic risk screen, not an isolation boundary.
+- Auto mode's classifier is a probabilistic risk screen, not an isolation boundary. The
+  user can turn it off (Settings → Auto classifier, after a warning); auto then runs
+  every operation unreviewed. That is the documented behavior of the switch.
 - The prompt-injection scanner recognizes injections written plainly. It flags them and
   doesn't block anything.
 - The OS sandbox is experimental and off by default. It restricts the filesystem only,

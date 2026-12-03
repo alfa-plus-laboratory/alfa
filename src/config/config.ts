@@ -223,8 +223,10 @@ export interface Config {
    * auto mode's classifier (permission/auto/). `model` unset = use the conversation's
    * model. An object rather than a bare string so a dedicated backend (a System-One
    * classifier such as Jev) can be added beside it without a migration.
+   * `enabled: false` = the user turned it off (Settings → Auto classifier → Off, after a
+   * warning): auto then runs everything unscored. Absent = on; true is never written.
    */
-  classifier?: { model?: string }
+  classifier?: { model?: string; enabled?: boolean }
   providers?: Record<string, ProviderConfig>
   /**
    * Per-folder settings, keyed by the **absolute path of the workspace root**.
@@ -352,7 +354,11 @@ export function loadConfig(path = configPath()): Config {
     const value = source["classifier"] as Record<string, unknown> | null
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path}: "classifier" must be an object like { "model": "provider/model" }.`)
     if (value.model !== undefined && (typeof value.model !== "string" || !value.model.includes("/"))) throw new Error(`${path}: "classifier.model" must be a string like "anthropic/claude-haiku-4-5".`)
-    config.classifier = value.model === undefined ? {} : { model: value.model as string }
+    if (value.enabled !== undefined && typeof value.enabled !== "boolean") throw new Error(`${path}: "classifier.enabled" must be true or false.`)
+    config.classifier = {
+      ...(value.model === undefined ? {} : { model: value.model as string }),
+      ...(value.enabled === false ? { enabled: false } : {}),
+    }
   }
 
   if (source["providers"] !== undefined) {
@@ -714,9 +720,25 @@ export function setDefaultModel(model: string, path = configPath()): void {
 /** undefined = back to "same as the conversation's model" (the key is removed, not blanked) */
 export function rememberClassifierModel(model: string | undefined, path = configPath()): void {
   update(path, (config) => {
-    if (model === undefined) delete config.classifier
-    else config.classifier = { ...config.classifier, model }
+    const { model: _, ...rest } = config.classifier ?? {}
+    // ⚠ Only the model key goes. Deleting the whole object (what this did before
+    //   `enabled` existed) would drop `enabled: false` too, and picking "same as model"
+    //   would silently switch the classifier back on at the next launch
+    setClassifier(config, model === undefined ? rest : { ...rest, model })
   })
+}
+
+/** true removes the key (on is the default); false is what gets written */
+export function rememberClassifierEnabled(enabled: boolean, path = configPath()): void {
+  update(path, (config) => {
+    const { enabled: _, ...rest } = config.classifier ?? {}
+    setClassifier(config, enabled ? rest : { ...rest, enabled: false })
+  })
+}
+
+function setClassifier(config: Config, value: NonNullable<Config["classifier"]>): void {
+  if (Object.keys(value).length === 0) delete config.classifier
+  else config.classifier = value
 }
 
 export function rememberAutoOutsideReads(path = configPath()): void {

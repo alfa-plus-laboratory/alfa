@@ -269,6 +269,25 @@ describe("gate in auto mode", () => {
     expect(gate.disabled("bash")).toBe(false)
   })
 
+  test("★ with the classifier off nothing is scored or blocked, but a deny rule still holds", async () => {
+    const classifier = fixed(scores(0, 3))
+    let on = false, prompts = 0
+    const gate = new PermissionGate(async () => { prompts++; return "once" }, { auto: createAutoDecider({ root: ROOT, classifier: () => classifier, context: noUser, enabled: () => on }) })
+    gate.setMode("auto")
+    gate.setUserRules([{ permission: "bash", pattern: "git push*", action: "deny" }])
+    // More than the pause threshold: off must never trip the confirmation box either
+    for (let i = 0; i < 5; i++) await gate.ask(bash(`rm -rf dir${i}`))
+    await gate.ask({ permission: "webfetch", patterns: ["https://example.com/"] })
+    await expect(gate.ask(bash("git push origin main"))).rejects.toThrow("set to deny")
+    expect(classifier.seen).toEqual([])
+    expect(prompts).toBe(0)
+    expect(gate.listApproved()).toEqual([])
+    // Read per call: switching it back on applies to the very next operation
+    on = true
+    await expect(gate.ask(bash("rm -rf again"))).rejects.toThrow("Blocked by the auto-mode classifier")
+    expect(classifier.seen.length).toBe(1)
+  })
+
   test("a classifier that ignores abort is still bound by the timeout", async () => {
     const hung: Classifier = { id: "hung", score: () => new Promise(() => {}) }
     const decide = createAutoDecider({ root: ROOT, classifier: () => hung, context: noUser, timeoutMs: 5 })

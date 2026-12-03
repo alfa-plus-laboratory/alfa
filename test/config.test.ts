@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { loadAuth, maskKey, removeCredential, saveAuth, setCredential } from "../src/config/auth.ts"
-import { InvalidProviderTypeError, loadConfig, rememberAgentflow, rememberEffort, removeProvider, repairProviderType, saveConfig, setProvider } from "../src/config/config.ts"
+import { InvalidProviderTypeError, loadConfig, rememberAgentflow, rememberClassifierEnabled, rememberClassifierModel, rememberEffort, removeProvider, repairProviderType, saveConfig, setProvider } from "../src/config/config.ts"
 import { FLOW_WINDOW } from "../src/agent/flow.ts"
 import { buildRegistry, defaultModelSpec, resolveProviders } from "../src/llm/setup.ts"
 import { performReset, resetScope } from "../src/cli/reset.ts"
@@ -639,4 +639,18 @@ test("sandbox accepts only an explicit boolean, and the off state persists acros
   expect(loadConfig(conf).sandbox).toBe(false)
   writeFileSync(conf, '{"sandbox":"off"}')
   expect(() => loadConfig(conf)).toThrow("sandbox must be boolean")
+})
+
+test("★ the classifier's off switch survives resetting its model, and turning it on leaves no key behind", () => {
+  // rememberClassifierModel(undefined) used to delete the whole classifier object; with
+  // the switch in that object, "same as model" would quietly turn the classifier back on
+  rememberClassifierModel("local/judge", conf)
+  rememberClassifierEnabled(false, conf)
+  expect(loadConfig(conf).classifier).toEqual({ model: "local/judge", enabled: false })
+  rememberClassifierModel(undefined, conf)
+  expect(loadConfig(conf).classifier).toEqual({ enabled: false })
+  rememberClassifierEnabled(true, conf)
+  expect(loadConfig(conf).classifier).toBeUndefined()
+  writeFileSync(conf, '{"classifier":{"enabled":"no"}}')
+  expect(() => loadConfig(conf)).toThrow("classifier.enabled")
 })

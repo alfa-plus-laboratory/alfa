@@ -6,9 +6,9 @@ import { test, expect } from "bun:test"
 import { settings, type SettingsHost, type SettingsState } from "../src/cli/settings.ts"
 import { InputCancelled } from "../src/cli/secret-input.ts"
 
-const state = (): SettingsState => ({ sandbox: true, limit: { context: 128000, output: 8192 }, model: "local/test", classifier: undefined, permission: "default", trust: "trusted", interface: "zh", reply: "auto", check: true, thinking: false, agentflow: 4, autoCompact: true, theme: "terminal", toolOutput: "compact", animation: "on", reasoning: "preview" })
+const state = (): SettingsState => ({ sandbox: true, limit: { context: 128000, output: 8192 }, model: "local/test", classifier: undefined, classifierOff: false, permission: "default", trust: "trusted", interface: "zh", reply: "auto", check: true, thinking: false, agentflow: 4, autoCompact: true, theme: "terminal", toolOutput: "compact", animation: "on", reasoning: "preview" })
 function host(commands: string[], current = state()): SettingsHost {
-  return { setLimit(limit) { current.limit = limit }, state: () => current, models: () => [current.model], command: async text => { commands.push(text); if (text === "/think on") current.thinking = true }, reload() {}, switch() { return undefined }, rememberBlockedBy: () => undefined, setClassifier(spec) { current.classifier = spec; return undefined }, appearance() {}, access: { list: () => [], add() {}, async revoke() {} } }
+  return { setLimit(limit) { current.limit = limit }, state: () => current, models: () => [current.model], command: async text => { commands.push(text); if (text === "/think on") current.thinking = true }, reload() {}, switch() { return undefined }, rememberBlockedBy: () => undefined, setClassifier(spec) { current.classifier = spec; return undefined }, setClassifierEnabled(on) { current.classifierOff = !on }, appearance() {}, access: { list: () => [], add() {}, async revoke() {} } }
 }
 
 test("opening or cancelling settings triggers no check, compaction or toggle change", async () => {
@@ -97,4 +97,45 @@ test("in auto the sandbox entry and submenu show the saved setting as it is", as
   expect(seen[0]).not.toMatch(/auto/)
   expect(seen[0]).not.toMatch(/^(Off|关闭|オフ)/)
   expect(seen[1]).toBe("on")
+})
+
+test("★ turning the classifier off takes a second, explicit choice; the warning screen starts on keep", async () => {
+  // Off removes auto's only review. If the confirmation screen started on "off", one
+  // Enter too many would do it
+  for (const [answer, off] of [["keep", false], ["off", true]] as const) {
+    const current = state(), said: string[] = [], titles: string[] = []
+    let initial: string | undefined
+    const choices = ["classifier", "off", answer, "back"]
+    await settings({ ask: async () => { throw new Error("must not ask") }, say: text => { said.push(text) }, choose: async (title, items, first) => {
+      titles.push(title)
+      if (items.some(item => item.value === "keep")) initial = first
+      return choices.shift()!
+    } }, host([], current))
+    expect(initial).toBe("keep")
+    expect(current.classifierOff).toBe(off)
+    // The warning names concrete operations, and comes before the confirmation
+    expect(said[0]).toContain("git push")
+    expect(titles.length).toBe(4)
+  }
+})
+
+test("picking a classifier model while it is off turns it back on; cancelling the warning changes nothing", async () => {
+  const current = { ...state(), classifierOff: true }
+  let shown: string | undefined
+  const choices = ["classifier", "same", "back"]
+  await settings({ ask: async () => { throw new Error("must not ask") }, say() {}, choose: async (_title, items, first) => {
+    if (items.some(item => item.value === "off") && items.some(item => item.value === "same")) shown = first
+    if (items.some(item => item.value === "classifier")) expect(items.find(item => item.value === "classifier")?.current).toBe(current.classifierOff ? "Off" : "Same as model")
+    return choices.shift()!
+  } }, host([], current))
+  expect(shown).toBe("off")
+  expect(current.classifierOff).toBe(false)
+
+  const untouched = state(), steps = ["classifier", "off"]
+  await settings({ ask: async () => { throw new Error("must not ask") }, say() {}, choose: async () => {
+    const next = steps.shift()
+    if (next === undefined) throw new InputCancelled()
+    return next
+  } }, host([], untouched))
+  expect(untouched.classifierOff).toBe(false)
 })

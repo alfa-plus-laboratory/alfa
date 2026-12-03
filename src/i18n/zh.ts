@@ -226,6 +226,8 @@ export const zh: Catalog = {
   agentflowConfirmWarning:
     "当前为 confirm 模式，多个子 agent 会分别请求授权。如无此需要，请先运行 /permission auto",
   agentflowBanner: (running: number, total: number) => `agentflow 开着 —— 最多 ${total} 个子 agent,同时 ${running} 个`,
+  classifierOffBanner: "auto 分类器已关闭 —— auto 模式下所有操作都不经审查直接执行 · /settings",
+  modeAutoUnreviewed: "auto · 分类器已关",
 
   askSomethingElse: "其他（自行输入）…",
 

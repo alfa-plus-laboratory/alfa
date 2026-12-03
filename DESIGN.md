@@ -4875,6 +4875,22 @@ block asks them for. The backend interface has a System-One classifier's shape (
 the LLM backend uses the conversation's model unless Settings → Auto classifier names
 another.
 
+**The classifier can be turned off, behind a warning.** Settings → Auto classifier →
+Off first prints what it costs — deleting, pushing, installing, sending data, reading
+secrets all run unscored, and a mistake or an injected instruction goes straight
+through — then asks again with the cursor on "keep it on". Off is saved
+(`classifier.enabled: false`), so it is never silent afterwards: a red banner line at
+every launch, in every mode (Shift-Tab is one key from auto), and `auto · classifier off`
+in red in the status line instead of the plain mode name. The model learns it from
+runtime_state `autoClassifier`, and the safety block hands one question back for that
+case: an irreversible, expensive step the user did not plainly ask for. Deny rules, the
+saved sandbox setting and the first-outside-read question are outside the decider and
+stay. Picking a classifier model turns it back on. The criterion: turning off auto's only
+review takes two deliberate choices and is visible for as long as it lasts. The
+asymmetry: the user who wanted it (a disposable container, a classifier model that keeps
+failing) pays one extra screen once; the user who didn't loses nothing to one Enter too
+many.
+
 **Resize discards the cursor ledger, not the unfinished answer.** Terminal reflow
 makes the previous frame's row count untrustworthy. Erasing by that count can corrupt
 the display indefinitely; the earlier assumption that one more frame repairs ghosts was

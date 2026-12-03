@@ -78,6 +78,7 @@ import {
   rememberThinking,
   rememberEffort,
   rememberClassifierModel,
+  rememberClassifierEnabled,
   setDefaultModel,
   InvalidProviderTypeError,
   type LanguageConfig,
@@ -682,6 +683,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    * conversation's own model, followed through /model switches.
    */
   let classifierSpec = config.classifier?.model
+  /** Settings → Auto classifier → Off; see permission/auto/index.ts */
+  let classifierOn = config.classifier?.enabled !== false
   const classifierModel = (): { spec: string; ref: ModelRef } =>
     classifierSpec ? { spec: classifierSpec, ref: parseModelRef(classifierSpec) } : { spec: model.spec, ref: model.ref }
   const llmClassifier = createLLMClassifier({ stream: request => stream(registry, request), model: classifierModel, onUsage: tokens => meter.bill(tokens) })
@@ -705,6 +708,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     auto: createAutoDecider({
       root,
       classifier: () => llmClassifier,
+      enabled: () => classifierOn,
       execution: input => {
         const sessionId = input.sessionID ?? session.id
         const parent = typeof input.metadata?.job === "string" ? subagents.parentOf(input.metadata.job) : undefined
@@ -863,7 +867,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     buildSystem({
       template: target.info.promptTemplate,
       profile: target.info.promptProfile,
-      runtime: runtimeSnapshot(access, gate.permissionMode, sshAccess.list()),
+      runtime: runtimeSnapshot(access, gate.permissionMode, sshAccess.list(), classifierOn),
       cwd,
       root,
       model: target.spec,
@@ -1048,7 +1052,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     createToolContext(
       {
         access,
-        runtime: () => runtimeSnapshot(access, gate.permissionMode, sshAccess.list()),
+        runtime: () => runtimeSnapshot(access, gate.permissionMode, sshAccess.list(), classifierOn),
         ssh: async (input, signal, onProgress) => {
           if (gate.permissionMode === "auto") await gate.ask({ permission: "ssh", patterns: [input.host], metadata: { ...input, workdir: cwd, ...(options.subagent ? { job: options.subagent } : {}) }, signal, callID: call.callID, sessionID })
           return runSsh(input, { access: sshAccess, auto: () => gate.permissionMode === "auto", prompt: request => askPermission({ ...request, callID: call.callID }), signal, cwd, onProgress, ...(options.subagent ? { owner: options.subagent } : {}) })
@@ -2177,6 +2181,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         rememberClassifierModel(next)
         return undefined
       },
+      classifierEnabled: () => classifierOn,
+      setClassifierEnabled: (on) => {
+        classifierOn = on
+        // Not saved = still in force for this session, like the other remember* calls
+        try { rememberClassifierEnabled(on) } catch {}
+      },
     },
     check: {
       command: () => checker?.command,
@@ -2700,6 +2710,10 @@ interface InteractiveDeps {
      * nothing changed. undefined = follow the conversation's model again
      */
     setClassifier(spec: string | undefined): string | undefined
+    /** false = auto runs everything unscored (Settings → Auto classifier → Off) */
+    classifierEnabled(): boolean
+    /** Takes effect on the next operation and is saved */
+    setClassifierEnabled(on: boolean): void
   }
   /** Auto check before wrapping up (see agent/check.ts). Read/written by `/check` */
   check: {
@@ -2876,6 +2890,9 @@ function banner(deps: InteractiveDeps): void {
     if (trustState === "concerns") danger(line, line)
     else warn(line, line)
   }
+  // ★ The same rule at its strongest: the classifier switch is saved, and with it off auto
+  //   runs everything unscored. Shown in every mode, since Shift-Tab is one key from auto
+  if (!deps.models.classifierEnabled()) danger(t.classifierOffBanner, t.classifierOffBanner)
   // Remembered allows must be announced at startup. They make some tool calls **stop
   // asking you**, which is exactly "invisible automation" — who approved it last time, and
   // what, is forgotten within a week
@@ -4562,6 +4579,7 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
     onCancel: () => deps.interrupt(),
     onExit: done,
     mode: () => deps.gate.permissionMode,
+    unreviewed: () => !deps.models.classifierEnabled(),
     setMode: (mode) => deps.setMode(mode),
   })
   deps.trust.onChange(() => shell.paint())
@@ -4613,9 +4631,10 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
           },
           rememberBlockedBy: () => deps.models.rememberBlockedBy(),
           setClassifier: spec => deps.models.setClassifier(spec),
+          setClassifierEnabled: on => deps.models.setClassifierEnabled(on),
           models: () => deps.models.choices(),
           setLimit: limit => deps.models.setLimit(limit),
-          state: () => ({ sandbox: deps.access.sandboxEnabled, limit: deps.models.limit(), model: deps.spec(), classifier: deps.models.classifier(), permission: deps.gate.permissionMode, trust: deps.trust.state(), interface: deps.language.interface, reply: deps.language.reply, check: deps.check.enabled(), thinking: deps.thinking(), effort: deps.effort(), agentflow: deps.agentflow(), autoCompact: deps.autoCompact(), theme: currentTheme(), toolOutput, animation, reasoning: reasoningDisplay }),
+          state: () => ({ sandbox: deps.access.sandboxEnabled, limit: deps.models.limit(), model: deps.spec(), classifier: deps.models.classifier(), classifierOff: !deps.models.classifierEnabled(), permission: deps.gate.permissionMode, trust: deps.trust.state(), interface: deps.language.interface, reply: deps.language.reply, check: deps.check.enabled(), thinking: deps.thinking(), effort: deps.effort(), agentflow: deps.agentflow(), autoCompact: deps.autoCompact(), theme: currentTheme(), toolOutput, animation, reasoning: reasoningDisplay }),
           appearance: (key, value) => {
             const config = loadConfig()
             config.appearance = { ...config.appearance, [key]: value }

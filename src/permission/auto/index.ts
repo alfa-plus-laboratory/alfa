@@ -18,6 +18,19 @@
  * ★ No approval is remembered. Each call is scored on its own evidence, so leaving auto
  *   leaves nothing behind, and a "yes" from the user counts because it is in the
  *   history the next score reads, not because a grant was written somewhere.
+ *
+ * ── The classifier can be turned off ──
+ * Settings → Auto classifier → Off, behind a warning the user has to get past (the
+ * cursor starts on "keep it on"). Off means every operation the fast path would have
+ * sent here runs unscored: no classifier call, no block, so the gate's pause after
+ * repeated blocks never trips either. What stays is outside this file: deny rules
+ * (checked by the gate before it gets here), the saved OS sandbox setting and the first
+ * outside-the-workspace read question (security/access.ts). Someone running alfa inside
+ * a disposable box, or whose classifier model keeps failing, would otherwise have to
+ * leave auto and answer prompts all day.
+ * ⚠ `enabled` is read per call, not captured: the switch takes effect on the next
+ *   operation, including ones from subagents already running. Off never skips the
+ *   cancellation check in the gate — that sits before this decider.
  */
 import type { AgentExecutionContext } from "../../llm/types.ts"
 import type { AskInput } from "../../tool/types.ts"
@@ -43,10 +56,13 @@ export function createAutoDecider(options: {
   /** The user's side of the evidence, read fresh for every decision */
   context(input: AskInput): Pick<ClassifierState, "user" | "delegatedTask">
   execution?(input: AskInput): Partial<AgentExecutionContext>
+  /** false = the user turned the classifier off; everything runs unscored. Absent = on */
+  enabled?(): boolean
   timeoutMs?: number
 }): AutoDecider {
   return async (input) => {
     if (isFastPath(input, options.root)) return { allow: true }
+    if (options.enabled?.() === false) return { allow: true }
     let classifier: Classifier | undefined
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined

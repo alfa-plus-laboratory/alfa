@@ -91,7 +91,7 @@ While it works, the line above the input shows what it's doing (thinking, writin
 
 ## Permissions
 
-alfa works on its own by default (`auto`). Reads and edits in the workspace just happen; anything else goes past a classifier that weighs how clearly you asked for it against what it could cost. Something risky you didn't ask for goes back to alfa to find another way, or to ask you. Reaching outside the workspace asks you first; `/access` manages what you've granted.
+alfa works on its own by default (`auto`). Reads and edits in the workspace just happen; anything else goes past a classifier that weighs how clearly you asked for it against what it could cost. Something risky you didn't ask for goes back to alfa to find another way, or to ask you. Reaching outside the workspace asks you first; `/access` manages what you've granted. If you'd rather run without the classifier (in a throwaway container, say), `/settings` → Auto classifier can turn it off after a warning.
 
 If you'd rather approve things yourself, Shift-Tab switches to `default` (workspace reads and edits go through, the rest asks you) or `confirm` (everything asks you).
 

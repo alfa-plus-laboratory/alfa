@@ -63,6 +63,11 @@ export interface ShellDeps {
   concern?(): boolean
   /** Permission mode. If not wired, nothing is shown and shift-tab does nothing */
   mode?(): PermissionMode
+  /**
+   * auto's classifier is off. Shown in red in place of the mode label for as long as it
+   * holds: the banner said so once, but a session runs for hours
+   */
+  unreviewed?(): boolean
   setMode?(mode: PermissionMode): void | Promise<void>
   onSubmit(text: string): void
   /**
@@ -420,7 +425,8 @@ export class Shell {
   private statusLine(width: number): string {
     const bits: string[] = []
     const mode = this.deps.mode?.()
-    if (mode && mode !== "default") bits.push(theme.dim(modeInfo(mode).label))
+    if (mode === "auto" && this.deps.unreviewed?.()) bits.push(theme.red(t.modeAutoUnreviewed))
+    else if (mode && mode !== "default") bits.push(theme.dim(modeInfo(mode).label))
     if (this.queued.length > 0) bits.push(theme.dim(t.queuedStatus(this.queued.length)))
     if (!this.busy) bits.push(theme.dim(t.plainExitHint))
     const left = "  " + bits.join(theme.dim(" · "))

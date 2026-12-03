@@ -228,6 +228,8 @@ export const ja: Catalog = {
   agentflowConfirmWarning:
     "権限モードが confirm です — 十数件のサブエージェントが十数個の確認を並べます。それが望みでなければ先に /permission auto を",
   agentflowBanner: (running: number, total: number) => `agentflow オン — 最大 ${total} 件、同時に ${running} 件`,
+  classifierOffBanner: "auto 分類器オフ —— auto モードではすべての操作が審査なしで実行されます · /settings",
+  modeAutoUnreviewed: "auto · 分類器オフ",
 
   askSomethingElse: "どれも違う。自分で書く…",
 

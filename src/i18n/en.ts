@@ -321,6 +321,10 @@ export const en = {
     "permission mode is confirm — a dozen subagents will queue up a dozen prompts in front of you. /permission auto first, unless that is what you want",
   /** Startup banner. You can forget what was saved, you can't forget what's on screen */
   agentflowBanner: (running: number, total: number) => `agentflow on — up to ${total} subagents, ${running} at once`,
+  /** Startup banner, same reason: Settings → Auto classifier → Off is saved */
+  classifierOffBanner: "auto classifier off — in auto, every operation runs without review · /settings",
+  /** Status line while auto runs with the classifier off; replaces the plain mode label */
+  modeAutoUnreviewed: "auto · classifier off",
 
   // ─────────────────────────────────────────── It asks you something (see tool/ask.ts)
   askSomethingElse: "something else…",

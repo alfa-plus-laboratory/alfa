@@ -27,6 +27,8 @@ export interface SettingsState {
   model: string
   /** auto mode's classifier model; undefined = same as the conversation's */
   classifier: string | undefined
+  /** The user turned the classifier off; auto runs everything unscored */
+  classifierOff: boolean
   permission: string
   trust: string
   interface: string
@@ -51,6 +53,8 @@ export interface SettingsHost {
   rememberBlockedBy(): string | undefined
   /** A returned sentence = not changed. undefined = same as the conversation's model */
   setClassifier(spec: string | undefined): string | undefined
+  /** Saved, and in force from the next operation */
+  setClassifierEnabled(on: boolean): void
   state(): SettingsState
   setLimit(limit: { context: number; output: number }): void
   models(): string[]
@@ -84,7 +88,7 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
         { value: "thinking", label: tr("Thinking", "扩展思考", "思考"), current: enabled(s.thinking) },
         { value: "effort", label: tr("Reasoning effort", "推理强度", "推論の深さ"), current: s.effort ?? tr("Provider default", "厂商默认", "プロバイダー既定"), description: tr("How hard the model thinks. Subagents follow it unless their task says otherwise.", "模型思考的深度。子代理默认跟随，除非任务另行指定。", "モデルが考える深さ。サブエージェントもタスクで指定がなければこれに従います。") },
         { value: "permission", label: tr("Permissions", "权限模式", "権限モード"), current: s.permission },
-        { value: "classifier", label: tr("Auto classifier", "auto 分类器", "auto 分類器"), current: s.classifier ?? tr("Same as model", "同主模型", "モデルと同じ"), description: tr("The model that scores risky operations in auto mode.", "auto 模式下给有风险的操作打分的模型。", "auto モードで危険な操作を採点するモデル。") },
+        { value: "classifier", label: tr("Auto classifier", "auto 分类器", "auto 分類器"), current: s.classifierOff ? tr("Off", "关闭", "オフ") : s.classifier ?? tr("Same as model", "同主模型", "モデルと同じ"), description: tr("The model that scores risky operations in auto mode, or off.", "auto 模式下给有风险的操作打分的模型，也可以关闭。", "auto モードで危険な操作を採点するモデル。オフにもできます。") },
         { value: "access", label: tr("External paths", "外部目录访问", "外部パス"), current: String(host.access.list().length) },
         { value: "trust", label: tr("Project trust", "项目信任", "プロジェクトの信頼"), current: s.trust },
         { value: "interface", label: tr("Interface language", "界面语言", "表示言語"), current: s.interface },
@@ -118,17 +122,8 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
             }
           }
         }
-      } else if (choice === "classifier") {
-        const items = host.models().map(value => entry(value, value, value === s.classifier ? tr("Current classifier", "当前分类器", "現在の分類器") : undefined))
-        const picked = await menu(form, tr("Auto classifier model", "auto 分类器模型", "auto 分類器のモデル"), [entry("same", tr("Same as model", "同主模型", "モデルと同じ"), tr("Follows the conversation's model, including /model switches.", "跟随当前对话的模型，包括 /model 切换。", "会話のモデルに従います（/model の切り替えを含む）。")), ...items, entry("manual", tr("Enter model ID…", "手动输入模型 ID…", "モデル ID を入力…")), back()], s.classifier ?? "same")
-        if (picked !== "back") {
-          const spec = picked === "same" ? undefined : picked === "manual" ? (await form.ask("provider/model")).trim() || undefined : picked
-          if (picked === "manual" && spec === undefined) continue
-          const error = host.setClassifier(spec)
-          if (error) form.say(error)
-          else form.say(spec ? tr(`Auto classifier: ${spec}`, `auto 分类器：${spec}`, `auto 分類器: ${spec}`) : tr("Auto classifier follows the conversation's model.", "auto 分类器跟随主模型。", "auto 分類器は会話のモデルに従います。"))
-        }
-      } else if (choice === "limits") {
+      } else if (choice === "classifier") await classifierMenu(form, host, s)
+      else if (choice === "limits") {
         form.say(tr("Token budget used by alfa; it does not increase the provider's actual capacity. Blank keeps the current value.", "这是 alfa 使用的 token 预算，不会提高服务商实际支持的上限。留空保留当前值。", "alfa の token 予算です。サービス側の能力は変わりません。空欄は現在値を保持。"))
         const context = (await form.ask(tr(`Context tokens [${s.limit.context}]`, `上下文窗口 token 数 [${s.limit.context}]`, `コンテキスト token 数 [${s.limit.context}]`))).trim()
         const output = (await form.ask(tr(`Maximum output tokens [${s.limit.output}]`, `最大输出 token 数 [${s.limit.output}]`, `最大出力 token 数 [${s.limit.output}]`))).trim()
@@ -175,6 +170,52 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
     } catch (error) { if (!(error instanceof InputCancelled)) form.say(error instanceof Error ? error.message : String(error)) }
     if (page === "model") return
   }
+}
+
+/**
+ * The classifier's model, or off.
+ *
+ * ★ Off goes through a second screen that spells out what it costs, with the cursor on
+ *   "keep it on": one Enter too many must not be what removes auto's only review. The
+ *   warning names the concrete operations (delete, push, send data, read secrets) rather
+ *   than "risky operations", which reads like boilerplate and gets skipped.
+ * Picking any model, or "same as model", while it is off turns it back on: choosing who
+ * scores is a request for scoring. Turning it off keeps the chosen model, so turning it
+ * on again doesn't make the user pick it twice.
+ */
+async function classifierMenu(form: Form, host: SettingsHost, s: SettingsState): Promise<void> {
+  const items = host.models().map(value => entry(value, value, value === s.classifier ? tr("Current classifier", "当前分类器", "現在の分類器") : undefined))
+  const picked = await menu(form, tr("Auto classifier", "auto 分类器", "auto 分類器"), [
+    entry("same", tr("Same as model", "同主模型", "モデルと同じ"), tr("Follows the conversation's model, including /model switches.", "跟随当前对话的模型，包括 /model 切换。", "会話のモデルに従います（/model の切り替えを含む）。")),
+    ...items,
+    entry("manual", tr("Enter model ID…", "手动输入模型 ID…", "モデル ID を入力…")),
+    entry("off", tr("Off — no review", "关闭 —— 不审查", "オフ —— 審査なし"), tr("auto runs every operation without scoring it. You'll be warned first.", "auto 模式下所有操作都不打分直接执行。会先警告你。", "auto モードですべての操作を採点せずに実行します。先に警告が出ます。")),
+    back(),
+  ], s.classifierOff ? "off" : s.classifier ?? "same")
+  if (picked === "back") return
+  if (picked === "off") {
+    if (s.classifierOff) return
+    form.say(tr(
+      "With the classifier off, auto runs every operation without review: deleting files, git push, installs, sending data over the network, reading secrets. Nothing is scored and nothing is blocked, so a mistake by the model, or instructions hidden in a web page or file, goes straight through.\nDeny rules, the OS sandbox setting and the question before the first read outside the workspace still apply. Only do this where the damage stays contained, such as a throwaway container or VM.",
+      "关闭分类器后，auto 模式下的所有操作都不经审查直接执行：删除文件、git push、安装依赖、通过网络发送数据、读取密钥。不打分，也不拦截，所以模型犯的错、网页或文件里藏的指令，都会直接生效。\ndeny 规则、OS 沙盒设置、首次读取工作区外文件前的询问仍然有效。只建议在出了事也能兜住的环境里这样做，比如一次性的容器或虚拟机。",
+      "分類器をオフにすると、auto モードではすべての操作が審査なしで実行されます：ファイル削除、git push、インストール、ネットワーク経由のデータ送信、シークレットの読み取り。採点もブロックもされないため、モデルの誤りや、Web ページ・ファイルに隠された指示もそのまま通ります。\ndeny ルール、OS サンドボックス設定、ワークスペース外を初めて読む前の確認は引き続き有効です。被害が閉じ込められる環境（使い捨てのコンテナや VM など）でのみ使ってください。",
+    ))
+    const confirmed = await menu(form, tr("Turn off the auto classifier?", "确定关闭 auto 分类器？", "auto 分類器をオフにしますか？"), [
+      entry("keep", tr("Keep it on", "保持开启", "オンのままにする")),
+      entry("off", tr("Turn it off", "关闭", "オフにする"), tr("Saved. The startup banner and status line show it while it's off.", "会保存。关闭期间启动横幅和状态栏会一直提示。", "保存されます。オフの間は起動バナーとステータス行に表示されます。")),
+    ], "keep")
+    if (confirmed !== "off") { form.say(tr("Auto classifier stays on.", "auto 分类器保持开启。", "auto 分類器はオンのままです。")); return }
+    host.setClassifierEnabled(false)
+    form.say(tr("Auto classifier off. Turn it back on in /settings → Auto classifier.", "auto 分类器已关闭。可在 /settings → auto 分类器 重新开启。", "auto 分類器をオフにしました。/settings → auto 分類器 で再びオンにできます。"))
+    return
+  }
+  const spec = picked === "same" ? undefined : picked === "manual" ? (await form.ask("provider/model")).trim() || undefined : picked
+  if (picked === "manual" && spec === undefined) return
+  const error = host.setClassifier(spec)
+  if (error) { form.say(error); return }
+  if (s.classifierOff) host.setClassifierEnabled(true)
+  const on = s.classifierOff ? tr("Auto classifier on. ", "auto 分类器已开启。", "auto 分類器をオンにしました。") : ""
+  form.say(on + (spec ? tr(`Auto classifier: ${spec}`, `auto 分类器：${spec}`, `auto 分類器: ${spec}`) : tr("Auto classifier follows the conversation's model.", "auto 分类器跟随主模型。", "auto 分類器は会話のモデルに従います。")))
 }
 
 async function providers(form: Form, host: SettingsHost, addModels = false): Promise<void> {
