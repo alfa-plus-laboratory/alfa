@@ -2,6 +2,19 @@
 
 User-visible changes per release, starting with 0.12.20.
 
+## 0.19.2
+
+**The auto classifier can be turned off, after a warning.**
+
+- `/settings` → Auto classifier has a new Off entry. Choosing it first spells out what
+  you give up: in auto, deleting files, pushing, installing, sending data and reading
+  secrets all run without review. Then it asks again, with the cursor on "keep it on".
+  Meant for places where the damage stays contained, such as a throwaway container.
+- While it is off, the startup banner says so in red and the status line shows
+  `auto · classifier off`. Deny rules, the OS sandbox setting and the question before
+  the first read outside the workspace still apply. Picking any classifier model turns
+  it back on. The setting is saved as `"classifier": {"enabled": false}` in config.json.
+
 ## 0.19.1
 
 **A model picked from `/model` is remembered.**
