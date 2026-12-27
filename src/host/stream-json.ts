@@ -147,7 +147,8 @@ export type ErrorKind = (typeof KINDS)[number]
 export function errorKind(error: { name?: string; message: string; statusCode?: unknown; kind?: string }): ErrorKind {
   const { message } = error
   const known = (KINDS as readonly string[]).includes(error.kind ?? "") ? error.kind as ErrorKind : undefined
-  if (known && known !== "unknown") return known
+  // These two only say who was at fault. The text may say more: a model that isn't there
+  if (known && !["unknown", "invalid_request", "server_error"].includes(known)) return known
   const status = typeof error.statusCode === "number" ? error.statusCode : Number(/\b(?:HTTP|status(?: code)?|error)[ :]*([45]\d\d)\b/i.exec(message)?.[1] ?? 0)
   const says = (pattern: RegExp) => pattern.test(message)
   if (error.name === "ContextOverflowError" || says(/context (?:length|window|size)|maximum context|exceeds? the (?:available )?context|too many tokens|prompt is too long/i)) return "context_overflow"
@@ -161,7 +162,7 @@ export function errorKind(error: { name?: string; message: string; statusCode?: 
   if (status === 529 || status === 503 || says(/overloaded|service unavailable/i)) return "overloaded"
   if (status >= 500 || says(/internal server error|bad gateway/i)) return "server_error"
   if (status >= 400 || says(/invalid request|bad request/i)) return "invalid_request"
-  return "unknown"
+  return known ?? "unknown"
 }
 
 export function errorLine(uuid: string, kind: ErrorKind, text: string, time: number): Line {

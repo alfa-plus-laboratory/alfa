@@ -10,6 +10,7 @@
  * can redraw a whole block at any moment without accumulating state of its own. delta is
  * just a fast path offered along the way.
  */
+import type { LLMErrorKind } from "../llm/errors.ts"
 import type { AssistantMessage, Part, StepFinishPart, ToolPart, UserMessage } from "../session/schema.ts"
 
 export type UIEvent =
@@ -29,7 +30,7 @@ export type UIEvent =
   | { type: "message.restart"; message: AssistantMessage }
   | { type: "step.finish"; part: StepFinishPart }
   /** Retrying. attempt is the one that just failed. */
-  | { type: "retry"; attempt: number; maxAttempts: number; delayMs: number; message: string }
+  | { type: "retry"; attempt: number; maxAttempts: number; delayMs: number; message: string; kind?: LLMErrorKind }
   | { type: "error"; error: Error }
   /** History is being folded into a summary; between two rounds of a turn if midTurn */
   | ({ type: "compaction.start" } & CompactionInfo)

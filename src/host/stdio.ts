@@ -776,7 +776,7 @@ export class Driver {
         // A server that is off is tried for minutes. The outcome comes as a line of its own
         this.send({
           type: "system", subtype: "api_retry", attempt: event.attempt, max_retries: event.maxAttempts - 1, retry_delay_ms: Math.round(event.delayMs),
-          error_status: null, error: errorKind({ message: event.message }),
+          error_status: null, error: errorKind(event),
         })
         break
       case "compaction.start":

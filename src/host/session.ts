@@ -1114,6 +1114,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
             maxAttempts: info.maxAttempts,
             delayMs: info.delayMs,
             message: info.error.message.split("\n")[0] ?? "request failed",
+            kind: info.kind,
           }),
       }),
   })

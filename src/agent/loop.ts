@@ -35,6 +35,7 @@ import {
   type ReasoningEffort,
   type Tokens,
 } from "../llm/types.ts"
+import { storedError } from "../llm/errors.ts"
 import { findLeakedCalls } from "../llm/leaked-calls.ts"
 import { MAX_STEPS, maxStepsPrompt } from "../prompt/max-steps.ts"
 import { newMessageID } from "../session/id.ts"
@@ -621,7 +622,7 @@ export class Loop {
    */
   private closeShell(message: AssistantMessage, finish: "error" | "interrupted", error: Error): void {
     message.finish = finish
-    if (finish === "error") message.error = { name: error.name, message: error.message }
+    if (finish === "error") message.error = storedError(error)
     message.timeCompleted = Date.now()
     this.deps.store.upsertMessage(message)
     this.deps.emitter.emit({ type: "message.end", message })

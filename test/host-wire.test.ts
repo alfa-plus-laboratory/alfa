@@ -156,6 +156,8 @@ test.each([
 
 test("the kind an error came with beats its wording", () => {
   expect(errorKind({ message: "HTTP 500", kind: "model_loading" })).toBe("model_loading")
+  expect(errorKind({ message: "The model `m` does not exist", kind: "invalid_request" })).toBe("model_not_found")
+  expect(errorKind({ message: "Something about the arguments", kind: "invalid_request" })).toBe("invalid_request")
   // Not one that hosts know
   expect(errorKind({ message: "HTTP 500", kind: "timeout" })).toBe("server_error")
 })

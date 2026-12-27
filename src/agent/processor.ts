@@ -19,6 +19,7 @@
  * with no result, and from then on **every** request gets a 400. See the top of
  * to-model-messages.ts.
  */
+import { storedError } from "../llm/errors.ts"
 import { ContextOverflowError, type LLMEvent, type ModelInfo, type ResponsesTextMetadata, type Tokens } from "../llm/types.ts"
 import {
   type AssistantMessage,
@@ -392,7 +393,7 @@ export class Processor {
     if (reason === "interrupted" || reason === "discarded") this.message.finish = reason
     else if (failed) this.message.finish = "error"
     else this.message.finish = this.finishReason ?? "unknown"
-    if (failed) this.message.error = { name: failed.name, message: failed.message }
+    if (failed) this.message.error = storedError(failed)
     this.store.upsertMessage(this.message)
     this.store.touchSession(this.message.sessionID)
     this.emitter.emit({ type: "message.end", message: this.message })

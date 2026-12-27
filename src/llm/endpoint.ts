@@ -21,6 +21,8 @@ export function isPrivateAddress(baseURL: string): boolean {
   if (!host) return false
   // A name without a dot is only known to this network: a compose service, a machine in the LAN
   if (!host.includes(".") && !host.includes(":")) return true
+  // Endings that only a router or a private network gives out
+  if (/\.(?:lan|home|ts\.net)\.?$/.test(host)) return true
   const reach = classifyHostname(host)
   // "blocked" is 0.0.0.0 and link-local: nothing a web page may point at, but fine in a config
   return reach === "local" || reach === "blocked"

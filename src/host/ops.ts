@@ -12,6 +12,8 @@ import { loadAuth, removeCredential, setCredential } from "../config/auth.ts"
 import { loadConfig, saveConfig, type Config, type ModelConfig, type ProviderConfig, type ProviderType } from "../config/config.ts"
 import { MIN_CONTEXT } from "../agent/limits.ts"
 import { uiText } from "../i18n/index.ts"
+import { DiscoverError, discoverEndpoint, type DiscoveredEndpoint } from "../llm/discover.ts"
+import { isLocalEndpoint } from "../llm/endpoint.ts"
 import { parseModelRef } from "../llm/registry.ts"
 import { buildRegistry, defaultModelSpec, resolveProviders, type ResolvedProvider } from "../llm/setup.ts"
 import { CheckpointStore } from "../session/checkpoint-store.ts"
@@ -19,7 +21,6 @@ import { TokensSchema, type AssistantMessage } from "../session/schema.ts"
 import { Store, type SessionRow } from "../session/store.ts"
 import { redact, registerSecret } from "../util/redact.ts"
 import { dataDir } from "../util/xdg.ts"
-import { lookAtServer, ModelServerError, type ModelServer } from "./model-server.ts"
 import { agentTaskID, sessionUUID, wireUsage } from "./stream-json.ts"
 import { agentCalls, agentPages, databasePath, readPage, transcriptPath } from "./transcript.ts"
 
@@ -44,6 +45,10 @@ class OpError extends Error {
 
 type Op = (args: Args, version: string) => unknown
 
+/** A code the host has words for, and what is behind it */
+const said = (error: unknown): string =>
+  error instanceof DiscoverError ? `${error.code}: ${error.message}` : error instanceof OpError ? error.message : `failed: ${error instanceof Error ? error.message : String(error)}`
+
 const OPS: Record<string, Op> = {
   probe: (_args, version) => probe(version),
   discover, configure,
@@ -61,7 +66,7 @@ export async function hostCommand(argv: readonly string[], version: string): Pro
   try {
     answer = { ok: true, data: await op(await readArgs(), version) }
   } catch (error) {
-    answer = { ok: false, error: redact(error instanceof OpError || error instanceof ModelServerError ? error.message : `failed: ${error instanceof Error ? error.message : String(error)}`) }
+    answer = { ok: false, error: redact(said(error)) }
   }
   await new Promise<void>((resolve) => process.stdout.write(`${JSON.stringify(answer)}\n`, () => resolve()))
   return answer.ok ? 0 : 1
@@ -108,33 +113,25 @@ async function probe(version: string): Promise<unknown> {
     return { ...known, error: redact((error as Error).message) }
   }
   const result = { ...known, configured: true, context: info.limit.context, context_source: info.limitSource ?? "default", vision: info.images ?? null }
-  if (!provider?.baseURL || !isOwnServer(provider)) return result
+  if (!provider?.baseURL || !isLocalEndpoint(provider)) return result
   // The server knows better what it runs with than a number somebody typed. It may be off
   // now, and that is no reason to call alfa unconfigured
   try {
-    const { models } = await lookAtServer({ ...serverOf(provider), timeoutMs: PROBE_LOOK_MS })
+    const { models } = await discoverEndpoint({ ...serverOf(provider), timeoutMs: PROBE_LOOK_MS })
     const model = models.find((one) => one.id === modelID)
     if (model?.context && !(result.context_source === "config" && result.context <= model.context)) Object.assign(result, { context: model.context, context_source: "server" })
     if (model?.vision !== null && model?.vision !== undefined && provider.models?.[modelID]?.images === undefined) result.vision = model.vision
     if (!model && models.length > 0) result.error = `model_not_found: ${modelID}`
   } catch (error) {
-    result.error = redact((error as Error).message)
+    result.error = redact(said(error))
   }
   return result
 }
 
 const serverOf = (provider: ResolvedProvider) => ({
-  type: provider.type, baseURL: provider.baseURL!,
-  ...(provider.apiKey && !provider.noKey ? { apiKey: provider.apiKey } : {}), ...(provider.keyHeader ? { keyHeader: provider.keyHeader } : {}),
+  type: provider.type, baseURL: provider.baseURL!, apiKey: provider.noKey ? "" : provider.apiKey ?? "",
+  ...(provider.keyHeader ? { keyHeader: provider.keyHeader } : {}), ...(provider.local !== undefined ? { local: provider.local } : {}),
 })
-
-/** A server of the user's own, where a look costs nobody anything */
-function isOwnServer(provider: Pick<ResolvedProvider, "type" | "noKey" | "local" | "baseURL">): boolean {
-  if (provider.type !== "openai-chat") return false
-  if (provider.noKey || provider.local) return true
-  const host = URL.parse(provider.baseURL ?? "")?.hostname ?? ""
-  return !host.includes(".") || /^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)|\.(?:local|lan|internal|home|home\.arpa|ts\.net|localhost)$/.test(host) || host.startsWith("[")
-}
 
 /** An address may carry a password or a token of its own */
 function withoutSecrets(address: string): string {
@@ -159,7 +156,7 @@ function providerArgs(raw: Args): { type: ProviderType; baseURL: string; key: st
 /** Never with a stored key: the address is from outside, and it would be sent there */
 async function discover(args: Args): Promise<unknown> {
   const { type, baseURL, key } = providerArgs(args)
-  const found = await lookAtServer({ type, baseURL, ...(key ? { apiKey: key } : {}) })
+  const found = await discoverEndpoint({ type, baseURL, apiKey: key })
   return { base_url: found.baseURL, server: found.server, models: found.models, latency_ms: found.latencyMs }
 }
 
@@ -192,12 +189,12 @@ async function configure(args: Args): Promise<unknown> {
   const useKey = key || (keep ? auth[id]?.apiKey ?? "" : "")
 
   // Asked before anything is written: the answer decides which address and window to store
-  let server: ModelServer | undefined, warning: string | null = null
+  let server: DiscoveredEndpoint | undefined, warning: string | null = null
   try {
-    server = await lookAtServer({ type, baseURL: typed, ...(useKey ? { apiKey: useKey } : {}), ...(sameAddress && before?.keyHeader ? { keyHeader: before.keyHeader } : {}), timeoutMs: 5_000 })
+    server = await discoverEndpoint({ type, baseURL: typed, apiKey: useKey, ...(raw["local"] === true ? { local: true } : {}), ...(sameAddress && before?.keyHeader ? { keyHeader: before.keyHeader } : {}), timeoutMs: 5_000 })
   } catch (error) {
     // It may be switched off right now. What was typed is stored, and the caller is told
-    warning = (error as Error).message
+    warning = said(error)
   }
   const served = server?.models.find((one) => one.id === model)
   if (server && !served && server.models.length > 0) warning = `model_not_found: ${model}`

@@ -88,6 +88,7 @@ describe("what counts as local", () => {
     expect(chat("https://gpu.example.com/v1", { noKey: true })).toBe(true)
     expect(chat("https://gpu.example.com/v1", { local: true })).toBe(true)
     expect(chat("http://127.0.0.1:4000/v1", { local: false })).toBe(false)
+    for (const host of ["gpu.lan", "box.home", "box.tail1234.ts.net"]) expect([host, chat(`http://${host}:8080/v1`)]).toEqual([host, true])
     expect(isLocalEndpoint({ type: "anthropic", baseURL: "http://127.0.0.1:8080/v1" })).toBe(false)
   })
 })

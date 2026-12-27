@@ -150,6 +150,12 @@ export function errorKind(error: unknown): LLMErrorKind {
   return "unknown"
 }
 
+/** As it is kept with the message it ended */
+export function storedError(error: Error): { name: string; message: string; kind?: LLMErrorKind } {
+  const kind = errorKind(error)
+  return { name: error.name, message: error.message, ...(kind === "unknown" ? {} : { kind }) }
+}
+
 /** Whether, and how patiently, to ask again. `passing` = the usual backoff */
 export function classify(error: unknown): FailureClass {
   if (chain(error).some((link) => link instanceof ContextOverflowError)) return "never"

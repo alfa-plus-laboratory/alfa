@@ -274,7 +274,8 @@ export const AssistantMessageSchema = z.object({
   modelID: z.string(),
   /** 'stop' | 'tool-calls' | 'length' | 'content-filter' | 'error' | 'other' */
   finish: z.string().optional(),
-  error: z.object({ name: z.string(), message: z.string() }).optional(),
+  /** `kind` is an LLMErrorKind, where the failure was that of a request */
+  error: z.object({ name: z.string(), message: z.string(), kind: z.string().optional() }).optional(),
   cost: z.number().default(0),
   tokens: TokensSchema.optional(),
   timeCreated: z.number(),
