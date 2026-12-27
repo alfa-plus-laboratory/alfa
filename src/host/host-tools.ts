@@ -51,7 +51,10 @@ export async function hostTools(request: HostToolsRequest, send: HostMessenger, 
         return (await rpc("tools/list", {}, { timeoutMs: HANDSHAKE_TIMEOUT_MS }))["tools"]
       })()
       const tools = (Array.isArray(listed) ? listed.map(record) : []).filter((one) => typeof one["name"] === "string")
-      const infos = tools.map((one) => ({ ...one, inputSchema: one["inputSchema"] ?? { type: "object", properties: {} } }) as unknown as McpToolInfo)
+      const infos = tools.map((one) => ({
+        ...one, inputSchema: one["inputSchema"] ?? { type: "object", properties: {} },
+        ...(record(one["_meta"])["anthropic/alwaysLoad"] === true ? { alwaysLoad: true } : {}),
+      }) as unknown as McpToolInfo)
       const pictures = new Map<string, Array<{ mediaType: string; data: string }>>()
       const defs = toToolDefs(server, infos, {
         async call(name, args, options) {

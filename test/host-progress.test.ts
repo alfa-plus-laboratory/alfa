@@ -1,6 +1,5 @@
 /** What a host sees while the model is slow, the window fills up or the server is gone */
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { StubReply } from "./helpers/cli.ts"
 import { blocks, drive, lastText, scripted, type Wire } from "./helpers/driver.ts"
@@ -79,13 +78,13 @@ describe("a full window", () => {
 
   test("inside a turn: the same lines, and the turn still has one result", async () => {
     let round = 0
-    const { bench } = scripted((body): StubReply => round < 6
-      ? { tools: [{ name: "read", args: { filePath: `f${round++}.txt` } }], promptTokens: Math.ceil(JSON.stringify(body).length / 3.6) }
-      : { text: "ALL READ" }, AUTO, LIMIT)
-    for (let at = 0; at < 6; at++) writeFileSync(join(bench.root, `f${at}.txt`), `file ${at} `.padEnd(47, "x").concat("\n").repeat(450))
+    // Its own words fill the window: old results could be set aside without a summary
+    const { bench } = scripted((body): StubReply => round < 8
+      ? { text: `Round ${round}. ${Array.from({ length: 2_500 }, (_, at) => `word${round}${at}`).join(" ")}`, tools: [{ name: "bash", args: { command: `echo ${round++}` } }], promptTokens: Math.ceil(JSON.stringify(body).length / 3.6) }
+      : { text: "ALL DONE" }, AUTO, LIMIT)
     const d = drive(bench)
-    d.user("read every file")
-    expect(await d.result()).toMatchObject({ result: "ALL READ", is_error: false })
+    d.user("go through all of it")
+    expect(await d.result()).toMatchObject({ result: "ALL DONE", is_error: false })
     const boundary = d.lines.findIndex(system("compact_boundary"))
     expect(boundary).toBeGreaterThan(0)
     expect(boundary).toBeLessThan(d.lines.findIndex((line) => line["type"] === "result"))
