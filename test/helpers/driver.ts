@@ -43,6 +43,8 @@ export function scripted(script: (body: any, turn: number) => StubReply | Respon
   const server = stubServer((body) => isTitle(body) ? { text: "A title" } : script(body, turn++))
   const bench = workspace(server, { permission: "default", ...config }, model)
   afterAll(async () => {
+    // Left over by a test that failed. Alive it would write its directory again
+    await Promise.all([...children].map((child) => { child.kill("SIGKILL"); return child.exited }))
     bench.remove()
     await server.stop()
   })
@@ -59,10 +61,14 @@ export async function hostOp(bench: Workspace, name: string, args: unknown = {})
   return JSON.parse(await new Response(child.stdout).text()) as Wire
 }
 
+const children = new Set<Bun.Subprocess>()
+
 export const STREAM = ["--input-format", "stream-json", "--output-format", "stream-json"]
 
 export function drive(bench: Workspace, args: string[] = [], options: { env?: Record<string, string>; first?: string } = {}): DriverProcess {
   const child = bench.spawn([...STREAM, ...args], { keepOpen: true, ...(options.env ? { env: options.env } : {}) })
+  children.add(child)
+  void child.exited.then(() => children.delete(child))
   const lines: Wire[] = [], raw: string[] = []
   let waiters: Array<() => void> = [], over = false
   const stderr = new Response(child.stderr).text()

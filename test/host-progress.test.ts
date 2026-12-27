@@ -36,7 +36,8 @@ test("a slow answer shows as it grows, twice a second at most, and a slow call n
   const d = drive(bench)
   d.user("write the notes")
   await d.result()
-  const partials = d.lines.filter(system("partial")), texts = partials.filter((line) => line["phase"] === "text"), tools = partials.filter((line) => line["phase"] === "tool")
+  // On a busy machine the short answer behind the call has a line too
+  const called = d.lines.findIndex((line) => blocks([line], "tool_use").length > 0), partials = d.lines.slice(0, called).filter(system("partial")), texts = partials.filter((line) => line["phase"] === "text"), tools = partials.filter((line) => line["phase"] === "tool")
   expect(texts.length).toBeGreaterThanOrEqual(2)
   for (const [at, line] of texts.entries()) {
     expect(line["text"]).toStartWith("word0 ")
@@ -48,8 +49,8 @@ test("a slow answer shows as it grows, twice a second at most, and a slow call n
   // The message they are about is the one that comes, and none comes behind it
   const answer = d.lines.findIndex((line) => blocks([line], "text").some((one) => one["text"].startsWith("word0")))
   expect(texts[0]!["message_id"]).toBe(d.lines[answer]!["message"].id)
-  expect(d.lines.findLastIndex((line) => line["phase"] === "text")).toBeLessThan(answer)
-  expect(d.lines.findLastIndex((line) => line["phase"] === "tool")).toBeLessThan(d.lines.findIndex((line) => blocks([line], "tool_use").length > 0))
+  expect(d.lines.indexOf(texts.at(-1)!)).toBeLessThan(answer)
+  expect(d.lines.slice(called).some((line) => line["phase"] === "tool")).toBe(false)
   await d.end()
 })
 
