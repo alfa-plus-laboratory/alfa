@@ -35,6 +35,7 @@ import {
   type ReasoningEffort,
   type Tokens,
 } from "../llm/types.ts"
+import { findLeakedCalls } from "../llm/leaked-calls.ts"
 import { MAX_STEPS, maxStepsPrompt } from "../prompt/max-steps.ts"
 import { newMessageID } from "../session/id.ts"
 import type { AssistantMessage, MessageWithParts, ToolPart } from "../session/schema.ts"
@@ -53,7 +54,7 @@ export interface LoopDeps {
   store: Store
   emitter: Emitter<UIEvent>
   stream: LLMStreamFn
-  /** The model as known now. Without it nothing is known before the first reply, and no room is made before then */
+  /** The model as known now; a server may say more about itself at any request. Without it nothing is known before the first reply, and no room is made before then */
   info?(): ModelInfo
   /** Asked once per run: the list can't change under a turn without the server reading everything again */
   tools(): ToolDef<any>[]
@@ -119,18 +120,6 @@ export interface LoopDeps {
    *   never came for a turn of thirty rounds, for `-p` or for a subagent.
    */
   relieve?(input: RelieveInput): Promise<"freed" | "nothing" | "off">
-  /** The server runs with a smaller window than the model's info says. For the gauge, and for telling the user */
-  windowFound?(model: ModelRef, context: number): void
-  /**
-   * Finds tool calls a model wrote as text. onlyMarkup = there is nothing else in it, and
-   * every call names one of `tools` with arguments it accepts.
-   */
-  leakedCalls?(text: string, tools: readonly ToolDef<any>[]): LeakedCalls
-}
-
-export interface LeakedCalls {
-  calls: Array<{ tool: string; input: unknown }>
-  onlyMarkup: boolean
 }
 
 export interface RelieveInput {
@@ -344,7 +333,7 @@ export class Loop {
       //   with a stream we stopped reading: an error chunk after a complete tool call still
       //   flushes that call, and the tool ran after its part had been closed as "did not run".
       const step = new AbortController()
-      const thinking = circles > 0 || circlesInTurn >= THINKING_OFF_AFTER ? false : input.thinking ? true : undefined
+      const thinking = circles > 0 || circlesInTurn >= THINKING_OFF_AFTER ? false : input.thinking
 
       const request: LLMRequest = {
         execution,
@@ -372,6 +361,7 @@ export class Loop {
         ...(isLastStep ? { activeTools: [] } : {}),
         ...(thinking !== undefined ? { thinking } : {}),
         ...(input.effort && thinking !== false ? { effort: input.effort } : {}),
+        restartable: true,
         abortSignal: AbortSignal.any([input.abortSignal, step.signal]),
       }
 
@@ -401,15 +391,18 @@ export class Loop {
       }
 
       if (failure instanceof ContextOverflowError) {
+        // Calls that did run stay, with their results: the server may notice only behind them
+        // that it had dropped half the prompt
+        const ran = processor?.ran === true
+        if (ran) processor!.cleanup("done")
+        else this.discard(message, processor)
+        info = this.deps.info?.() ?? info
         const told = info?.limit.context ?? Infinity, sent = size?.tokens ?? 0
         // Without a number from the server: what it refused is more than it has
         const found = failure.contextTokens ?? (sent > 0 && sent < told * 0.9 ? sent : undefined)
         if (found !== undefined && found < told) this.windows.set(modelKey(input.model), found)
-        if (failure.contextTokens !== undefined && failure.contextTokens < told) this.deps.windowFound?.(input.model, failure.contextTokens)
         const context = Math.min(told, found ?? Infinity)
         const promptTokens = failure.promptTokens ?? Math.max(sent, Number.isFinite(context) ? context : 0)
-        // Nothing of it was used: the refused attempt leaves no trace in the history
-        this.discard(message, processor)
         const made = shortened ? "nothing" : await relieve("overflow", promptTokens)
         if (input.abortSignal.aborted) {
           interrupted = true
@@ -417,7 +410,7 @@ export class Loop {
         }
         if (made === "freed") {
           shortened = true
-          steps--
+          if (!ran) steps--
           continue
         }
         error = made === "off" || failure.contextTokens === undefined && promptTokens <= context ? describe(failure) : tooSmall(promptTokens, context)
@@ -463,7 +456,7 @@ export class Loop {
         break
       }
 
-      const slip = this.judge(final, tools)
+      const slip = judge(final, tools, known)
       if (slip === undefined) {
         slips.clear()
       } else {
@@ -498,18 +491,6 @@ export class Loop {
     appendUserMessage(this.deps.store, { ...input, ...(first ? { background: this.background(input.sessionID) } : {}) }, this.deps.emitter)
   }
 
-  /** What went wrong with a finished reply, if anything did */
-  private judge(reply: ProcessorOutcome, tools: readonly ToolDef<any>[]): Exclude<RecoveryKind, "repeat" | "thinking"> | undefined {
-    if (reply.tools > 0) return reply.finishReason === "length" ? "cut-call" : undefined
-    // A progress note ends nothing, and the loop goes on by itself (isSettled)
-    if (reply.commentary && reply.text.length === 0) return undefined
-    const leaked = this.deps.leakedCalls
-    if (leaked && (leaked(reply.text, tools).calls.length > 0 || (reply.text.length === 0 && leaked(reply.reasoning, tools).calls.length > 0))) return "leaked-call"
-    if (reply.finishReason === "length") return "truncated"
-    // A refusal by the provider isn't a slip: asking again gets it again
-    return reply.text.length === 0 && reply.finishReason !== "content-filter" ? "empty" : undefined
-  }
-
   /**
    * A reply that is a tool call and nothing else, only written as text, because the server
    * didn't recognise the model's format: run it like any other, permission gate included.
@@ -518,22 +499,18 @@ export class Loop {
    *   file, and then somebody else's words would run. The model is asked to send it again.
    */
   private async runLeaked(reply: ProcessorOutcome, request: LLMRequest, processor: Processor): Promise<void> {
-    if (reply.finishReason === "length" || reply.text.length === 0) return
-    const found = this.deps.leakedCalls?.(reply.text, request.tools)
-    if (!found?.onlyMarkup || found.calls.length === 0) return
-    const calls = found.calls.map(({ tool, input }) => {
-      const def = request.tools.find((one) => one.id === tool)
-      return { def, args: def?.parameters.safeParse(input), input, callID: `text_${crypto.randomUUID()}` }
-    })
-    if (calls.some(({ args }) => !args?.success)) return
+    if (reply.finishReason === "length") return
+    const found = findLeakedCalls({ text: reply.text }, request.tools)
+    if (!found?.alone || found.calls.some((call) => !call.valid)) return
+    const calls = found.calls.map((call) => ({ ...call, callID: `text_${crypto.randomUUID()}` }))
     processor.dropText()
-    for (const { def, input, callID } of calls) processor.handle({ type: "tool-call", callID, tool: def!.id, input })
-    await Promise.all(calls.map(async ({ def, args, callID }) => {
-      const tool = def!.id
+    for (const { tool, input, callID } of calls) processor.handle({ type: "tool-call", callID, tool, input })
+    await Promise.all(calls.map(async ({ tool, input, callID }) => {
+      const def = request.tools.find((one) => one.id === tool)!
       try {
         const ctx = request.makeToolContext({ callID, abortSignal: request.abortSignal })
         ctx.abortSignal.throwIfAborted()
-        const result = await def!.execute(args!.data, ctx)
+        const result = await def.execute(def.parameters.parse(input), ctx)
         ctx.metadata(result.metadata)
         const extra = ctx.nudge?.(tool)
         processor.handle({ type: "tool-result", callID, tool, output: extra ? `${result.output}\n\n${extra}` : result.output })
@@ -641,6 +618,28 @@ export class Loop {
     this.deps.store.upsertMessage(message)
     this.deps.emitter.emit({ type: "message.end", message })
   }
+}
+
+// ─────────────────────────────────────────────── What a reply was worth
+
+/** What went wrong with a finished reply, if anything did */
+function judge(reply: ProcessorOutcome, tools: readonly ToolDef<any>[], info: ModelInfo | undefined): Exclude<RecoveryKind, "repeat" | "thinking"> | undefined {
+  if (reply.tools > 0) return reply.finishReason === "length" ? "cut-call" : undefined
+  // A progress note ends nothing, and the loop goes on by itself (isSettled)
+  if (reply.commentary && reply.text.length === 0) return undefined
+  // A large model with markup in a code block explains it; a small one tries to call something
+  const text = info?.profile === "compact" ? reply.text : withoutCode(reply.text)
+  const leaked = findLeakedCalls({ text, thinking: reply.reasoning }, tools)
+  if (leaked && (!leaked.inThinking || reply.text.length === 0)) return "leaked-call"
+  if (reply.finishReason === "length") return "truncated"
+  // A refusal by the provider isn't a slip: asking again gets it again
+  return reply.text.length === 0 && reply.finishReason !== "content-filter" ? "empty" : undefined
+}
+
+/** Unless code is all there is */
+function withoutCode(text: string): string {
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]+`/g, "").trim()
+  return prose.length > 0 ? prose : text
 }
 
 // ─────────────────────────────────────────────── Exit test

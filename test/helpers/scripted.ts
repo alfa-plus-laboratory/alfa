@@ -23,6 +23,10 @@ export interface Reply {
   finish?: string
   /** Refused, nothing else of it counts */
   error?: Error
+  /** An error behind the reply */
+  late?: Error
+  /** Texts that broke off before this one, each followed by a restart */
+  again?: string[]
   /** Prompt tokens it reports. Default 100 */
   prompt?: number
 }
@@ -48,18 +52,18 @@ export const tool = (id: string, execute: (args: any, ctx: ToolContext) => strin
 })
 
 /** @param script One reply per request; the last one again when it has run out */
-export function scripted(script: Array<Reply | ((request: LLMRequest) => Reply)>, tools: ToolDef<any>[] = [], deps: Partial<LoopDeps> | ((base: { store: Store; emitter: Emitter<UIEvent>; sessionID: string }) => Partial<LoopDeps>) = {}): Scripted {
+export function scripted(script: Array<Reply | ((request: LLMRequest) => Reply)>, tools: ToolDef<any>[] = [], deps: Partial<LoopDeps> | ((base: { store: Store; emitter: Emitter<UIEvent>; sessionID: string }) => Partial<LoopDeps>) = {}, info: ModelInfo = INFO): Scripted {
   const store = new Store(":memory:"), sessionID = newSessionID(), events: UIEvent[] = [], requests: LLMRequest[] = []
   store.createSession(sessionID, "/tmp")
   const emitter = new Emitter<UIEvent>()
   emitter.on((event) => events.push(event))
   const loop = new Loop({
-    store, emitter, info: () => INFO, tools: () => tools, system: () => ["SYSTEM"],
+    store, emitter, info: () => info, tools: () => tools, system: () => ["SYSTEM"],
     makeToolContext: (call) => ({ cwd: "/tmp", root: "/tmp", sessionID, ...call, ask: async () => {}, onProgress: () => {}, metadata: () => {} }),
     stream(request) {
       const entry = script[Math.min(requests.length, script.length - 1)]!
       requests.push(request)
-      return { info: INFO, events: play(typeof entry === "function" ? entry(request) : entry, request, requests.length) }
+      return { info, events: play(typeof entry === "function" ? entry(request) : entry, request, requests.length) }
     },
     ...(typeof deps === "function" ? deps({ store, emitter, sessionID }) : deps),
   })
@@ -75,6 +79,9 @@ export function scripted(script: Array<Reply | ((request: LLMRequest) => Reply)>
 
 async function* play(reply: Reply, request: LLMRequest, index: number): AsyncGenerator<LLMEvent> {
   if (reply.error) throw reply.error
+  for (const text of reply.again ?? []) {
+    yield* [{ type: "step-start" }, { type: "text-start", id: "t" }, { type: "text-delta", id: "t", text }, { type: "restart" }] satisfies LLMEvent[]
+  }
   yield { type: "step-start" }
   if (reply.thinking) {
     yield { type: "reasoning-start", id: "r" }
@@ -103,4 +110,5 @@ async function* play(reply: Reply, request: LLMRequest, index: number): AsyncGen
     }))
   }
   yield { type: "step-finish", finishReason: finish, tokens: { input: reply.prompt ?? 100, output: 10, reasoning: 0, cache: { read: 0, write: 0 } } }
+  if (reply.late) yield { type: "error", error: reply.late }
 }

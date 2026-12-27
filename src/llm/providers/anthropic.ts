@@ -10,8 +10,10 @@
  */
 import { captureProviderRequest } from "../request-metrics.ts"
 import { createAnthropic } from "@ai-sdk/anthropic"
-import type { Provider, ResolvedModel } from "../registry.ts"
-import { clampEffort, DEFAULT_CONTEXT_LIMIT, REASONING_EFFORTS, type ReasoningEffort } from "../types.ts"
+import type { ModelConfig, ModelLimit } from "../../config/config.ts"
+import { chooseProfile, CLAUDE_NAME, decideLimit, type Provider, type ResolvedModel } from "../registry.ts"
+import { HOSTED_PATIENCE, patientFetch } from "../transport.ts"
+import { clampEffort, DEFAULT_CONTEXT_LIMIT, REASONING_EFFORTS, type EffortLevel } from "../types.ts"
 
 /**
  * Known models use the table below; unknown ones fall back to the shared default (see
@@ -92,13 +94,13 @@ export function isOfficialAnthropic(baseURL: string | undefined): boolean {
 interface Generation {
   thinking: "always" | "adaptive" | "budget"
   temperature: boolean
-  effort: readonly ReasoningEffort[]
+  effort: readonly EffortLevel[]
   disabledCapsEffort?: boolean
 }
 
 const ALL_EFFORTS = REASONING_EFFORTS
 /** xhigh arrived with Opus 4.7 */
-const NO_XHIGH: readonly ReasoningEffort[] = ["low", "medium", "high", "max"]
+const NO_XHIGH: readonly EffortLevel[] = ["low", "medium", "high", "max"]
 
 const ALWAYS: Generation = { thinking: "always", temperature: false, effort: ALL_EFFORTS }
 const MODERN: Generation = { thinking: "adaptive", temperature: false, effort: ALL_EFFORTS }
@@ -152,9 +154,9 @@ export function anthropicProvider(
   keyHeader?: string
   id?: string
     /** Candidate models + their windows. See ProviderConfig.models in config.ts */
-    models?: Record<string, { disabled?: boolean; images?: boolean; limit?: { context: number; output: number } }>
+    models?: Record<string, ModelConfig>
     /** This provider's default window. Used only for models that don't set their own */
-    limit?: { context: number; output: number }
+    limit?: ModelLimit
     /** See ModelConfig.images in config.ts. Default yes */
     images?: boolean
   } = {},
@@ -186,12 +188,14 @@ export function anthropicProvider(
      * Which models exist over there, only the config can say: providers.<id>.models.
      */
     models: () => (options.models ? Object.entries(options.models).filter(([, m]) => !m.disabled).map(([id]) => id) : official ? Object.keys(LIMITS) : []),
-    resolve(modelID, { thinking, effort }): ResolvedModel {
+    resolve(modelID, request): ResolvedModel {
+      const thinking = request.thinking === true && request.effort !== "none"
+      const effort = request.effort === "none" ? undefined : request.effort
       if (options.models?.[modelID]?.disabled) throw new Error(`Model disabled: ${modelID}`)
       const client = createAnthropic({
         fetch: Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
           captureProviderRequest("anthropic", id, input, init)
-          return globalThis.fetch(input, init)
+          return patientFetch(input, init, HOSTED_PATIENCE)
         }, { preconnect: globalThis.fetch.preconnect }), apiKey: options.noKey || options.keyHeader ? "" : apiKey!,
         ...(options.keyHeader && apiKey ? { headers: { [options.keyHeader]: options.keyHeader.toLowerCase() === "authorization" ? `Bearer ${apiKey}` : apiKey } } : {}), ...(baseURL ? { baseURL } : {}) })
 
@@ -209,9 +213,13 @@ export function anthropicProvider(
        *   config and nothing happened", with no error — a program that quietly ignores the
        *   user's config is far worse than one that errors.
        */
-      const declared = options.models?.[modelID]?.limit ?? options.limit
-      const known = LIMITS[modelID]
-      const limit = declared ?? known ?? { context: DEFAULT_CONTEXT_LIMIT, output: DEFAULT_OUTPUT }
+      const known = LIMITS[modelID] ?? LIMITS[family(modelID)]
+      const window = decideLimit({
+        configured: { ...options.limit, ...options.models?.[modelID]?.limit },
+        ...(known ? { table: known } : {}),
+        fallback: { context: DEFAULT_CONTEXT_LIMIT, output: DEFAULT_OUTPUT },
+      })
+      const { limit } = window
 
       // See the note above GENERATIONS: only against the official endpoint do we dare
       // trim parameters by generation
@@ -264,13 +272,10 @@ export function anthropicProvider(
         replayReasoning: "signed",
         info: {
           ref: { providerID: id, modelID },
-          limit,
-          // Order must match the order limit is taken in above. `/context` relies on this
-          // field to tell the truth: a gauge that draws a guessed window as a progress bar
-          // is likelier to lead someone to a wrong decision than no gauge at all
-          limitSource: declared ? "config" : known ? "model" : "default",
+          ...window,
+          profile: chooseProfile(options.models?.[modelID]?.profile, { local: false, context: limit.context }),
           supportsThinking: true,
-          promptTemplate: official || /^claude-/i.test(modelID) ? "anthropic" : "default",
+          promptTemplate: official || CLAUDE_NAME.test(modelID) ? "anthropic" : "default",
           // ★ This field describes the convention **as it reaches us**, not the raw
           //   Anthropic API's.
           //

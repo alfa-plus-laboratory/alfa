@@ -47,10 +47,10 @@ test("★ through two turns, a report, slips, a refused call and the step limit"
   expect(requests).toHaveLength(11)
   for (let i = 1; i < requests.length; i++) {
     expect({ request: i, shared: shared(requests[i - 1].messages, requests[i].messages) }).toEqual({ request: i, shared: requests[i - 1].messages.length })
-    // Everything beside the messages, too. How a request says that no tool may be called is up to llm/stream.ts
-    const { messages: _a, tool_choice: _b, tools: before, ...rest } = requests[i - 1], { messages: _c, tool_choice: _d, tools, ...now } = requests[i]
+    // Everything beside the messages too, the tool list first of all: templates write it in front of them
+    const { messages: _a, tool_choice: _b, ...rest } = requests[i - 1], { messages: _c, tool_choice, ...now } = requests[i]
     expect(JSON.stringify(now)).toBe(JSON.stringify(rest))
-    if (i < requests.length - 1) expect(JSON.stringify(tools)).toBe(JSON.stringify(before))
+    expect(tool_choice).toBe(i === requests.length - 1 ? "none" : "auto")
   }
 })
 

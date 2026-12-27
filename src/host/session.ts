@@ -102,7 +102,8 @@ function windowTooSmall(spec: string, info: Pick<ModelInfo, "limit">): string | 
 export async function openSession(options: HostOptions, view: HostView): Promise<HostSession> {
   const { cwd, root } = options
   // First of all what can be refused before anything is open
-  const small = windowTooSmall(options.model.spec, options.model.info)
+  const probed = await options.registry.probe(options.model.spec)
+  const small = windowTooSmall(options.model.spec, probed)
   if (small) throw new ContextTooSmallError(small)
   const tools = registerBuiltins(new ToolRegistry())
   for (const tool of options.tools ?? []) tools.register(tool)
@@ -117,7 +118,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     save(() => saveConfig(next))
     config = next
   }
-  let { config, registry, model } = options
+  let { config, registry } = options
+  let model = { ...options.model, info: probed }
   const reachable = options.reachable !== false
   const invocationStarted = Date.now()
   const usageRecords: UsageRecord[] = []
@@ -136,7 +138,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    *
    * The option is only this run's initial value; without it, the one stored in config.
    */
-  let thinking = options.thinking ?? config.thinking === true
+  // Never chosen is not the same as off: a model that thinks on its own goes on doing so
+  let thinking = options.thinking ?? config.thinking
   /**
    * Reasoning effort. **Mutable** — `/effort` changes it, effective from the next request.
    * undefined = send nothing (each provider's default). Same precedence as thinking: the
@@ -500,7 +503,13 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const subagentSystem = (target?: { spec: string; info: ModelInfo }) => [...buildSystemParts(false, target), subagentBlock()]
 
   /** A task's `model`. Read live: registry and model both change under /model and /setting */
-  const resolveSubagentModel = (raw: string) => resolveTypedModel(registry, raw, model)
+  const resolveSubagentModel = (raw: string) => {
+    const found = resolveTypedModel(registry, raw, model)
+    probeInBackground(found.spec)
+    return found
+  }
+  /** For the models next to the conversation's own: what the server says counts from the next request on */
+  const probeInBackground = (spec: string): void => { void registry.probe(spec).catch(() => {}) }
 
   // ── Trail of background jobs ──
   //
@@ -875,16 +884,6 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     emitter,
     info: () => model.info,
     relieve: relief.relieve,
-    windowFound: (ref, context) => {
-      if (ref.providerID !== model.ref.providerID || ref.modelID !== model.ref.modelID || context >= model.info.limit.context) return
-      model = { ...model, info: { ...model.info, limit: { ...model.info.limit, context }, limitSource: "server" } }
-      meter.retarget(model.info)
-      notice({ tone: "warn", mark: "⌁", text: uiText(
-        `This server runs with a context of ${context} tokens, less than configured.`,
-        `此服务器的上下文只有 ${context} tokens，小于配置值。`,
-        `このサーバーのコンテキストは ${context} トークンで、設定値より小さいです。`,
-      ) })
-    },
     verify: async ({ touched, abortSignal }) => {
       if (!checker || checkOff) return undefined
       if (!worthChecking(checker, touched)) return undefined
@@ -967,8 +966,37 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   // footer is read on every animation frame, and this number only changes once a turn.
   const meter = new ContextMeter(model.info)
   emitter.on((event) => {
+    // What the server said or refused in this step may have changed what is known about it
+    if (event.type === "message.end") adoptInfo(registry.resolve(model.spec).info)
     if (event.type === "step.finish") meter.observe(event.part.tokens)
   })
+  const adoptInfo = (info: ModelInfo): void => {
+    const { context } = model.info.limit
+    model = { ...model, info }
+    if (info.limit.context !== context) {
+      meter.retarget(info)
+      remeasure()
+    }
+    sayWindow()
+  }
+  let saidWindow = ""
+  /** Once per model and window: the configuration promises more than the server has */
+  const sayWindow = (): void => {
+    const { declaredContext, limit } = model.info, said = `${model.spec} ${limit.context}`
+    if (declaredContext === undefined || said === saidWindow) return
+    saidWindow = said
+    notice({ tone: "warn", mark: "⌁", text: uiText(
+      `The server runs ${model.spec} with a window of ${limit.context} tokens, not the configured ${declaredContext}. Using ${limit.context}.`,
+      `服务器以 ${limit.context} tokens 的窗口运行 ${model.spec}，而不是配置的 ${declaredContext}。按 ${limit.context} 使用。`,
+      `サーバーは ${model.spec} を ${limit.context} トークンのウィンドウで実行しています（設定は ${declaredContext}）。${limit.context} を使用します。`,
+    ) })
+  }
+  /** /model and a changed configuration switch at once; what the server says follows */
+  const refreshModel = async (): Promise<void> => {
+    const { spec } = model
+    const info = await registry.probe(spec).catch(() => undefined)
+    if (info && !closing && model.spec === spec) adoptInfo(info)
+  }
 
   /** How much is used now, and by whom. If the provider has reported, its number wins */
   const measure = (): ContextReport =>
@@ -1093,7 +1121,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       ...(input?.id ? { clientID: input.id } : {}),
       ...(options.maxTurns !== undefined ? { maxSteps: options.maxTurns } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
-      ...(thinking ? { thinking: true } : {}),
+      ...(thinking !== undefined ? { thinking } : {}),
       ...(effort ? { effort } : {}),
     })
     turnSignal = run.controller.signal
@@ -1585,7 +1613,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       save(() => rememberPermission(mode))
       gate.setMode(mode)
     },
-    thinking: () => thinking,
+    thinking: () => thinking === true,
     setThinking: (value) => {
       thinking = value
       save(() => rememberThinking(value))
@@ -1646,7 +1674,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         remeasure()
         view.modelsChanged?.(registry.catalog())
       },
-      reload: () => { if (persist) config = loadConfig(); registry = buildRegistry({ config, auth: auth() }); view.modelsChanged?.(registry.catalog()); model = { ...model, info: registry.resolve(model.spec).info }; meter.retarget(model.info); remeasure() },
+      reload: () => { if (persist) config = loadConfig(); registry = buildRegistry({ config, auth: auth() }); view.modelsChanged?.(registry.catalog()); model = { ...model, info: registry.resolve(model.spec).info }; meter.retarget(model.info); remeasure(); void refreshModel() },
       choices: () => registry.catalog(),
       supportsThinking: () => model.info.supportsThinking,
       // The only reason it can't be remembered. The environment variable overrides config
@@ -1673,7 +1701,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         // counted by the previous model
         meter.retarget(info)
         remeasure()
-
+        void refreshModel()
         return undefined
       },
       classifier: () => classifierSpec,
@@ -1687,6 +1715,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           }
         }
         classifierSpec = next
+        if (next !== undefined) probeInBackground(next)
         save(() => rememberClassifierModel(next))
         return undefined
       },
@@ -1783,6 +1812,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   }
 
   view.modelsChanged?.(registry.catalog())
+  sayWindow()
+  if (classifierSpec) probeInBackground(classifierSpec)
   pollMail()
   mailTimer = setInterval(pollMail, 1_000)
   mailTimer.unref?.()

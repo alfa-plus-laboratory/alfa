@@ -94,7 +94,7 @@ export const zh: Catalog = {
   effortHint: "下一次请求起生效；模型不支持该档位时取下方最近的一档",
   effortDefaultHint: "不再发送该参数，各模型按厂商默认值运行",
   effortRemembered: "设置已保存，可用 /effort 再次修改",
-  effortUsage: "/effort，或 /effort low | medium | high | xhigh | max | default",
+  effortUsage: "/effort，或 /effort none | low | medium | high | xhigh | max | default",
   unknownEffort: (value: string) => `"${value}" 不是有效的推理强度`,
   effortLow: "快而省：查找、小改动",
   effortMedium: "日常工作的折中",

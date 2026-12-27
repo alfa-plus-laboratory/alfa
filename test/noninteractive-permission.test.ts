@@ -12,6 +12,8 @@ test("noninteractive approval failure reaches the model as unavailable without r
   const dir = mkdtempSync(join(tmpdir(), "alfa-no-approval-")), root = join(dir, "workspace")
   const bodies: any[] = []
   const server = Bun.serve({ port: 0, async fetch(request) {
+    // A server on this machine is asked for its window first
+    if (request.method !== "POST") return new Response("", { status: 404 })
     const body: any = await request.json(); bodies.push(body)
     const done = body.messages.some((message: any) => message.role === "tool")
     const delta = done ? { content: "Fixture finished." } : { tool_calls: [{ index: 0, id: "call_fixture", type: "function", function: { name: "bash", arguments: JSON.stringify({ command: "printf blocked > marker" }) } }] }

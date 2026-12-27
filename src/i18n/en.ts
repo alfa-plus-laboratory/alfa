@@ -120,7 +120,7 @@ export const en = {
   effortHint: "from the next request — a model that lacks this level gets the nearest one below it",
   effortDefaultHint: "nothing is sent; each model runs at its provider's default",
   effortRemembered: "remembered — /effort changes it",
-  effortUsage: "/effort, or /effort low | medium | high | xhigh | max | default",
+  effortUsage: "/effort, or /effort none | low | medium | high | xhigh | max | default",
   unknownEffort: (value: string) => `"${value}" is not an effort level`,
   effortLow: "quick and cheap — lookups, small edits",
   effortMedium: "a balance for routine work",

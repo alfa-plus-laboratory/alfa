@@ -21,6 +21,12 @@ export type UIEvent =
   | { type: "part.delta"; part: Part; delta: string }
   | { type: "part.end"; part: Part }
   | { type: "tool.state"; part: ToolPart }
+  /** More of a pending call's arguments, as raw JSON text. Only shows that it is growing */
+  | { type: "tool.input"; part: ToolPart; delta: string }
+  /** The server is reading the prompt; `processed` includes the `cached` part */
+  | { type: "prefill"; message: AssistantMessage; processed: number; total: number; cached: number }
+  /** The reply broke off and is asked for again: every part of this message so far is void */
+  | { type: "message.restart"; message: AssistantMessage }
   | { type: "step.finish"; part: StepFinishPart }
   /** Retrying. attempt is the one that just failed. */
   | { type: "retry"; attempt: number; maxAttempts: number; delayMs: number; message: string }

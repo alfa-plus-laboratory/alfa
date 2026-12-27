@@ -33,6 +33,9 @@ export interface ModelRef {
  */
 export const DEFAULT_CONTEXT_LIMIT = 256_000
 
+/** The same for a server on the user's own machine, where a guess of 256k is nearly always wrong */
+export const LOCAL_CONTEXT_LIMIT = 32_768
+
 export interface ModelInfo {
   ref: ModelRef
   /** Context and output budget. Defaults if unknown; see DEFAULT_CONTEXT_LIMIT. */
@@ -85,7 +88,25 @@ export interface ModelInfo {
    * all of it, for models trained to have it. Absent = "loop".
    */
   keepReasoning?: "loop" | "all"
+  /** Runs on the user's own hardware. See isLocalEndpoint in llm/endpoint.ts */
+  local?: boolean
+  /** What answered the probe, for display */
+  server?: ServerKind
+  /** Requests the server works on at once. Absent = it didn't say */
+  slots?: number
+  /**
+   * The effort levels worth offering, lowest first, with "none" where thinking can be turned
+   * off. Absent = nobody knows, offer them all. Empty = none of them would do anything.
+   */
+  efforts?: readonly ReasoningEffort[]
+  /**
+   * The window the configuration claims, set only when the server runs with a smaller one.
+   * `limit` already holds the server's; this is for telling the user once.
+   */
+  declaredContext?: number
 }
+
+export type ServerKind = "llama.cpp" | "vllm" | "sglang" | "ollama" | "lmstudio" | "unknown"
 
 /**
  * How much text and how many tools a model gets. "compact" is for models a small machine
@@ -112,16 +133,16 @@ export interface Sampling {
  * not the same everywhere (high on most Claude models, medium on Opus 5.5), so no
  * level can stand in for it.
  *
- * ⚠ The scale deliberately stops at these five. OpenAI's `none` / `minimal` overlap
- *   with turning thinking off, which already has its own switch (`/think`); a sixth
- *   name that only one protocol understands would be a setting that silently does
- *   nothing on the other two.
+ * "none" is not on the scale: it is the switch that turns thinking off, spelled as an
+ * effort because that is where hosts and other tools put it. Lists that mean "how hard"
+ * (the task tool, /effort) go by REASONING_EFFORTS.
  */
 export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const
-export type ReasoningEffort = (typeof REASONING_EFFORTS)[number]
+export type EffortLevel = (typeof REASONING_EFFORTS)[number]
+export type ReasoningEffort = EffortLevel | "none"
 
 export function isReasoningEffort(value: unknown): value is ReasoningEffort {
-  return typeof value === "string" && (REASONING_EFFORTS as readonly string[]).includes(value)
+  return value === "none" || (typeof value === "string" && (REASONING_EFFORTS as readonly string[]).includes(value))
 }
 
 /**
@@ -131,7 +152,7 @@ export function isReasoningEffort(value: unknown): value is ReasoningEffort {
  * Rounding **down** is the cost-safe direction: someone who asked for xhigh on a model
  * without it gets high, never an unrequested max.
  */
-export function clampEffort(wanted: ReasoningEffort, supported: readonly ReasoningEffort[]): ReasoningEffort | undefined {
+export function clampEffort(wanted: EffortLevel, supported: readonly EffortLevel[]): EffortLevel | undefined {
   const rank = REASONING_EFFORTS.indexOf(wanted)
   for (let i = rank; i >= 0; i--) {
     const level = REASONING_EFFORTS[i]!
@@ -213,11 +234,34 @@ export interface LLMRequest {
    * calls it at the right moment.
    */
   makeToolContext(call: { callID: string; abortSignal: AbortSignal }): ToolContext
-  /** Subset of tools allowed this turn. Empty array = no tool calls. undefined = all. */
+  /**
+   * Subset of tools allowed this turn. undefined = all. Empty array = no tool calls: the tools
+   * stay declared, so the cached prompt still fits, and a call is answered without running.
+   */
   activeTools?: string[]
+  /** true = ask for it, false = turn it off where that is possible, unset = the server's default */
   thinking?: boolean
-  /** Unset = send nothing, the provider's default applies. See ReasoningEffort */
+  /** Unset = send nothing, the provider's default applies. "none" is the same as thinking: false */
   effort?: ReasoningEffort
+  /** Less than the model may write, for a request whose answer is known to be short */
+  maxOutputTokens?: number
+  /** Wins over the model's own settings, field by field */
+  sampling?: Sampling
+  /**
+   * Shape of the answer, for a request without tools. A request, not a guarantee: only sent
+   * where the server is known to take one, so the reader still has to parse defensively.
+   */
+  jsonSchema?: { name: string; schema: Record<string, unknown> }
+  /**
+   * The reader of the events understands "restart". Without it, a reply that breaks off after
+   * its first word is an error: the same text would arrive twice.
+   */
+  restartable?: boolean
+  /**
+   * Asked when the model calls a tool this request doesn't declare. Returns the declared call
+   * that means the same, e.g. the one tool that runs all the deferred ones.
+   */
+  redirectTool?(call: { tool: string; input: unknown }): { tool: string; input: unknown } | undefined
   abortSignal: AbortSignal
 }
 
@@ -232,10 +276,22 @@ export type LLMEvent =
   | { type: "reasoning-end"; id: string; signature?: string }
   /** The model has started emitting this tool call's arguments (not complete yet) */
   | { type: "tool-input-start"; callID: string; tool: string }
+  /** More of the arguments, as raw JSON text. Only for showing that a long call is growing */
+  | { type: "tool-input-delta"; callID: string; text: string }
   /** Arguments complete; the tool is about to run */
   | { type: "tool-call"; callID: string; tool: string; input: unknown }
   | { type: "tool-result"; callID: string; tool: string; output: string }
   | { type: "tool-error"; callID: string; tool: string; error: string }
+  /**
+   * The server is still reading the prompt. `processed` includes the `cached` part. Only from
+   * servers that report it, and always before the first word.
+   */
+  | { type: "prefill"; processed: number; total: number; cached: number }
+  /**
+   * Everything this step sent so far is void, and it begins again: the connection broke before
+   * any tool ran, or the text turned out to be thinking. Only for a request with `restartable`.
+   */
+  | { type: "restart" }
   | { type: "step-start" }
   | { type: "step-finish"; finishReason: string; tokens: Tokens }
   | { type: "error"; error: Error }

@@ -23,7 +23,7 @@ import { LLMRegistry } from "./registry.ts"
 import { anthropicProvider } from "./providers/anthropic.ts"
 import { openAIProvider } from "./providers/openai.ts"
 import { openAICompatProvider } from "./providers/openai-compat.ts"
-import type { Config, ModelConfig, ProviderType } from "../config/config.ts"
+import type { Config, ModelConfig, ModelLimit, ProviderType } from "../config/config.ts"
 import type { AuthStore } from "../config/auth.ts"
 import { readEnv } from "../env/vars.ts"
 
@@ -43,7 +43,7 @@ export interface ResolvedProvider {
   type: ProviderType
   apiKey?: string
   baseURL?: string
-  limit?: { context: number; output: number }
+  limit?: ModelLimit
   /** See ProviderConfig.replayReasoning in config.ts. Only meaningful for openai-chat */
   replayReasoning?: boolean
   /** See ModelConfig.images in config.ts */
@@ -149,6 +149,7 @@ export function buildRegistry(input: SetupInput = {}): LLMRegistry {
         : openAICompatProvider({
             ...common,
             ...(provider.replayReasoning !== undefined ? { replayReasoning: provider.replayReasoning } : {}),
+            ...(provider.local !== undefined ? { local: provider.local } : {}),
           }),
     )
   }

@@ -232,6 +232,12 @@ export class EndlessWatch {
   /** @param thinkingChars Longest stretch of thinking in one reply. Infinity = no limit */
   constructor(private readonly thinkingChars: number = Infinity) {}
 
+  /** The reply began again */
+  reset(): void {
+    this.text.clear()
+    this.unread = this.thought = 0
+  }
+
   /** @returns true when it is time to stop reading */
   add(kind: "text" | "reasoning", delta: string): boolean {
     if (kind === "reasoning") {

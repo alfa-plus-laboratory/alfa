@@ -1,0 +1,56 @@
+/**
+ * What a refusal teaches about the next request.
+ *
+ * Which fields and which effort names a server takes, and how much it leaves for the reply,
+ * often only shows when it says no. Such an error is not the user's to solve, and waiting
+ * doesn't solve it either: the same request with one thing changed goes through.
+ */
+import { isRecord } from "../util/record.ts"
+import { explain, messageOf, statusOf, toError } from "./errors.ts"
+import { effortRank, learn, serverFacts } from "./probe.ts"
+import { OPTIONAL_FIELDS } from "./tuning.ts"
+import { ContextOverflowError } from "./types.ts"
+
+/** Less than this isn't a reply. The prompt itself is what is too long then */
+const MIN_REPLY = 512
+
+/** undefined = nothing to change, the error stands */
+export function adjust(failure: unknown, sent: { baseURL?: string; modelID: string }): { maxOutput?: number } | undefined {
+  const error = toError(failure), { baseURL, modelID } = sent
+  const overflow = explain(error)
+  if (overflow instanceof ContextOverflowError) {
+    const { promptTokens, contextTokens } = overflow
+    if (contextTokens === undefined) return undefined
+    if (baseURL !== undefined) learn(baseURL, modelID, { context: contextTokens })
+    const room = promptTokens === undefined ? 0 : contextTokens - promptTokens
+    return room >= MIN_REPLY ? { maxOutput: room - 16 } : undefined
+  }
+  if (baseURL === undefined) return undefined
+
+  const status = statusOf(error), text = messageOf(error), body = requestBody(error)
+  if (!body || (status !== 400 && status !== 422 && status !== 500)) return undefined
+  const facts = serverFacts(baseURL, modelID)
+
+  const effort = body["reasoning_effort"]
+  if (typeof effort === "string" && /reasoning[ _.]?effort/i.test(text)) {
+    const levels = [...new Set(text.toLowerCase().match(/\b(off|none|minimal|low|medium|high|xhigh|max)\b/g) ?? [])]
+      .filter((one) => one !== effort)
+      .toSorted((a, b) => effortRank(a) - effortRank(b))
+    // The same answer again: the name doesn't come from us
+    if (facts?.effortLevels?.join() === levels.join()) return undefined
+    learn(baseURL, modelID, { effortLevels: levels })
+    return {}
+  }
+
+  if (status === 500) return undefined
+  const named = [...OPTIONAL_FIELDS, ...(text.includes("max_completion_tokens") ? (["max_tokens"] as const) : [])]
+    .filter((field) => field in body && new RegExp(`\\b${field}\\b`).test(text) && !facts?.refuses?.includes(field))
+  if (named.length === 0) return undefined
+  learn(baseURL, modelID, { refuses: [...(facts?.refuses ?? []), ...named] })
+  return {}
+}
+
+function requestBody(error: Error): Record<string, unknown> | undefined {
+  const body = (error as { requestBodyValues?: unknown }).requestBodyValues
+  return isRecord(body) ? body : undefined
+}

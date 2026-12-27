@@ -195,6 +195,7 @@ export function createCompactor(options: CompactOptions): CompactFn {
         // have the least room to spare
         tools: [],
         activeTools: [],
+        restartable: true,
         // The answer has a fixed shape, and thinking would eat the room a small window has
         ...(profile === "compact" ? { thinking: false } : {}),
         makeToolContext: () => {

@@ -19,7 +19,7 @@
  * with no result, and from then on **every** request gets a 400. See the top of
  * to-model-messages.ts.
  */
-import type { LLMEvent, ModelInfo, Tokens, ResponsesTextMetadata } from "../llm/types.ts"
+import { ContextOverflowError, type LLMEvent, type ModelInfo, type ResponsesTextMetadata, type Tokens } from "../llm/types.ts"
 import {
   type AssistantMessage,
   type Part,
@@ -159,8 +159,14 @@ export class Processor {
         this.emitter.emit({ type: "tool.state", part })
         break
       }
+      case "tool-input-delta": {
+        const part = this.tools.get(event.callID)
+        if (part) this.emitter.emit({ type: "tool.input", part, delta: event.text })
+        break
+      }
       case "tool-call": {
         const part = this.openTool(event.callID, event.tool)
+        part.tool = event.tool
         this.toolCalls++
         part.state = { status: "running", input: event.input, time: { start: Date.now() } }
         this.save(part)
@@ -195,6 +201,13 @@ export class Processor {
         this.emitter.emit({ type: "tool.state", part })
         break
       }
+
+      case "prefill":
+        this.emitter.emit({ type: "prefill", message: this.message, processed: event.processed, total: event.total, cached: event.cached })
+        break
+      case "restart":
+        this.restart()
+        break
 
       // ── step ──
       case "step-start": {
@@ -232,7 +245,8 @@ export class Processor {
 
       case "error":
         this.error = event.error
-        this.emitter.emit({ type: "error", error: event.error })
+        // The loop makes room and asks again; only if that fails is it news
+        if (!(event.error instanceof ContextOverflowError)) this.emitter.emit({ type: "error", error: event.error })
         break
     }
   }
@@ -266,6 +280,25 @@ export class Processor {
       this.save(part)
       this.emitter.emit({ type: "tool.state", part })
     }
+  }
+
+  /** No tool has run yet, so nothing but the parts themselves has to go */
+  private restart(): void {
+    for (const part of [...this.text.values(), ...this.reasoning.values()]) this.emitter.emit({ type: "part.end", part })
+    this.text.clear()
+    this.reasoning.clear()
+    this.tools.clear()
+    this.written = []
+    this.toolCalls = 0
+    // The same words again aren't a reply that goes round in circles
+    this.watch?.reset()
+    this.store.clearParts(this.message.id)
+    this.emitter.emit({ type: "message.restart", message: this.message })
+  }
+
+  /** A call has run, so this reply can't be taken back any more */
+  get ran(): boolean {
+    return this.started.size > 0
   }
 
   toolStarted(callID: string): void {
@@ -348,10 +381,12 @@ export class Processor {
 
     this.message.timeCompleted = now
     this.message.tokens = this.contextTokens
+    // The loop goes on behind a reply whose calls ran, although its prompt was too long
+    const failed = reason === "done" && this.ran && this.error instanceof ContextOverflowError ? undefined : this.error
     if (reason === "interrupted" || reason === "discarded") this.message.finish = reason
-    else if (this.error) this.message.finish = "error"
+    else if (failed) this.message.finish = "error"
     else this.message.finish = this.finishReason ?? "unknown"
-    if (this.error) this.message.error = { name: this.error.name, message: this.error.message }
+    if (failed) this.message.error = { name: failed.name, message: failed.message }
     this.store.upsertMessage(this.message)
     this.store.touchSession(this.message.sessionID)
     this.emitter.emit({ type: "message.end", message: this.message })

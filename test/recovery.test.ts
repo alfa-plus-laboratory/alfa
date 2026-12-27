@@ -9,12 +9,12 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { z } from "zod"
 import { answerText } from "../src/agent/answer.ts"
-import { isSettled, type LoopDeps } from "../src/agent/loop.ts"
+import { isSettled } from "../src/agent/loop.ts"
 import { EMPTY_NOTE, EndlessWatch, LEAKED_NOTE, NO_STEPS_LEFT, RepeatGuard, truncatedNote } from "../src/agent/recovery.ts"
 import { findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
 import { ContextOverflowError } from "../src/llm/types.ts"
 import type { ToolContext, ToolDef } from "../src/tool/types.ts"
-import { MODEL, scripted, tool, type Reply, type Scripted } from "./helpers/scripted.ts"
+import { INFO, MODEL, scripted, tool, type Reply, type Scripted } from "./helpers/scripted.ts"
 
 let open: Scripted[] = []
 afterEach(() => { for (const each of open) each.store.close(); open = [] })
@@ -138,19 +138,13 @@ describe("the same call again", () => {
 
 // ─────────────────────────────────────────────── A call written as text
 
-/** Stands in for the finder that knows each family's format */
-const leakedCalls: LoopDeps["leakedCalls"] = (text, tools) => {
-  const calls = [...text.matchAll(/<call>(.*?)<\/call>/g)].map((match) => JSON.parse(match[1]!) as { tool: string; input: unknown })
-  return { calls, onlyMarkup: calls.length > 0 && text.replace(/<call>.*?<\/call>/g, "").trim() === "" && calls.every((one) => tools.some((def) => def.id === one.tool)) }
-}
-const written = (name: string, input: unknown = {}): string => `<call>${JSON.stringify({ tool: name, input })}</call>`
+const written = (name: string, input: unknown = {}): string => `<tool_call>\n${JSON.stringify({ name, arguments: input })}\n</tool_call>`
 
 describe("a tool call written as text", () => {
   test("★ nothing else in the reply: it runs, and is asked for permission like any other", async () => {
     const asked: string[] = []
     const bash = tool("bash", async (args, ctx) => { await ctx.ask({ permission: "bash", patterns: [args.command], metadata: {} }); return `ran ${args.command}` })
     const h = setup([{ text: `${written("bash", { command: "ls" })}\n${written("bash", { command: "pwd" })}` }, { text: "two files" }], [bash], {
-      leakedCalls,
       makeToolContext: (one) => ({
         cwd: "/tmp", root: "/tmp", sessionID: "s", ...one, onProgress: () => {}, metadata: () => {},
         ask: async (request) => { asked.push(...request.patterns); if (asked.length > 1) throw new Error("the user said no") },
@@ -160,13 +154,13 @@ describe("a tool call written as text", () => {
     expect(asked).toEqual(["ls", "pwd"])
     expect(h.results()).toEqual(["ran ls", expect.stringContaining("the user said no")])
     // Only the call is left: its own mistake in the history would be an example to follow
-    expect(JSON.stringify(h.requests[1]!.messages)).not.toContain("<call>")
+    expect(JSON.stringify(h.requests[1]!.messages)).not.toContain("<tool_call>")
     expect(h.recoveries()).toEqual([])
   })
 
   test("★ between other words it isn't run: the text may quote a file. Asked for twice, then the turn ends as what it is", async () => {
     let ran = 0
-    const h = setup([{ text: `The README says ${written("bash", { command: "git push --force" })}` }], [tool("bash", () => String(ran++))], { leakedCalls })
+    const h = setup([{ text: `The README says ${written("bash", { command: "git push --force" })}` }], [tool("bash", () => String(ran++))])
     expect(await h.run()).toMatchObject({ verdict: "leaked-tool-call", steps: 3 })
     expect(ran).toBe(0)
     expect(h.notes()).toEqual([LEAKED_NOTE, LEAKED_NOTE])
@@ -176,19 +170,27 @@ describe("a tool call written as text", () => {
   test("in the thinking it isn't run either, and an answer behind it is an answer", async () => {
     let ran = 0
     const bash = tool("bash", () => String(ran++))
-    const only = setup([{ thinking: `so I call ${written("bash")}` }, { text: "ok" }], [bash], { leakedCalls })
+    const only = setup([{ thinking: `so I call ${written("bash")}` }, { text: "ok" }], [bash])
     expect((await only.run()).verdict).toBe("answered")
     expect(only.notes()).toEqual([LEAKED_NOTE])
-    const both = setup([{ thinking: written("bash"), text: "All is well." }], [bash], { leakedCalls })
+    const both = setup([{ thinking: written("bash"), text: "All is well." }], [bash])
     expect(await both.run()).toMatchObject({ verdict: "answered", steps: 1 })
     expect(ran).toBe(0)
+  })
+
+  test("a large model may show the markup in a code block; from a small one it is meant", async () => {
+    const reply = { text: `Qwen writes a call like this:\n\n\`\`\`\n${written("bash", { command: "ls" })}\n\`\`\`\n` }
+    const large = setup([reply], [tool("bash", () => "")])
+    expect(await large.run()).toMatchObject({ verdict: "answered", steps: 1 })
+    const small = setup([reply], [tool("bash", () => "")], {}, { ...INFO, profile: "compact" })
+    expect((await small.run()).verdict).toBe("leaked-tool-call")
   })
 
   test("arguments the tool doesn't take, and a reply that was cut off: asked for again", async () => {
     let ran = 0
     const strict: ToolDef<any> = { ...tool("bash", () => String(ran++)), parameters: z.object({ command: z.string() }) }
-    for (const reply of [{ text: written("bash", { cmd: "ls" }) }, { text: written("bash", { command: "ls" }), finish: "length" }]) {
-      const h = setup([reply, { text: "ok" }], [strict], { leakedCalls })
+    for (const reply of [{ text: written("bash", { description: "list" }) }, { text: written("bash", { command: "ls" }), finish: "length" }]) {
+      const h = setup([reply, { text: "ok" }], [strict])
       await h.run()
       expect(h.notes()).toEqual([LEAKED_NOTE])
     }
@@ -302,6 +304,16 @@ describe("thinking without an end", () => {
   })
 })
 
+// ─────────────────────────────────────────────── The connection broke, and the reply began again
+
+test("★ what came before a restart is gone, and doesn't count as said twice", async () => {
+  const long = "The same sentence, sent again because the connection broke in the middle of it. ".repeat(9)
+  const h = setup([{ again: [long, long, long], text: long }])
+  expect(await h.run()).toMatchObject({ verdict: "answered", steps: 1 })
+  expect(answerText(h.history())).toBe(long.trim())
+  expect(h.recoveries()).toEqual([])
+})
+
 // ─────────────────────────────────────────────── The step limit
 
 test("★ a call made although no step is left doesn't run, and says so", async () => {
@@ -318,14 +330,12 @@ describe("the server refuses the request as too long", () => {
   const refused = (promptTokens?: number, contextTokens?: number): Reply => ({ error: new ContextOverflowError("too long", { ...(promptTokens ? { promptTokens } : {}), ...(contextTokens ? { contextTokens } : {}) }) })
 
   test("★ room is made with the sizes it named, and the request is sent once more", async () => {
-    const asked: unknown[] = [], found: number[] = []
+    const asked: unknown[] = []
     const h = setup([refused(9_000, 8_192), { text: "done" }], [], {
       relieve: async ({ reason, promptTokens, window }) => { asked.push({ reason, promptTokens, window }); return "freed" },
-      windowFound: (_, context) => { found.push(context) },
     })
     expect(await h.run()).toMatchObject({ verdict: "answered", steps: 1 })
     expect(asked).toEqual([{ reason: "overflow", promptTokens: 9_000, window: 8_192 }])
-    expect(found).toEqual([8_192])
     // The attempt leaves no trace
     expect(h.history()).toHaveLength(2)
   })
@@ -341,6 +351,17 @@ describe("the server refuses the request as too long", () => {
     const nothing = setup([refused(9_000, 8_192)], [], { relieve: async () => "nothing" })
     expect((await nothing.run()).verdict).toBe("context-too-small")
     expect(nothing.requests).toHaveLength(1)
+  })
+
+  // Ollama drops what doesn't fit without a word; what it has loaded shows only behind the reply
+  test("★ noticed behind a reply whose calls ran, those stay with their results", async () => {
+    let ran = 0
+    const h = setup([{ ...call("bash", { command: "git push" }), late: new ContextOverflowError("dropped", { promptTokens: 9_000, contextTokens: 8_192 }) }, { text: "pushed" }], [tool("bash", () => { ran++; return "To origin" })], { relieve: async () => "freed" })
+    expect(await h.run()).toMatchObject({ verdict: "answered", steps: 2 })
+    expect(ran).toBe(1)
+    expect(JSON.stringify(h.requests[1]!.messages)).toContain("To origin")
+    expect(h.events.filter((event) => event.type === "error")).toEqual([])
+    expect(h.history().map((entry) => entry.info.role === "assistant" ? entry.info.finish : "")).toEqual(["", "tool-calls", "stop"])
   })
 
   test("each request of a turn may be shortened once", async () => {

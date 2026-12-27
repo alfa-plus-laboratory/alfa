@@ -90,7 +90,7 @@ export const ja: Catalog = {
   effortHint: "次のリクエストから有効 —— そのレベルがないモデルでは一段下の最も近いレベルを使います",
   effortDefaultHint: "何も送りません。各モデルはプロバイダーの既定値で動きます",
   effortRemembered: "記憶しました —— /effort で変更できます",
-  effortUsage: "/effort、または /effort low | medium | high | xhigh | max | default",
+  effortUsage: "/effort、または /effort none | low | medium | high | xhigh | max | default",
   unknownEffort: (value: string) => `"${value}" は推論の深さのレベルではありません`,
   effortLow: "速くて安い —— 検索や小さな修正",
   effortMedium: "日常作業のバランス",
