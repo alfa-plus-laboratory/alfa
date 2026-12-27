@@ -166,8 +166,10 @@ describe("the reminder fed back to the model", () => {
 
   test("★ all three points present: not from the user, check whether you caused it, speak up if you can't fix it", () => {
     const text = checkReminder(tsc, "boom")
-    expect(text).toContain("not by the user")
-    expect(text).toContain("Pre-existing")
-    expect(text).toContain("Never silently work around")
+    expect(text).toContain("The user has not seen it")
+    expect(text).toContain("Problems that were there before")
+    expect(text).toContain("Do not hide it by switching the check off")
+    // "I fixed the two type errors" was the last message, and taken for the answer
+    expect(text).toContain("your complete final answer again")
   })
 })
