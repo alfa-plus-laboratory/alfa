@@ -1,0 +1,92 @@
+/**
+ * The reader of shell commands against a real bash: whatever bash runs, the reader must have
+ * found, or it must have said that it can't read the text. The commands are generated and
+ * none is executed (see helpers/shell-corpus.ts).
+ */
+import { describe, expect, test } from "bun:test"
+import { parseShell, type ShellCommand } from "../src/tool/bash/parse.ts"
+import { scan } from "../src/tool/bash/scan.ts"
+import { corpus, runInBash } from "./helpers/shell-corpus.ts"
+
+/** Could these words have become these arguments? A word that isn't literal can be none or many */
+function explains(command: ShellCommand, argv: string[]): boolean {
+  const from = (word: number, arg: number): boolean => {
+    const each = command.words[word]
+    if (!each) return arg === argv.length
+    if (each.literal && !each.glob && !each.tilde) return argv[arg] === each.text && from(word + 1, arg + 1)
+    for (let end = arg; end <= argv.length; end++) if (from(word + 1, end)) return true
+    return false
+  }
+  return from(0, 0)
+}
+
+/** What bash ran and the reader didn't mention */
+async function missed(texts: string[]) {
+  const ran = await runInBash(texts)
+  let commands = 0, read = 0
+  const misses = texts.flatMap((text, index) => {
+    const parsed = parseShell(text)
+    if (!parsed.complete) return []
+    read++
+    commands += ran[index]!.length
+    return ran[index]!.filter((argv) => !parsed.commands.some((each) => explains(each, argv))).map((argv) => ({ text, argv }))
+  })
+  return { misses, commands, read }
+}
+
+/** No bash 5: macOS ships 3.2, which reads some of this differently and has no $BASHPID */
+const modern = (() => {
+  const bash = process.platform === "win32" ? undefined : Bun.which("bash")
+  if (!bash) return false
+  return Number(Bun.spawnSync([bash, "-c", "echo $BASH_VERSINFO"]).stdout.toString()) >= 5
+})()
+
+describe.skipIf(!modern)("every command that bash runs is found", () => {
+  test("in generated texts", async () => {
+    const seeds = [1, 2, 3, 4]
+    const results = await Promise.all(seeds.map((seed) => missed(corpus(seed * 1_000, 250))))
+    expect(results.flatMap((each) => each.misses).slice(0, 5)).toEqual([])
+    // The corpus still says something: most of it is read, and it runs commands
+    expect(results.reduce((sum, each) => sum + each.read, 0)).toBeGreaterThan(400)
+    expect(results.reduce((sum, each) => sum + each.commands, 0)).toBeGreaterThan(800)
+  }, 60_000)
+
+  // Each of these once hid a command, from the first reader or from an early state of this one
+  test("in the forms that hid one", async () => {
+    const texts = [
+      "c1 -la # list what's here\nrm y # it's stale", "c1 # '\nrm y #'", "c1 $'\\'' ; rm y # '", "c1 () ( rm y ); c1", "c1() { rm y; }; c1",
+      "(rm y)", "{ rm y; }", "if c1; then rm y; fi", "for x in a; do rm y; done", "case a in a) rm y;; esac", "while f1 || rm y; do c1; done", "! rm y", "time rm y", "c1 | time rm y",
+      "c1 \"$(rm y)\"", "c1 `rm y`", "c1 \"`rm y`\"", "x=$(rm y)", "c1 ${x:-$(rm y)}", "c1 <(rm y)", "c1 <<E\n$(rm y)\nE", "c1 <<'E'\nit's\nE\nrm y", "c1 <<-E\n\tit's\n\tE\nrm y",
+      "c1 a\\\n; rm y", "c1 && \\\nrm y", "c1 \\# '\nrm y #'", "c1 a#'\n#'; rm y", "c1 &>o; rm y", "c1 2>&1; rm y", "c1 &rm y", "a[ # ]=1\nrm y", "[[ a == (x #y) ]]\nrm y", "c1 ${x#\"'\"}; rm y #'",
+      "c1 |& rm y", "c1 \"a\\\"; rm q\"; rm y", "c1 a=~ ; rm y", "$(c1)\nrm y", "c1 $((1 # 2))\nrm y",
+    ]
+    const { misses } = await missed(texts)
+    expect(misses).toEqual([])
+    const unread = texts.filter((text) => !parseShell(text).complete)
+    // Reading none of them would pass too
+    expect(unread.length).toBeLessThan(6)
+  }, 20_000)
+})
+
+test("the text and the pieces of what is read are the words bash would pass", () => {
+  const words = (text: string) => parseShell(text).commands.map((each) => each.words.map((word) => word.text))
+  expect(words(`echo 'a b' "c d" e\\ f $'g\\x41'`)).toEqual([["echo", "a b", "c d", "e f", "gA"]])
+  expect(words("A=1 npm test > out 2>&1")).toEqual([["npm", "test"]])
+  expect(parseShell("A=1 npm test > out 2>&1").commands[0]).toMatchObject({ raw: "A=1 npm test > out 2>&1", redirects: [{ op: ">", target: { text: "out" } }, { op: ">&" }] })
+})
+
+test("what can't be read is said to be so, never guessed", () => {
+  for (const text of ["echo 'open", 'echo "open', "echo `open", "echo $(open", "( ls", "if true; then ls", "ls )", "coproc ls", "cat <<E"]) {
+    expect([text, parseShell(text).complete]).toEqual([text, false])
+    expect(scan(text)).toMatchObject({ parseOk: false, forceAsk: true, forbidAlways: true })
+  }
+})
+
+test("a long command is read in one pass", () => {
+  const started = performance.now()
+  expect(parseShell(`cat > notes.md <<'E'\n${"it's a line with \"quotes\" and $(nothing)\n".repeat(10_000)}E\nls`).commands.at(-1)?.raw).toBe("ls")
+  expect(parseShell("echo a; ".repeat(20_000)).commands).toHaveLength(20_000)
+  parseShell("$(".repeat(5_000))
+  parseShell("(".repeat(50_000))
+  expect(performance.now() - started).toBeLessThan(3_000)
+})

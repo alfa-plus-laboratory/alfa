@@ -16,9 +16,10 @@ import { createToolContext } from "../src/tool/context.ts"
 import { scan } from "../src/tool/bash/scan.ts"
 
 test("descriptor redirects aren't background jobs; a real background & is still detected", () => {
-  for (const command of ["ssh pc1 2>&1", "cat <&0", "echo ok &>out", "echo ok &>>out"]) {
+  // Only what writes a file is a redirect to ask about; 2>&1 is in half of all commands
+  for (const [command, writes] of [["date 2>&1", false], ["cat <&0", false], ["echo ok &>out", true], ["echo ok &>>out", true]] as const) {
     expect(scan(command).reasons.some(r => r.includes("background"))).toBe(false)
-    expect(scan(command).forceAsk).toBe(true)
+    expect(scan(command).forceAsk).toBe(writes)
   }
   expect(scan("ssh pc1 2>&1 &").reasons.some(r => r.includes("background"))).toBe(true)
 })
