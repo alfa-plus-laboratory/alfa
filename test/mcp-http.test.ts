@@ -123,7 +123,7 @@ describe("a server that goes away", () => {
     const manager = await open(entryFor(`http://127.0.0.1:${port}/mcp`))
     await server.stop(true)
     expect((await manager.check())[0]).toMatchObject({ state: "failed", tools: 1, why: expect.stringContaining(`could not connect to http://127.0.0.1:${port}/mcp`) })
-    expect(await failure(call(manager))).toContain("could not be started again")
+    expect(await failure(call(manager))).toContain("could not be connected again")
     serve(port)
     expect(await call(manager, "back")).toContain("back")
     expect(manager.statuses()[0]!.state).toBe("ready")

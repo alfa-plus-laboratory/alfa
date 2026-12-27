@@ -63,9 +63,9 @@ describe("a server that dies", () => {
     await call(manager, "leave")
     await until(() => manager.statuses()[0]!.state === "failed")
     const begun = Date.now()
-    expect(await failure(call(manager, "echo"))).toContain("could not be started again")
+    expect(await failure(call(manager, "echo"))).toContain("could not be connected again")
     expect(manager.statuses()[0]!.why).toContain("boom: no database")
-    expect(await failure(call(manager, "echo"))).toContain("could not be started again")
+    expect(await failure(call(manager, "echo"))).toContain("could not be connected again")
     expect(Date.now() - begun).toBeGreaterThan(900)
     // The third and fourth would come after 2 and 4 s; past 5 s it is refused at once
     const slot = (manager as any).slots.get("srv")

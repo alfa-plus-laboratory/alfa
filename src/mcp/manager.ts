@@ -392,7 +392,7 @@ export class McpManager {
     if (wait > 0) await unlessAborted(new Promise((resolve) => setTimeout(resolve, wait)), signal)
     await unlessAborted(this.connect(slot), signal)
     // connect() leaves its outcome in the slot, which the type checker can't see
-    if ((slot.state as McpState) !== "ready" || !slot.client) throw new Error(`The MCP server "${entry.name}" could not be started again. /mcp shows the user why.`)
+    if ((slot.state as McpState) !== "ready" || !slot.client) throw new Error(`The MCP server "${entry.name}" could not be connected again. /mcp shows the user why.`)
     return slot.client
   }
 }
