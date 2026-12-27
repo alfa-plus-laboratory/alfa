@@ -30,9 +30,9 @@ curl -fsSL https://github.com/alfa-plus-laboratory/alfa/releases/latest/download
 irm https://github.com/alfa-plus-laboratory/alfa/releases/latest/download/install.ps1 | iex
 ```
 
-スクリプトは対応バイナリを選択し、SHA-256 を検証します。インストール先は macOS/Linux では `~/.local/bin`、Windows では `%LOCALAPPDATA%\Programs\alfa` です。ディレクトリが `PATH` にない場合は、表示されたコマンドで追加してください。スクリプトは shell 設定や環境変数を自動変更しません。その後 `alfa` を実行してモデルを設定します。
+スクリプトは対応プラットフォームの圧縮バイナリを取得し、SHA-256 を検証してから展開します。インストール先は macOS/Linux では `~/.local/bin`、Windows では `%LOCALAPPDATA%\Programs\alfa` です。ディレクトリが `PATH` にない場合は、表示されたコマンドで追加してください。スクリプトは shell 設定や環境変数を自動変更しません。その後 `alfa` を実行してモデルを設定します。
 
-[Releases](https://github.com/alfa-plus-laboratory/alfa/releases/latest) からバイナリとチェックサムを手動で取得することもできます。
+[Releases](https://github.com/alfa-plus-laboratory/alfa/releases/latest) からバイナリ（そのまま、または `.gz`）とチェックサムを手動で取得することもできます。
 
 **更新：**
 
@@ -101,7 +101,7 @@ skills と MCP を維持します。外部 API v1 はツール、呼び出し前
 
 CSV 解析、複数パッケージ API 移行、再試行キャンセルの三つの再現可能な課題を用意しました。[評価手順](eval/README.md) は独立した受け入れテスト、時間、token、料金、承認数、中断・再開を扱います。課題の検証結果はモデルの成功率ではなく、他の agent より優れるという主張はありません。
 
-ソース開発は Bun ≥ 1.3 が必要です。
+ソース開発は Bun ≥ 1.5 が必要です。
 
 ```sh
 bun install --frozen-lockfile

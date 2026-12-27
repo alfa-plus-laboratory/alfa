@@ -5,8 +5,9 @@ where the reasons live, and the traps that don't announce themselves.
 
 ## Build and check
 
-alfa runs on **Bun ≥ 1.3**, not Node. CI pins 1.3.14. Text imports, `--compile` and
-`bun:test` all depend on Bun.
+alfa runs on **Bun ≥ 1.5**, not Node. Text imports, `--compile` and `bun:test` all depend on
+Bun. The exact version, for CI and for the runtime inside a release, is `packageManager` in
+`package.json`.
 
 ```sh
 bun install
@@ -14,7 +15,18 @@ bun run dev          # run alfa from source
 bun run typecheck    # tsc --noEmit
 bun test             # about 45 seconds
 bun run build        # single-file binary at bin/alfa-bin
+bun script/smoke-binary.ts bin/alfa-bin   # run that binary against a local model server
 ```
+
+`script/build.ts` is the only place with build flags. It compiles ahead of time (AOT) for the
+machine it runs on; `--target linux-arm64` for another platform, or `ALFA_AOT=0`, builds a
+bytecode binary instead. AOT stops at type errors, and `eval` or replacing built-in methods
+behaves differently there, so run the smoke test after touching the build, extensions or
+start-up. The suite runs the source and won't notice.
+
+A release builds each platform on its own GitHub runner (`.github/workflows/binaries.yml`).
+Before tagging after a change to the workflows, run `release` by hand from the Actions tab: it
+does everything except publishing.
 
 Run `typecheck` and `test` before opening a pull request. There is no linter; please
 don't add one in the same change. CI also runs these on macOS, and on Linux it runs a few

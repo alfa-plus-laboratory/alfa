@@ -66,14 +66,11 @@ say "platform  ${os}-${arch}"
 say "release   ${VERSION}"
 
 tmp="$(mktemp -d)"
-# Every exit path must clean up — a failed install shouldn't leave 96MB behind in /tmp
+# Every exit path must clean up — a failed install shouldn't leave the download in /tmp
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-say "downloading …"
-curl -fsSL --retry 3 -o "$tmp/$asset" "$base/$asset" || die "download failed: $base/$asset"
-
-# ── Verify ──
-# ★ If it can't be verified, **stop** — not "mention it and install anyway".
+# ── Which files does this release have ──
+# ★ If the download can't be verified, **stop** — not "mention it and install anyway".
 #
 # The three branches here (can't fetch checksums.txt / no line for this asset in it / no
 # sha256 tool on the machine) used to print a `!` line and carry on installing. A
@@ -85,32 +82,54 @@ curl -fsSL --retry 3 -o "$tmp/$asset" "$base/$asset" || die "download failed: $b
 # human**: an internal mirror or offline directory that ALFA_BASE_URL points to may really
 # lack checksums.txt — that's a real scenario, but it should be a visible command, not a
 # default path.
-if ! curl -fsSL --retry 2 -o "$tmp/checksums.txt" "$base/checksums.txt" 2>/dev/null; then
-  [ "${ALFA_SKIP_CHECKSUM:-}" = "1" ] ||
-    die "cannot fetch $base/checksums.txt — refusing to install unverified (set ALFA_SKIP_CHECKSUM=1 to override)"
+unverified() {
+  [ "${ALFA_SKIP_CHECKSUM:-}" = "1" ] || die "$1 — refusing to install unverified (set ALFA_SKIP_CHECKSUM=1 to override)"
   say "! ALFA_SKIP_CHECKSUM=1 — installing without verification"
-else
-  expected="$(grep " $asset\$" "$tmp/checksums.txt" | awk '{print $1}')"
-  if [ -z "$expected" ]; then
-    [ "${ALFA_SKIP_CHECKSUM:-}" = "1" ] ||
-      die "checksums.txt has no entry for $asset — refusing to install unverified (set ALFA_SKIP_CHECKSUM=1 to override)"
-    say "! ALFA_SKIP_CHECKSUM=1 — installing without verification"
+}
+sum_of() { awk -v name="$1" '$2 == name { print $1 }' "$tmp/checksums.txt"; }
+
+if ! curl -fsSL --retry 2 -o "$tmp/checksums.txt" "$base/checksums.txt" 2>/dev/null; then
+  unverified "cannot fetch $base/checksums.txt"
+  : > "$tmp/checksums.txt"
+fi
+
+# ── Download ──
+# The .gz is less than half the size. Releases up to 0.19 don't have one, and a mirror may
+# not carry it, so the raw file is the fallback
+file="$asset"
+if [ -n "$(sum_of "$asset.gz")" ] && command -v gzip >/dev/null 2>&1; then
+  say "downloading $asset.gz …"
+  if curl -fsSL --retry 3 -o "$tmp/$asset.gz" "$base/$asset.gz" 2>/dev/null; then
+    file="$asset.gz"
   else
-    if command -v sha256sum >/dev/null 2>&1; then
-      actual="$(sha256sum "$tmp/$asset" | awk '{print $1}')"
-    elif command -v shasum >/dev/null 2>&1; then
-      actual="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"
-    else
-      [ "${ALFA_SKIP_CHECKSUM:-}" = "1" ] ||
-        die "no sha256 tool found (need sha256sum or shasum) — refusing to install unverified (set ALFA_SKIP_CHECKSUM=1 to override)"
-      actual=""
-      say "! ALFA_SKIP_CHECKSUM=1 — installing without verification"
-    fi
-    if [ -n "$actual" ]; then
-      [ "$actual" = "$expected" ] || die "checksum mismatch — expected $expected, got $actual"
-      say "checksum ok"
-    fi
+    say "! no $asset.gz there, taking the uncompressed file"
   fi
+fi
+if [ "$file" = "$asset" ]; then
+  say "downloading $asset …"
+  curl -fsSL --retry 3 -o "$tmp/$asset" "$base/$asset" || die "download failed: $base/$asset"
+fi
+
+# ── Verify, then unpack ──
+expected="$(sum_of "$file")"
+if [ -z "$expected" ]; then
+  [ ! -s "$tmp/checksums.txt" ] || unverified "checksums.txt has no entry for $file"
+else
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$tmp/$file" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$tmp/$file" | awk '{print $1}')"
+  else
+    unverified "no sha256 tool found (need sha256sum or shasum)"
+    actual=""
+  fi
+  if [ -n "$actual" ]; then
+    [ "$actual" = "$expected" ] || die "checksum mismatch — expected $expected, got $actual"
+    say "checksum ok"
+  fi
+fi
+if [ "$file" != "$asset" ]; then
+  gzip -dc "$tmp/$file" > "$tmp/$asset" || die "cannot unpack $file into $tmp"
 fi
 
 # ── Install ──

@@ -64,7 +64,7 @@ describe("ensureDir", () => {
     const base = fresh()
     const file = join(base, "occupied")
     writeFileSync(file, "x")
-    expect(ensureDir(join(file, "under"))).rejects.toThrow()
+    await expect(ensureDir(join(file, "under"))).rejects.toThrow()
   })
 
   test("the sync version follows the same rules", () => {

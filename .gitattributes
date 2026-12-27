@@ -1,0 +1,4 @@
+# Prompts, skills and install scripts are compiled into the binary or shipped as they are.
+# Git on Windows would check them out with CRLF, and a Windows build would then carry
+# different prompts from every other one.
+* text=auto eol=lf

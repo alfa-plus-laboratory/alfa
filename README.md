@@ -30,9 +30,9 @@ curl -fsSL https://github.com/alfa-plus-laboratory/alfa/releases/latest/download
 irm https://github.com/alfa-plus-laboratory/alfa/releases/latest/download/install.ps1 | iex
 ```
 
-The installer selects the platform binary and verifies its SHA-256 checksum. It installs to `~/.local/bin` on macOS/Linux or `%LOCALAPPDATA%\Programs\alfa` on Windows. If that directory is missing from `PATH`, follow the command printed by the installer; it does not change your shell configuration or environment variables automatically. Then run `alfa` to set up your model.
+The installer downloads the compressed binary for your platform and verifies its SHA-256 checksum before unpacking it. It installs to `~/.local/bin` on macOS/Linux or `%LOCALAPPDATA%\Programs\alfa` on Windows. If that directory is missing from `PATH`, follow the command printed by the installer; it does not change your shell configuration or environment variables automatically. Then run `alfa` to set up your model.
 
-You can also download a binary and its checksum from [Releases](https://github.com/alfa-plus-laboratory/alfa/releases/latest).
+You can also download a binary, raw or as `.gz`, and its checksum from [Releases](https://github.com/alfa-plus-laboratory/alfa/releases/latest).
 
 **Update:**
 
@@ -107,7 +107,7 @@ Use `--report /absolute/report.json` to save invocation usage, request roles and
 
 ## Build
 
-Bun ≥ 1.3 is required for source development:
+Bun ≥ 1.5 is required for source development:
 
 ```sh
 bun install --frozen-lockfile
