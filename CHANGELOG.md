@@ -2,6 +2,19 @@
 
 User-visible changes per release, starting with 0.12.20.
 
+## 0.19.3
+
+**Security: starting alfa in a folder no longer runs or loads that folder's files. Please
+update.**
+
+- Release binaries up to 0.19.2 let the runtime they are built on read `bunfig.toml` and
+  `.env` from the folder alfa was started in, before the trust question. In a repository
+  someone else wrote, that could run code or point a provider at another server. Both are
+  off now, and the release fails if a built binary does it again. If you start alfa in
+  folders you don't control, run `alfa upgrade` from a folder of your own first.
+- `alfa upgrade` into a folder it can't write to, or onto a full disk, says so instead of
+  hanging.
+
 ## 0.19.2
 
 **The auto classifier can be turned off, after a warning.**
