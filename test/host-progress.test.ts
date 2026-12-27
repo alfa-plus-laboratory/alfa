@@ -152,7 +152,9 @@ test("a subagent stopped with the turn, spared, or woken by a message", async ()
   const again = d.lines.length
   d.user("ask it again")
   // The same agent goes on: the same task, started again
-  expect(await d.wait(system("task_started"), { from: again })).toMatchObject({ task_id: first["task_id"] })
+  const woken = await d.wait(system("task_started"), { from: again })
+  expect(woken).toMatchObject({ task_id: first["task_id"], tool_use_id: blocks(d.lines, "tool_use").at(-1)!["id"] })
+  expect(woken["tool_use_id"]).not.toBe(first["tool_use_id"])
   await d.wait((line) => line["isSynthetic"] === true && line["message"].content.includes("Second report."), { from: again })
   await d.end()
 })

@@ -171,16 +171,13 @@ export class Tasks {
     }
     if (task.over && job.status !== "exited") {
       // Woken by a message: the same task, and its lines still belong to the first call
-      const wake = this.calls.find(({ part }) => {
-        const { tool, input } = innerCall(part.tool, "input" in part.state ? part.state.input : {})
-        return tool === "message" && (input["to"] === job.id || input["to"] === job.sessionID)
-      })
-      Object.assign(task, { over: false, announced: false, description: job.command, toolUses: 0, progressAt: 0, runCall: wake ? toolUseID(wake.part.id) : task.call })
+      Object.assign(task, { over: false, announced: false, description: job.command, toolUses: 0, progressAt: 0, runCall: undefined, seenAt: Date.now() })
     }
     if (job.status === "queued") return
     if (!task.announced) {
-      if (task.call === undefined) this.find(task, job)
-      if (task.call === undefined && Date.now() - task.seenAt < UNCLAIMED_AFTER_MS && job.status !== "exited") return
+      if (task.runCall === undefined) this.find(task, job)
+      // A job starts before its call has been heard of
+      if (task.runCall === undefined && Date.now() - task.seenAt < UNCLAIMED_AFTER_MS && job.status !== "exited") return
       this.announce(task, job)
     }
     if (task.file && !task.over) void this.mirror(task)
@@ -189,6 +186,15 @@ export class Tasks {
 
   /** The call that is waiting for exactly this job */
   private find(task: Task, job: JobSnapshot): void {
+    if (task.call !== undefined) {
+      // Hosts tell one run of an agent from the next by the call behind it
+      const wake = this.calls.find(({ part }) => {
+        const { tool, input } = innerCall(part.tool, "input" in part.state ? part.state.input : {})
+        return tool === "message" && (input["to"] === job.id || input["to"] === job.sessionID)
+      })
+      if (wake) task.runCall = toolUseID(wake.part.id)
+      return
+    }
     const found = this.calls.find(({ part, owner }) => {
       if (owner !== job.owner || !("input" in part.state)) return false
       const { tool, input } = innerCall(part.tool, part.state.input), id = toolUseID(part.id)
@@ -252,7 +258,7 @@ export class Tasks {
   private line(subtype: string, task: Task, job?: JobSnapshot): Line {
     const parent = job?.owner === undefined ? undefined : this.tasks.get(job.owner)?.id
     return {
-      type: "system", subtype, task_id: task.id, ...(task.runCall ? { tool_use_id: task.runCall } : {}), description: task.description,
+      type: "system", subtype, task_id: task.id, ...(task.runCall ?? task.call ? { tool_use_id: task.runCall ?? task.call } : {}), description: task.description,
       ...(parent ? { parent_task_id: parent } : {}),
     }
   }
