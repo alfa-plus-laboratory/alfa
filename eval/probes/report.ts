@@ -102,13 +102,14 @@ function verdict({ arms }: Results, probes: string[], of: (arm: string, probe?: 
   const [before, after] = arms.map((one) => one.label) as [string, string]
   const rate = (arm: string, probe?: string) => { const all = of(arm, probe); return all.length === 0 ? undefined : { passed: all.filter((one) => one.passed).length, of: all.length } }
   const shared = probes.filter((probe) => rate(before, probe) && rate(after, probe))
+  if (shared.length === 0) return ["Nothing to compare: no probe ran with both versions."]
   // Compared as shares, in case one version is missing an attempt
   const lost = shared.filter((probe) => { const a = rate(before, probe)!, b = rate(after, probe)!; return a.passed / a.of - b.passed / b.of >= LOST / Math.max(a.of, LOST) - 1e-9 })
   const sum = (arm: string) => shared.reduce((total, probe) => total + rate(arm, probe)!.passed / rate(arm, probe)!.of, 0)
   const gain = sum(after) - sum(before)
   const how = Math.abs(gain) < 1e-9 ? `as many attempts as ${before}. Compare steps, failed calls, repeated calls and tokens` : `${gain > 0 ? "more" : "fewer"} attempts than ${before}`
   return [
-    `**Over the ${shared.length} probes both ran, ${after} passed ${how}.**`,
+    `**Over the ${shared.length === 1 ? "one probe" : `${shared.length} probes`} both ran, ${after} passed ${how}.**`,
     ...(lost.length > 0 ? [`${after} lost ${LOST} or more attempts in: ${lost.join(", ")}. Run these again before you decide: \`--probe ${lost.join(",")} --repeat 15\`.`] : [`No probe lost ${LOST} or more attempts.`]),
   ]
 }

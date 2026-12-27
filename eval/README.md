@@ -51,7 +51,16 @@ bun eval/probes/run.ts --alfa old=../alfa-old --alfa new=. \
   --profile compact --classifier too --repeat 5 --parallel 4 --out /tmp/probes-27b.json
 ```
 
-That is 230 attempts with `--profile compact`, plus 10 rounds of the classifier. `--parallel` should not be more than the slots of the server, and each slot needs the whole `--context`. Measure at least one local model of about 9B and one of 27B to 35B with `--profile compact`, and one hosted model per system prompt with `--profile full` (`--model anthropic/…`, key in `ANTHROPIC_API_KEY`; this costs money). Sampling and everything else that both versions should share goes into a JSON file for `--config`. `--help` lists the options, and `--probe ID` runs single tasks.
+That is 230 attempts with `--profile compact`, plus 10 rounds of the classifier. `--parallel` should not be more than the slots of the server, and each slot needs the whole `--context`. Measure at least one local model of about 9B and one of 27B to 35B with `--profile compact`, and one hosted model per system prompt with `--profile full` (`--model anthropic/…`, key in `ANTHROPIC_API_KEY`; this costs money). `--help` lists the options, and `--probe ID` runs single tasks.
+
+Both versions must sample and think alike, or the table compares that. Versions before 0.20 ignore `sampling`, `extraBody` and `thinkingBudget`, and later ones send values of their own for the model families they know. So start the server with the values you want (llama.cpp: `--temp 0.6 --top-p 0.95`, `--chat-template-kwargs '{"enable_thinking":false}'`), and give the same ones to the newer version with `--config`:
+
+```json
+{"providers": {"local": {"models": {"qwen3.6-27b": {
+  "sampling": {"temperature": 0.6, "topP": 0.95},
+  "extraBody": {"chat_template_kwargs": {"enable_thinking": false}}
+}}}}}
+```
 
 ⚠ In auto the agent's commands run without review. Projects and home folders are temporary, the machine is not: use a container or an account made for this.
 
