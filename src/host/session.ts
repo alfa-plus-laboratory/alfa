@@ -457,7 +457,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   })
   const subagentTotal = (): number => flowTotal(profileOf(model.info), contextLimits(model.info.limit).compactAt)
   /** The tools of a server that lost its connection get new definitions with it */
-  const mcpTools = (): ToolDef<any>[] => mcp.tools().map((tool) => ({
+  const mcpTools = (): ToolDef<any>[] => mcp.tools().map((tool) => withLimit({
     ...tool, execute: (args, ctx) => (mcp.tools().find((one) => one.id === tool.id) ?? tool).execute(args, ctx),
   }))
 

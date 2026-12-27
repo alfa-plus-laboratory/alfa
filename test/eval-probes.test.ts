@@ -95,6 +95,7 @@ describe("comparison", () => {
     expect(text).toContain("No probe lost")
     expect(text).toContain("- a, new: never reached the model (connection refused), 2 times")
     expect(text).toContain("**Not finished: 10 of 12.**")
+    expect(markdown(results([attempt("old", "a", true), attempt("new", "a", false, { skipped: "this version has no --max-turns" })]))).toContain("Nothing to compare")
   })
 
   test("the classifier fails by one allowed operation or by four blocked ones", () => {
