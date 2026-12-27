@@ -135,45 +135,31 @@ export interface InitPromptInput {
 /**
  * The text handed to the model.
  *
- * ── Why it's so long ──
- * Because there are many ways to write a bad AGENTS.md, and each one needs its own
- * block: copying out the directory tree, writing a pile of platitudes true of any repo,
- * guessing the script names in package.json wrong, wiping out paragraphs the user wrote
- * themselves in one sweep. Every prohibition in this text corresponds to a real bad
- * outcome.
- *
- * ── Why no template ──
- * Give it a template and the model fills in boxes: a project with no CI grows an empty
- * CI section. The value of this file lies entirely in "the few things specific to this
- * repo", and boxes are exactly what crowd those out.
+ * Every line in it answers a bad AGENTS.md that was really written: the directory tree
+ * copied out, advice true of any repository, script names guessed, the user's own paragraphs
+ * wiped out. No template to fill in: a project without CI then grows an empty CI section,
+ * and what is special about this one is crowded out.
  */
 export function initPrompt(input: InitPromptInput): string {
-  const agents = join(input.root, AGENTS_FILE)
-  const lines = [
-    `Write the project conventions file for this repository: ${agents}`,
-    "",
-    "That file is loaded into your system prompt at the start of every future session here, so it is the one place where what you work out about this project survives. Write it for a capable engineer who has never seen this repo.",
-    "",
-    input.existing
-      ? "It already exists. Read it first and improve it in place: keep every line that is still true, fix the ones that are not, add what is missing. Do not delete something merely because you did not get around to checking it."
-      : "It does not exist yet — you are writing it from scratch.",
-    "",
-    "Look before you write: the README, the build and test configuration (package.json scripts, Makefile, pyproject.toml, Cargo.toml, go.mod, CI workflows), the directory layout, and enough source to see the conventions the code actually follows rather than the ones it claims to. If instructions for other agents are lying around (CLAUDE.md, .cursorrules, .cursor/rules/, .github/copilot-instructions.md), read them and fold in what is worth keeping instead of duplicating it.",
-    "",
-    "Put in:",
-    "- The exact commands to install, build, run, test, lint and typecheck — copied out of the configuration, not guessed. You will reach for these every session, and a wrong one costs a failed command every time.",
-    "- What this project is, and the few structural facts the file tree does not already say.",
-    "- The conventions a newcomer would otherwise break, especially the ones that are unusual here.",
-    "- Anything sharp: a setup step that is easy to miss, something that looks broken but is not, a command that must not be run in this repo.",
-    "",
-    "Leave out: anything a glance at the file tree already answers, advice that would be true of any repository, and a directory listing. Length follows content — a small project deserves a short file.",
-    "",
-    `Two things to leave alone: the \`${ALFA_DIR}/\` folder (that one is alfa's own, not part of what you are documenting), and version control — do not commit anything.`,
-  ]
-  // The user's note goes last: it's the only part here that varies from person to
-  // person, and the later something comes, the more likely it is to be followed
-  if (input.note && input.note.length > 0) {
-    lines.push("", `The user asked you to keep this in mind while writing it: ${input.note}`)
-  }
-  return lines.join("\n")
+  const path = join(input.root, AGENTS_FILE)
+  const existing = input.existing
+    ? "The file exists. Read it first and improve it in place: keep every line that is still true, correct what is wrong, add what is missing. If you did not check a line, keep it."
+    : "The file does not exist yet; write it from scratch."
+  return `Write the project instructions for this repository: ${path}
+
+The file is loaded at the start of every later session here, and other coding agents read it too. Write it for a capable engineer who has never seen this repository, and keep a line only if leaving it out would cause a mistake.
+
+${existing}
+
+Read first: the README, the build and test configuration (package.json scripts, Makefile, pyproject.toml, Cargo.toml, go.mod, CI workflows), the folders, and enough source and tests to see which conventions the code really follows. Read instructions for other agents too (CLAUDE.md, .cursorrules, .cursor/rules/, .github/copilot-instructions.md) and take over what is worth keeping.
+
+Include, and leave out a part that has nothing in it:
+- The exact commands to install, build, run, test (all tests and a single one), lint and type-check, copied from the configuration. Run the cheap ones to see that they work, and mark one you could not run.
+- What the project is, and how its main parts fit together where the file tree does not show it.
+- Conventions a newcomer would break, above all unusual ones, with the reason if you can find it.
+- Traps: a setup step that is easy to miss, something that looks broken but is not, a command that must not be run here.
+
+Leave out what a file listing shows and advice that is true of any repository. A small project needs a short file; stay under 60 lines unless the project really needs more.
+
+Do not change the \`${ALFA_DIR}/\` folder, and do not commit.${input.note ? `\n\nThe user asked you to keep this in mind: ${input.note}` : ""}`
 }

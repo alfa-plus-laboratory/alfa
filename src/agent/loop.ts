@@ -30,6 +30,7 @@ import { MAX_STEPS, maxStepsPrompt } from "../prompt/max-steps.ts"
 import { newMessageID } from "../session/id.ts"
 import type { AssistantMessage, MessageWithParts, ToolPart } from "../session/schema.ts"
 import type { Store } from "../session/store.ts"
+import { redirectDeferred } from "../tool/more_tools.ts"
 import type { ToolContext } from "../tool/types.ts"
 import { Emitter, type UIEvent } from "./events.ts"
 import { Processor } from "./processor.ts"
@@ -78,6 +79,8 @@ export interface LoopDeps {
    * twice.
    */
   memory?(sessionID: string): { text: string; notes: number } | undefined
+  /** The program's own notes in front of a new session's first message, before the other two */
+  opening?(sessionID: string): string[]
   /**
    * Before the first message of a new session, also attach a repo snapshot (branch,
    * uncommitted changes, recent commits).
@@ -269,6 +272,7 @@ export class Loop {
       const step = new AbortController()
 
       const system = this.deps.system()
+      const tools = this.deps.tools()
       const request: LLMRequest = {
         execution,
         model: input.model,
@@ -276,7 +280,8 @@ export class Loop {
         // persisted, and the next turn has no need to see this text again.
         system: isLastStep ? [...system, maxStepsPrompt(maxSteps)] : system,
         messages: toLLMMessages(history, { model: input.model }),
-        tools: this.deps.tools(),
+        tools,
+        redirectTool: (call) => redirectDeferred(tools, call),
         makeToolContext: (call) => {
           const signal = AbortSignal.any([call.abortSignal, step.signal])
           const ctx = this.deps.makeToolContext({ messageID: message.id, callID: call.callID, abortSignal: signal })
@@ -381,8 +386,8 @@ export class Loop {
   }
 
   /**
-   * What goes in front of a session's first message: the repo snapshot, then the project
-   * memory. Facts first, then conventions, the question last — the later something sits,
+   * What goes in front of a session's first message: the program's notes, the repo snapshot,
+   * then the project memory. Facts first, then conventions, the question last — the later something sits,
    * the more likely it is acted on.
    *
    * The snapshot is a synthetic text rather than a part type of its own: compaction,
@@ -392,6 +397,7 @@ export class Loop {
   private background(sessionID: string): NonNullable<UserMessageInput["background"]> {
     const git = this.deps.gitContext?.(), memory = this.deps.memory?.(sessionID)
     return [
+      ...(this.deps.opening?.(sessionID) ?? []).map((text) => ({ type: "text" as const, text })),
       ...(git ? [{ type: "text" as const, text: git }] : []),
       ...(memory?.text ? [{ type: "memory" as const, text: memory.text, notes: memory.notes }] : []),
     ]

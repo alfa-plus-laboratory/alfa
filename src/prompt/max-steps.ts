@@ -12,17 +12,16 @@
  * With a hard cut-off, the user sees a session broken off halfway, with no idea how far
  * the model got or what's still missing.
  */
+import { note } from "./note.ts"
+
 export const MAX_STEPS = 100
 
-export const maxStepsPrompt = (limit: number): string => [
-  "<system-reminder>",
-  `You have reached the maximum number of tool-use steps (${limit}) for this turn.`,
-  "No further tool calls are possible. Respond now with text only:",
-  "- What you accomplished",
-  "- What is left unfinished, and precisely where you stopped",
-  "- The exact next step you would take, so the user can continue by simply saying so",
-  "Do not apologize at length. Be specific and factual.",
-  "</system-reminder>",
-].join("\n")
+/**
+ * A message at the end of the conversation, not a part of the system prompt: system text and
+ * tool list stay as they were, and with them the server's cache of the whole history.
+ */
+export const maxStepsPrompt = (limit: number): string => note(
+  `This turn has used all of its ${limit} steps, and no more tool calls will run in it. End it with a message: what is done, what is left unfinished and where you stopped, and the next step. The work can go on from there in the next turn.`,
+)
 
 export const MAX_STEPS_PROMPT = maxStepsPrompt(MAX_STEPS)

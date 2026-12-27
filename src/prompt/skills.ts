@@ -215,24 +215,16 @@ const NAME = /^[a-z0-9][a-z0-9_-]*$/
  */
 export function skillCatalogue(set: SkillSet): string {
   if (set.skills.length === 0) return ""
-  const lines = set.skills
-    .toSorted((a, b) => a.name.localeCompare(b.name))
-    .map((one) => `- \`${one.name}\` — ${one.description}`)
-  const shelf =
-    set.library.length > 0
-      ? [
-          "",
-          `${set.library.length} more sit on the user's shelf, not loaded here: \`skill\` with \`action: "library"\` lists them. A shelved one becomes part of this project by being written into \`.alfa/skills/\` — read it, then write it, the same as any other file.`,
-        ]
-      : []
   return [
     "# Skills",
-    "",
-    "Playbooks you can open when they apply. Each line is a name and what it covers; the text itself is not here. Call the `skill` tool with the name to read one — do that whenever the work at hand matches a line below, before working it out yourself. Reading one costs a step and some context, so open the one that fits, not the whole list.",
-    "",
-    ...lines,
-    ...shelf,
+    "Written procedures, one line each. When a line matches what you are about to do, open that skill with the `skill` tool before you start; the line is only its title. The alfa-* skills describe alfa itself: open the matching one before you answer a question about its settings or permissions, because other agents work differently.",
+    ...skillLines(set.skills),
+    ...(set.library.length > 0 ? [`${set.library.length} more ${set.library.length === 1 ? "is" : "are"} on the user's shelf and not loaded here: \`skill\` with \`action: "library"\` lists them.`] : []),
   ].join("\n")
+}
+
+export function skillLines(skills: readonly Skill[]): string[] {
+  return skills.toSorted((a, b) => a.name.localeCompare(b.name)).map((one) => `- \`${one.name}\`: ${one.description}`)
 }
 
 /**

@@ -145,7 +145,7 @@ describe("tools", () => {
 
   test("task and ask can't be granted, and an empty list is refused rather than read as 'all'", async () => {
     const h = harness()
-    await expect(h.agents.start({ name: "a", prompt: "x", tools: ["read", "task"] })).rejects.toThrow(/never gets task/)
+    await expect(h.agents.start({ name: "a", prompt: "x", tools: ["read", "task"] })).rejects.toThrow(/a subagent cannot have task/)
     await expect(h.agents.start({ name: "a", prompt: "x", tools: [] })).rejects.toThrow(/at least one tool/)
   })
 

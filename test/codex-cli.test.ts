@@ -74,7 +74,7 @@ test("CLI Codex profile exposes native patch and reports execution while generic
       expect(body.store).toBe(false)
       expect(body.tools).toContainEqual({ type: "apply_patch" })
       expect(body.tools.some((tool: any) => tool.name === "edit" || tool.name === "write")).toBe(false)
-      expect(JSON.stringify(body.input)).toContain("A progress update is not a final answer.")
+      expect(JSON.stringify(body.input)).toContain("A progress update is not a final answer, so carry on after it.")
     }
     expect(codex[1].input.find((item: any) => item.type === "apply_patch_call")).toMatchObject({ call_id: "call_cli_fixture", operation })
     expect(codex[1].input.find((item: any) => item.type === "apply_patch_call_output")).toMatchObject({ call_id: "call_cli_fixture", status: "completed" })

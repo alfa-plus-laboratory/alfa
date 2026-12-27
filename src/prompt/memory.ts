@@ -47,6 +47,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { noteRead } from "../fs/freshness.ts"
+import { callHint } from "../tool/hint.ts"
 import { ALFA_DIR } from "./init.ts"
 
 /** Relative to the project root. For who creates `.alfa/`, see init.ts */
@@ -89,8 +90,9 @@ export interface MemorySet {
  *   the "has been read" entry recorded — and that ledger is kept per session (see the ★
  *   in fs/freshness.ts: "has it been read" asks **who** read it). Leave it out when you
  *   only want to count the notes (startup banner, `memory list`).
+ * @param maxBytes All notes together. In a small window 16 KB of notes would be half of it.
  */
-export function discoverMemories(root: string, sessionID?: string): MemorySet {
+export function discoverMemories(root: string, sessionID?: string, maxBytes = MAX_MEMORY_BYTES): MemorySet {
   const dir = join(root, MEMORY_DIR)
   let names: string[]
   try {
@@ -103,7 +105,7 @@ export function discoverMemories(root: string, sessionID?: string): MemorySet {
 
   const memos: Memo[] = []
   let dropped = 0
-  let budget = MAX_MEMORY_BYTES
+  let budget = Math.min(MAX_MEMORY_BYTES, maxBytes)
   for (const name of names) {
     if (memos.length >= MAX_MEMOS || budget <= 0) {
       dropped++
@@ -158,27 +160,22 @@ function readCapped(path: string, cap: number): CappedFile | undefined {
 
 /**
  * Assemble the section attached to the first message of a new session. No notes → empty
- * string — a passage saying "(none)" spends money every session describing something
- * that doesn't exist.
+ * string.
  *
- * Each note carries its path: when the model wants to change one, it has to know which.
- * The opening sentence must make clear **it wrote these itself** — it has to feel free
- * to edit its own notes, while not daring to touch the user's AGENTS.md.
+ * Each note carries its path, for when the model wants to change one. The opening says that
+ * it wrote them itself: it has to feel free to correct its own notes, and must not feel the
+ * same about the user's AGENTS.md. Notes that were left out are counted, because a memory
+ * that quietly lacks some looks like "it still knew that last week".
  */
 export function renderMemories(set: MemorySet): string {
   if (set.memos.length === 0) return ""
-  const blocks = set.memos.map((memo) => `--- ${memo.name}\n${memo.content}`)
-  const head = [
+  const memory = callHint("memory")
+  const more = set.dropped === 1 ? "1 more note is" : `${set.dropped} more notes are`
+  return [
     "<project-memory>",
-    "Notes you wrote about this project in earlier sessions, loaded automatically at the start of this one.",
-    "They are yours: correct one the moment it turns out to be wrong, and delete one that has stopped being true.",
-    "Use the memory tool to add, change or remove them.",
+    `Notes you saved about this project in earlier sessions. They were true then: check one before you rely on it, and correct or delete it with ${memory} if it is wrong.`,
+    ...set.memos.flatMap((memo) => ["", `--- ${memo.name}`, memo.content]),
+    ...(set.dropped > 0 ? ["", `[${more} not loaded, because the folder is over its size limit. Merge or delete some with ${memory}.]`] : []),
+    "</project-memory>",
   ].join("\n")
-  // What was kept out must be said. A memory quietly missing a few notes is harder to
-  // debug than no memory — the symptom is "it still remembered last week"
-  const tail =
-    set.dropped > 0
-      ? `\n\n[${set.dropped} more note${set.dropped === 1 ? "" : "s"} not loaded — the folder is over its size limit. Merge or delete some with the memory tool.]`
-      : ""
-  return `${head}\n\n${blocks.join("\n\n")}${tail}\n</project-memory>`
 }
