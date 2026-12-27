@@ -8,9 +8,7 @@
  * needs a word less in another.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { loadConfig } from "../src/config/config.ts"
 import type { HostOptions } from "../src/host/types.ts"
-import { buildRegistry } from "../src/llm/setup.ts"
 import type { ModelInfo } from "../src/llm/types.ts"
 import { agentflowBlock } from "../src/prompt/agentflow.ts"
 import { builtinSkills } from "../src/prompt/builtin-skills.ts"
@@ -40,8 +38,7 @@ interface Request { system: string; user: string; tools: Array<{ name: string; d
 async function first(one: Case): Promise<Request> {
   if (one.agents) await Bun.write(`${bench.root}/AGENTS.md`, one.agents)
   Bun.spawnSync(["git", "init", "-qb", "main"], { cwd: bench.root })
-  const { info } = buildRegistry({ config: loadConfig() }).resolve("stub/m")
-  const host = await bench.open({ mode: "default", ...one.options, model: { spec: "local/qwen3.6-27b", ref: info.ref, info: { ...info, profile: one.profile, limit: { context: one.context, output: 8_000 }, ...one.info } } })
+  const host = await bench.open({ mode: "default", ...one.options }, {}, { profile: one.profile, limit: { context: one.context, output: 8_000 }, ...one.info })
   if (one.agentflow) host.setAgentflow(6)
   await host.runTurn({ text: one.ask ?? "Fix the off-by-one error in src/total.ts." })
   return read(server.requests[0])
