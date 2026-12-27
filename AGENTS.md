@@ -35,7 +35,7 @@ English — the reply language is a separate instruction (`src/i18n/index.ts`). 
 
 ## Commands
 
-`bun test` / `bun run typecheck` / `bun run build`. The runtime is **bun ≥ 1.3, not node**
+`bun test` / `bun run typecheck` / `bun run build`. The runtime is **bun ≥ 1.5, not node**
 (text imports, `--compile` and `bun:test` all depend on it).
 
 **This repo has no lint** — don't go looking for a config, and don't add one on the side.

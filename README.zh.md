@@ -30,9 +30,9 @@ curl -fsSL https://github.com/alfa-plus-laboratory/alfa/releases/latest/download
 irm https://github.com/alfa-plus-laboratory/alfa/releases/latest/download/install.ps1 | iex
 ```
 
-安装脚本自动选择平台并校验 SHA-256。macOS/Linux 默认安装到 `~/.local/bin`，Windows 默认安装到 `%LOCALAPPDATA%\Programs\alfa`。若安装目录不在 `PATH` 中，按脚本打印的命令添加；脚本不会自动修改 shell 配置或环境变量。随后运行 `alfa` 配置模型。
+安装脚本下载对应平台的压缩包，校验 SHA-256 后再解压。macOS/Linux 默认安装到 `~/.local/bin`，Windows 默认安装到 `%LOCALAPPDATA%\Programs\alfa`。若安装目录不在 `PATH` 中，按脚本打印的命令添加；脚本不会自动修改 shell 配置或环境变量。随后运行 `alfa` 配置模型。
 
-也可以在 [Releases](https://github.com/alfa-plus-laboratory/alfa/releases/latest) 手动下载二进制及校验文件。
+也可以在 [Releases](https://github.com/alfa-plus-laboratory/alfa/releases/latest) 手动下载二进制（原始文件或 `.gz`）及校验文件。
 
 **升级：**
 
@@ -103,7 +103,7 @@ alfa 默认自己干活（`auto`）。工作区里的读取和编辑直接执行
 
 三项可重复编码任务覆盖 CSV 解析、跨包 API 迁移、重试取消。[评测说明](eval/README.md) 包含独立验收测试、耗时、token、价格、审批次数、中断恢复。夹具验证不是模型成功率，不宣称优于其它 agent。
 
-源码需要 Bun ≥ 1.3：
+源码需要 Bun ≥ 1.5：
 
 ```sh
 bun install --frozen-lockfile
