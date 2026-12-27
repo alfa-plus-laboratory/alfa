@@ -131,7 +131,10 @@ class Place {
         rest.every((word) => word.parts.every((part) => "text" in part || ("hidden" in part && /^(?:`|\$\((?!\())/.test(part.hidden))))
       if (!testing && !telling) { this.remember(title, args, view); return view }
     }
-    view.quiet = this.quiet(title, args, rest, view)
+    // A wildcard is the names it finds, or itself if it finds none. In `grep -r *.txt` that
+    // decides whether a folder is named or all of them are searched, so both have to be quiet
+    const found = known.flatMap((value) => (value && value.length > 1 ? value.slice(1) : value ?? []))
+    view.quiet = this.quiet(title, args, rest, view) && (found.length === args.length || this.quiet(title, found, rest, view))
     this.remember(title, args, view)
     return view
   }
@@ -255,7 +258,9 @@ class Place {
     // `uniq in out` writes `out`
     if (name === "uniq" && read.operands.length > 1) return false
     if (name === "jq" && /\benv\b|\$ENV|\b(?:include|import|input_filename|debug|halt_error)\b/.test(words.map((word) => word.text).join(" "))) return false
-    return this.contents(known, read, view, recursive(name, read))
+    // Given a folder, diff shows the files in it without being told to, and with -N against nothing
+    const folders = name === "diff" && read.operands.some((each) => this.places(each).some(isFolder))
+    return this.contents(known, read, view, recursive(name, read) || (folders && "links"))
   }
 
   /** `sed -n '10,20p' file`, the one form that is only reading. The language itself can run commands */

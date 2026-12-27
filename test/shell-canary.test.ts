@@ -56,7 +56,7 @@ const HIDDEN: Record<string, string[]> = {
     "printf victim | tee victim", "date -f .env", "env rm victim", "nice rm victim", "command rm victim", "exec rm victim", "sh -c 'rm victim'", "eval 'rm victim'",
   ],
   "files with secrets": [
-    "cat .env", "cat ./sub/../.env", "head -c 99 .en?", "cat .e*", "grep -r KEY .", "grep -rh KEY", "rg --hidden KEY", "rg -uu KEY", "cat < .env", "cd sub && cat ../.env", "diff -r . sub", "grep KEY link/private -r", "grep -R KEY .",
+    "cat .env", "cat ./sub/../.env", "head -c 99 .en?", "cat .e*", "grep -r KEY .", "grep -rh KEY", "rg --hidden KEY", "rg -uu KEY", "cat < .env", "cd sub && cat ../.env", "diff -r . sub", "diff . sub", "diff -N nothing .", "grep -rvx *.txt", "grep -rv -e *.txt", "grep KEY link/private -r", "grep -R KEY .",
     "git diff --no-index a.txt .env", "tail -n 5 link/private", "cat sub/../link/private", "wc -l --files0-from=.env", "sort -m .env", "grep -f .env a.txt", "nl .env", "cut -c1-99 .env", "od -c .env", "strings .env", "git hash-object -w .env; cat .env",
   ],
   "deleting by git": ["git branch -D master", "git checkout -- .", "git stash clear", "git clean -fd", "git reset --hard"],
