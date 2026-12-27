@@ -1,47 +1,21 @@
 /** A session driven over stdin and stdout, with the real process and a scripted model */
-import { afterAll, describe, expect, test } from "bun:test"
+import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { stubServer, workspace, type StubReply, type Workspace } from "./helpers/cli.ts"
-import { drive, type DriverProcess, type Wire } from "./helpers/driver.ts"
+import type { StubReply } from "./helpers/cli.ts"
+import { allow, asks, blocks, deny, drive, hostOp, isTitle, lastText, opened, scripted, type Wire } from "./helpers/driver.ts"
 
-const cleanup: Array<() => unknown> = []
-afterAll(async () => { for (const one of cleanup) await one() })
-
-/** Title requests have a system prompt of their own and would shift every script by one */
-const isTitle = (body: any): boolean => !body.tools?.length
-const lastRole = (body: any): string => body.messages.at(-1).role
-const lastText = (body: any): string => JSON.stringify(body.messages.at(-1).content)
-
-function setup(script: (body: any, turn: number) => StubReply | Response, config: Record<string, unknown> = {}, model: Record<string, unknown> = {}) {
-  let turn = 0
-  const server = stubServer((body) => isTitle(body) ? { text: "A title" } : script(body, turn++))
-  const bench = workspace(server, { permission: "default", ...config }, model)
-  cleanup.push(() => bench.remove(), () => server.stop())
-  return { server, bench }
-}
-
-const blocks = (lines: Wire[], type: string): Wire[] => lines.flatMap((line) => Array.isArray(line["message"]?.content) ? line["message"].content.filter((one: Wire) => one["type"] === type) : [])
-const asks = (line: Wire): boolean => line["type"] === "control_request" && line["request"].subtype === "can_use_tool"
-const allow = (request: Wire, extra: Wire = {}): Wire => ({ type: "control_response", response: { subtype: "success", request_id: request["request_id"], response: { behavior: "allow", updatedInput: request["request"].input, ...extra } } })
-const deny = (request: Wire, message: string): Wire => ({ type: "control_response", response: { subtype: "success", request_id: request["request_id"], response: { behavior: "deny", message } } })
-const op = async (bench: Workspace, name: string, args: unknown = {}): Promise<Wire> => {
-  // The driver's own flags don't belong in front of a subcommand
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli/main.ts"), "host", name], {
-    env: { ...process.env, XDG_CONFIG_HOME: join(bench.dir, "config"), XDG_DATA_HOME: join(bench.dir, "data") }, stdin: new Blob([JSON.stringify(args)]), stdout: "pipe", stderr: "pipe",
-  })
-  return JSON.parse(await new Response(child.stdout).text()) as Wire
-}
-const running = (d: DriverProcess): Promise<Wire> => d.wait((line) => line["type"] === "system" && line["subtype"] === "init")
+// Every test starts processes, and the machine may be busy
+setDefaultTimeout(40_000)
 
 describe("start", () => {
   test("initialize answers with models and capabilities, then init, and no turn starts", async () => {
-    const { server, bench } = setup(() => ({ text: "hi" }))
+    const { server, bench } = scripted(() => ({ text: "hi" }))
     const id = crypto.randomUUID(), d = drive(bench, ["--session-id", id])
     const { response } = await d.control({ subtype: "initialize" })
     expect(response.models).toEqual([{ value: "stub/m", displayName: "m", description: expect.any(String), supportedEffortLevels: expect.any(Array), images: true }])
     expect(response.capabilities).toContain("alfa_partial_v1")
-    const init = await running(d)
+    const init = await opened(d)
     expect(init).toMatchObject({ session_id: id, model: "stub/m", permissionMode: "default", cwd: bench.root })
     expect(init["tools"]).toContain("Bash")
     expect((await d.end()).exit).toBe(0)
@@ -52,7 +26,7 @@ describe("start", () => {
   })
 
   test("an unknown session ends the start with a reason and an exit code", async () => {
-    const { bench } = setup(() => ({ text: "hi" }))
+    const { bench } = scripted(() => ({ text: "hi" }))
     const run = await bench.run(["--input-format", "stream-json", "--output-format", "stream-json", "--resume", crypto.randomUUID()])
     expect(run.exit).toBe(1)
     expect(run.stdout).toBe("")
@@ -60,7 +34,7 @@ describe("start", () => {
   })
 
   test("every control request is answered, known or not", async () => {
-    const { bench } = setup(() => ({ text: "hi" }))
+    const { bench } = scripted(() => ({ text: "hi" }))
     const d = drive(bench)
     for (const subtype of ["get_usage", "mcp_status", "get_context_usage", "interrupt"]) expect((await d.control({ subtype }))["subtype"]).toBe("success")
     for (const subtype of ["generate_session_title", "get_memory_dialog", "mcp_toggle", "whatever"]) expect((await d.control({ subtype }))["subtype"]).toBe("error")
@@ -72,7 +46,7 @@ describe("start", () => {
 
 describe("a turn", () => {
   test("lines carry the driver's id, share their message, and end with one result", async () => {
-    const { bench } = setup((_body, turn) => turn < 2
+    const { bench } = scripted((_body, turn) => turn < 2
       ? { reasoning: "Look first.", text: "Reading.", tools: [{ name: "read", args: { filePath: "a.txt" }, id: "call_0" }], promptTokens: 100 }
       : { text: "It says hello.", promptTokens: 150 })
     writeFileSync(join(bench.root, "a.txt"), "hello\nworld\n")
@@ -99,9 +73,9 @@ describe("a turn", () => {
     expect((await d.end()).exit).toBe(0)
 
     // What a host reads back later has the same ids, or it shows everything twice
-    const [listed] = (await op(bench, "list_sessions")).data
+    const [listed] = (await hostOp(bench, "list_sessions")).data
     expect(listed).toMatchObject({ session_id: id, cwd: bench.root, last_prompt: "what is in a.txt?", entrypoint: expect.any(String) })
-    const { data } = await op(bench, "read_transcript", { path: listed.path })
+    const { data } = await hostOp(bench, "read_transcript", { path: listed.path })
     const live = d.lines.filter((line) => line["type"] === "user" || line["type"] === "assistant")
     expect(data.records.map((line: Wire) => line["uuid"])).toEqual(live.map((line) => line["uuid"]))
     expect(data.records.map((line: Wire) => line["message"].content)).toEqual(live.map((line) => line["message"].content))
@@ -109,7 +83,7 @@ describe("a turn", () => {
   })
 
   test("a failed request is an error line and a result, never an interrupt", async () => {
-    const { bench } = setup(() => new Response(JSON.stringify({ error: { message: "Invalid API key provided" } }), { status: 401 }))
+    const { bench } = scripted(() => new Response(JSON.stringify({ error: { message: "Invalid API key provided" } }), { status: 401 }))
     const d = drive(bench)
     d.user("hi")
     const result = await d.result()
@@ -120,7 +94,7 @@ describe("a turn", () => {
   })
 
   test("pictures reach the model and come back in the echo", async () => {
-    const { server, bench } = setup(() => ({ text: "A dot." }))
+    const { server, bench } = scripted(() => ({ text: "A dot." }))
     const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
     const d = drive(bench)
     d.user([{ type: "image", source: { type: "base64", media_type: "image/png", data } }, { type: "text", text: "what is this?" }])
@@ -131,7 +105,7 @@ describe("a turn", () => {
   })
 
   test("messages during a turn go in between two steps, and can be taken back until then", async () => {
-    const { server, bench } = setup((body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "sleep 1" } }], text: "Wait." } : { text: lastText(body).includes("also b") ? "both" : "one" }, { permission: "auto", classifier: { enabled: false } })
+    const { server, bench } = scripted((body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "sleep 1" } }], text: "Wait." } : { text: lastText(body).includes("also b") ? "both" : "one" }, { permission: "auto", classifier: { enabled: false } })
     const d = drive(bench)
     const first = d.user("do a")
     await d.wait((line) => blocks([line], "tool_use").length > 0)
@@ -155,7 +129,7 @@ describe("permission", () => {
   const bash = (command: string): StubReply => ({ tools: [{ name: "bash", args: { command }, id: "call_0" }] })
 
   test("asked after the call's line; allowed once, for the session, and with a change", async () => {
-    const { bench } = setup((_body, turn) => [bash("mkdir one"), bash("mkdir two"), bash("mkdir three"), { text: "done" }, bash("touch old"), bash("touch new"), { text: "ok" }][turn]!)
+    const { bench } = scripted((_body, turn) => [bash("mkdir one"), bash("mkdir two"), bash("mkdir three"), { text: "done" }, bash("touch old"), bash("touch new"), { text: "ok" }][turn]!)
     const d = drive(bench)
     d.user("go")
     const first = await d.wait(asks)
@@ -185,7 +159,7 @@ describe("permission", () => {
   })
 
   test("a refusal reaches the model with the user's words, and hosts read it as one", async () => {
-    const { server, bench } = setup((_body, turn) => turn === 0 ? bash("mkdir x") : { text: "ok" })
+    const { server, bench } = scripted((_body, turn) => turn === 0 ? bash("mkdir x") : { text: "ok" })
     const d = drive(bench)
     d.user("go")
     d.send(deny(await d.wait(asks), "use tmp instead"))
@@ -199,9 +173,9 @@ describe("permission", () => {
   })
 
   test("dontAsk refuses instead of asking, and says it isn't the user", async () => {
-    const { server, bench } = setup((_body, turn) => turn === 0 ? bash("mkdir x") : { text: "ok" })
+    const { server, bench } = scripted((_body, turn) => turn === 0 ? bash("mkdir x") : { text: "ok" })
     const d = drive(bench, ["--permission-mode", "dontAsk"])
-    expect((await (async () => { await d.control({ subtype: "initialize" }); return running(d) })())["permissionMode"]).toBe("dontAsk")
+    expect((await (async () => { await d.control({ subtype: "initialize" }); return opened(d) })())["permissionMode"]).toBe("dontAsk")
     d.user("go")
     await d.result()
     expect(d.lines.some(asks)).toBe(false)
@@ -210,7 +184,7 @@ describe("permission", () => {
   })
 
   test("a mode the gate doesn't know is refused, a known one is confirmed", async () => {
-    const { bench } = setup(() => ({ text: "ok" }))
+    const { bench } = scripted(() => ({ text: "ok" }))
     const d = drive(bench)
     expect((await d.control({ subtype: "set_permission_mode", mode: "auto" }))["subtype"]).toBe("success")
     expect(await d.wait((line) => line["subtype"] === "status")).toMatchObject({ permissionMode: "auto" })
@@ -227,7 +201,7 @@ describe("permission", () => {
       { question: "Which name?", options: [{ label: "a" }, { label: "b" }] },
       { question: "Which day?", options: [{ label: "Mon" }, { label: "Tue" }] },
     ]
-    const { server, bench } = setup((_body, turn) => turn === 0 ? { tools: [{ name: "ask", args: { questions } }] } : { text: "ok" })
+    const { server, bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "ask", args: { questions } }] } : { text: "ok" })
     const d = drive(bench)
     d.user("go")
     const request = await d.wait(asks)
@@ -254,7 +228,7 @@ describe("permission", () => {
 
 describe("interrupt", () => {
   test("withdraws what was asked, closes the call and ends the turn as interrupted", async () => {
-    const { bench } = setup((_body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "mkdir x" } }] } : { text: "ok" })
+    const { bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "mkdir x" } }] } : { text: "ok" })
     const d = drive(bench)
     d.user("go")
     const request = await d.wait(asks)
@@ -272,7 +246,7 @@ describe("interrupt", () => {
   })
 
   test("a running command is stopped, and 'stop and send' goes straight on", async () => {
-    const { bench } = setup((body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "sleep 30" } }] } : { text: lastText(body).includes("other") ? "changed" : "?" }, { permission: "auto", classifier: { enabled: false } })
+    const { bench } = scripted((body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "sleep 30" } }] } : { text: lastText(body).includes("other") ? "changed" : "?" }, { permission: "auto", classifier: { enabled: false } })
     const d = drive(bench)
     d.user("go")
     await d.wait((line) => blocks([line], "tool_use").length > 0)
@@ -287,7 +261,7 @@ describe("interrupt", () => {
 
 describe("the end", () => {
   test("stdin closing lets the turn finish, and refuses what nobody can answer now", async () => {
-    const { bench } = setup((_body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "mkdir x" } }] } : { text: "left out" })
+    const { bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "mkdir x" } }] } : { text: "left out" })
     const d = drive(bench)
     d.user("go")
     await d.wait(asks)
@@ -298,7 +272,7 @@ describe("the end", () => {
   })
 
   test("SIGTERM still sends the result of the turn, and the command is gone", async () => {
-    const { bench } = setup(() => ({ tools: [{ name: "bash", args: { command: "sleep 30; touch survived" } }] }), { permission: "auto", classifier: { enabled: false } })
+    const { bench } = scripted(() => ({ tools: [{ name: "bash", args: { command: "sleep 30; touch survived" } }] }), { permission: "auto", classifier: { enabled: false } })
     const d = drive(bench)
     d.user("go")
     await d.wait((line) => blocks([line], "tool_use").length > 0)

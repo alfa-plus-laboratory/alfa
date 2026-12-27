@@ -186,7 +186,7 @@ async function configure(args: Args): Promise<unknown> {
     throw new OpError("config_unparseable", (error as Error).message)
   }
   const before = config.providers?.[id]
-  const sameAddress = before !== undefined && [before.baseURL ?? ""].some((one) => trimmed(one) === trimmed(typed))
+  const sameAddress = before !== undefined && trimmed(before.baseURL ?? "") === trimmed(typed)
   const keep = key === "" && raw["no_key"] !== true && sameAddress
   const useKey = key || (keep ? auth[id]?.apiKey ?? "" : "")
 

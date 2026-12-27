@@ -1,5 +1,7 @@
 /** A host program on the other end of the pipes: writes lines, collects lines */
-import type { Workspace } from "./cli.ts"
+import { afterAll } from "bun:test"
+import { resolve } from "node:path"
+import { stubServer, workspace, type StubReply, type StubServer, type Workspace } from "./cli.ts"
 
 export type Wire = Record<string, any>
 
@@ -18,6 +20,43 @@ export interface DriverProcess {
   end(): Promise<{ exit: number; stderr: string }>
   kill(signal: NodeJS.Signals): void
   exited: Promise<number>
+}
+
+/** Title requests have a system prompt of their own and would shift every script by one */
+export const isTitle = (body: any): boolean => !body.tools?.length
+export const lastText = (body: any): string => JSON.stringify(body.messages.at(-1).content)
+export const blocks = (lines: Wire[], type: string): Wire[] =>
+  lines.flatMap((line) => Array.isArray(line["message"]?.content) ? line["message"].content.filter((one: Wire) => one["type"] === type) : [])
+export const asks = (line: Wire): boolean => line["type"] === "control_request" && line["request"].subtype === "can_use_tool"
+
+const answer = (request: Wire, response: Wire): Wire => ({ type: "control_response", response: { subtype: "success", request_id: request["request_id"], response } })
+export const allow = (request: Wire, extra: Wire = {}): Wire => answer(request, { behavior: "allow", updatedInput: request["request"].input, ...extra })
+export const deny = (request: Wire, message: string): Wire => answer(request, { behavior: "deny", message })
+export const opened = (d: DriverProcess): Promise<Wire> => d.wait((line) => line["type"] === "system" && line["subtype"] === "init")
+
+/**
+ * A model that follows a script, and a workspace for one test file's runs of it. `turn`
+ * counts the requests of conversations, subagents' included.
+ */
+export function scripted(script: (body: any, turn: number) => StubReply | Response, config: Record<string, unknown> = {}, model: Record<string, unknown> = {}): { server: StubServer; bench: Workspace } {
+  let turn = 0
+  const server = stubServer((body) => isTitle(body) ? { text: "A title" } : script(body, turn++))
+  const bench = workspace(server, { permission: "default", ...config }, model)
+  afterAll(async () => {
+    bench.remove()
+    await server.stop()
+  })
+  return { server, bench }
+}
+
+export const alfa = [process.execPath, resolve(import.meta.dir, "../../src/cli/main.ts")]
+
+/** `alfa host <name>` with the files of a workspace */
+export async function hostOp(bench: Workspace, name: string, args: unknown = {}): Promise<Wire> {
+  const env: Record<string, string | undefined> = { ...process.env, XDG_CONFIG_HOME: resolve(bench.dir, "config"), XDG_DATA_HOME: resolve(bench.dir, "data") }
+  for (const key of Object.keys(env)) if (key.startsWith("ALFA_")) delete env[key]
+  const child = Bun.spawn([...alfa, "host", name], { env, stdin: new Blob([JSON.stringify(args)]), stdout: "pipe", stderr: "pipe" })
+  return JSON.parse(await new Response(child.stdout).text()) as Wire
 }
 
 export const STREAM = ["--input-format", "stream-json", "--output-format", "stream-json"]
