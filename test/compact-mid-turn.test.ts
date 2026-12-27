@@ -14,7 +14,7 @@ import { join, resolve } from "node:path"
 interface Outcome { finished: boolean; overflows: number; compactions: number; prompts: any[][] }
 
 /** One turn that reads `rounds` files of about `tokens` tokens each, one per round */
-async function longTurn(options: { context: number; output: number; rounds: number; tokens: number; usage: boolean }): Promise<Outcome> {
+async function longTurn(options: { context: number; output: number; rounds: number; tokens: number; usage: boolean; prompt?: boolean }): Promise<Outcome> {
   const dir = mkdtempSync(join(tmpdir(), "alfa-mid-turn-")), root = join(dir, "workspace")
   const outcome: Outcome = { finished: false, overflows: 0, compactions: 0, prompts: [] }
   const size = (raw: string) => Math.ceil(raw.length / 3.6)
@@ -50,8 +50,8 @@ async function longTurn(options: { context: number; output: number; rounds: numb
     const env = { ...process.env }
     for (const key of Object.keys(env)) if (key.startsWith("ALFA_") || key.startsWith("APCODE_")) delete env[key]
     Object.assign(env, { XDG_CONFIG_HOME: join(dir, "config"), XDG_DATA_HOME: join(dir, "data"), ALFA_NO_UPDATE: "1" })
-    const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../src/cli/main.ts"), "-c", root, "-m", `${provider}/m`, "--no-color"], { env, stdin: "pipe", stdout: "pipe", stderr: "ignore" })
-    child.stdin.write("Read every file, one after the other.\n")
+    const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../src/cli/main.ts"), "-c", root, "-m", `${provider}/m`, "--no-color", ...(options.prompt ? ["-p", "Read every file, one after the other."] : [])], { env, stdin: "pipe", stdout: "pipe", stderr: "ignore" })
+    if (!options.prompt) child.stdin.write("Read every file, one after the other.\n")
     child.stdin.end()
     const timeout = setTimeout(() => child.kill(), 25_000)
     outcome.finished = (await new Response(child.stdout).text()).includes("ALL FILES READ")
@@ -70,6 +70,12 @@ test("★ one turn that needs more than the window compacts on the way and finis
   const resumed = run.prompts.find(messages => JSON.stringify(messages[1]).includes("<session-summary>"))!
   expect(JSON.stringify(resumed[1])).toContain("Read every file, one after the other.")
   expect(resumed.slice(2).slice(-2).map(message => message.role)).toEqual(["assistant", "tool"])
+}, 30_000)
+
+test("★ -p compacts on the way too: a long unattended task is the one that needs it most", async () => {
+  const run = await longTurn({ context: 64_000, output: 8_000, rounds: 10, tokens: 6_000, usage: true, prompt: true })
+  expect(run).toMatchObject({ finished: true, overflows: 0 })
+  expect(run.compactions).toBeGreaterThan(0)
 }, 30_000)
 
 test("★ a server that reports no usage doesn't leave the trigger on a stale number", async () => {

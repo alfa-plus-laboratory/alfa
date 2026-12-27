@@ -28,10 +28,7 @@ import { existsSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, relative, resolve, isAbsolute } from "node:path"
 import { parseArgs } from "node:util"
-import { applyCompaction, midTurnNote, type CompactResult } from "../agent/compact.ts"
-import { unmeasuredTokens } from "../agent/context.ts"
-import { compactionIndex } from "../agent/to-model-messages.ts"
-import { billedFromHistory } from "../agent/tokens.ts"
+import type { UIEvent } from "../agent/events.ts"
 import { buildRegistry, defaultModelSpec } from "../llm/setup.ts"
 import { resolveShell } from "../env/shell.ts"
 import { setModelChoices } from "./commands.ts"
@@ -62,19 +59,20 @@ import { authCommand, authUsage } from "./auth.ts"
 import { parseModelRef } from "../llm/registry.ts"
 import { isReasoningEffort, NoCredentialsError, REASONING_EFFORTS, UnknownModelError, type ModelInfo, type ModelRef, type ReasoningEffort } from "../llm/types.ts"
 import { discoverInstructions } from "../prompt/instructions.ts"
-import { finished, openSession, SessionInUseError, type HostSession, type HostView, type Notice, type NoteTone } from "../host/session.ts"
+import { AUTO_COMPACT_AT, clearSession, compactSession, resumeSession, type SwitchResult } from "../host/actions.ts"
+import { TurnQueue } from "../host/queue.ts"
+import { openSession } from "../host/session.ts"
+import { finished, SessionInUseError, type HostSession, type HostView, type Notice, type NoteTone } from "../host/types.ts"
 import { trustConcernNote, trustSummary } from "../host/trust.ts"
 import { firstFolderReview } from "./trust.ts"
 import { discoverMemories } from "../prompt/memory.ts"
 import { AGENTS_FILE, initPrompt, initScaffold } from "../prompt/init.ts"
 import { forgetApprovals } from "../permission/approvals.ts"
 import { modeInfo, MODES, normalizeMode, type PermissionMode } from "../permission/mode.ts"
-import { newSessionID } from "../session/id.ts"
 import { type SessionInfo } from "../session/store.ts"
 import type { ToolPart } from "../session/schema.ts"
 import { killAll as killAllJobs } from "../tool/bash/jobs.ts"
 import { ask } from "./ask.ts"
-import { forgetReads } from "../fs/freshness.ts"
 import { PRODUCT, programName } from "../env/program.ts"
 import { findProjectDirsCommand, performUninstall, runningFromSource, uninstallScope } from "./uninstall.ts"
 import { findWorkspaceRoot, homePath } from "../fs/workspace.ts"
@@ -97,9 +95,7 @@ import { Shell } from "./shell.ts"
 import { Activity, turnReceipt } from "./activity.ts"
 import { footerLines } from "./footer.ts"
 import { pinnedRows } from "./pinned.ts"
-import { latestPlan } from "../agent/plan.ts"
 import { Tips } from "./tips.ts"
-import { planLines } from "../tool/todo.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { displayWidth, padToWidth } from "./width.ts"
 import { brandMark, clearInteractiveViewport } from "./brand.ts"
@@ -427,6 +423,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     preview(_label: string, _text: string): void {},
     clearPreview(): void {},
   }
+  /** The UI's busy indicator. Filled in by the shell, for compaction: see compacting */
+  let setBusy = (_busy: boolean): void => {}
   /** Holder of stdin in interactive mode. Absent in -p and pipe modes. */
   let keyboard: Keyboard | undefined
   let approvalDraft: ApprovalDraft | undefined
@@ -485,8 +483,27 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return paint(`  ${mark ? `${mark} ` : ""}${text}`)
   }
   const activity = new Activity()
+  const compacting = (event: Extract<UIEvent, { type: "compaction.start" | "compaction.end" }>): void => {
+    // Mid-turn the turn already holds busy; dropping it here would show an idle box while the
+    // turn carries on
+    if (!event.midTurn) setBusy(event.type === "compaction.start")
+    if (event.type === "compaction.start") return reply(theme.dim(`  ${event.trigger === "auto" ? t.compactingAuto : t.compacting}`))
+    if (event.failed !== undefined) {
+      // The turn reports its own interruption; a second red line about it says nothing new
+      if (event.midTurn && event.failed === "interrupted") return
+      const why = t.compactFailed(event.failed)
+      return receipt(theme.red(`  ✗ ${why}`), "bad", why)
+    }
+    // Also say how many messages were kept verbatim. Otherwise "folded 40" reads as "the
+    // last few turns are gone too", while the user's next message often continues exactly
+    // those turns
+    const kept = event.kept ?? 0
+    const line = t.compacted(event.folded ?? 0, compactNumber(Math.max(0, event.tokensBefore - event.tokensAfter))) + (kept > 0 ? ` · ${t.compactKept(kept)}` : "")
+    receipt(theme.green(`  ⌦ ${line}`), "good", line)
+  }
   const view: HostView = {
     event: (event) => {
+      if (event.type === "compaction.start" || event.type === "compaction.end") return compacting(event)
       renderer.handle(event)
       activity.handle(event)
     },
@@ -573,11 +590,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 
   // ── One-shot mode ──
   if (oneShot) {
-    let result = await host.runTurn(expandOneShot(flags.prompt!, { root, receipt, reply }))
-    // ★ Dispatched subagents must be waited for. On the -p path there's no UI to wake
-    //   anyone, and "it dispatched three investigators and exited immediately" hands the
-    //   script an unfinished answer
-    if (finished(result)) result = await host.drainAgents()
+    // The run is over with the last answer, so nothing is compacted behind it
+    const queue = new TurnQueue(host, {}, { compactWhenIdle: false })
+    queue.submit({ text: expandOneShot(flags.prompt!, { root, receipt, reply }) })
+    const result = await queue.drain()
     await shutdown()
     return result.interrupted ? 130 : finished(result) ? 0 : 1
   }
@@ -593,31 +609,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   //   on this path the store may be held by a turn's unfinished write, and waiting here
   //   indefinitely turns the spin we avoided back into a hung orphan.
   keyboard.onHangup = () => { void shutdownSoon().finally(() => process.exit(0)) }
-  // ⚠ Set once a compaction this turn failed or left the window over the line anyway:
-  //   repeated, it would be a summarizer request before every remaining round. Having too
-  //   little to fold yet doesn't count — a small window is over the line from the start
-  let midTurnSpent: unknown
-  host.onBetweenRounds(async (signal) => {
-    const { store, session, meter, remeasure } = host
-    const turn = host.turnSignal()
-    if (midTurnSpent === turn || !deps.autoCompact()) return false
-    const history = store.listAll(session.id)
-    // No usage reported (some compatible servers send none): the estimate is all there is,
-    // and it was last taken at the turn boundary
-    if (meter.real === undefined) remeasure()
-    const { used, budget } = meter.snapshot
-    const next = used + (meter.real === undefined ? 0 : unmeasuredTokens(history))
-    // Nothing usable at all (a window smaller than the reserve): the gauge reads 0 there and
-    // the turn boundary never compacts. Do the same, or every other round would be one
-    if (budget === 0 || next < budget * AUTO_COMPACT_AT) return false
-    if (history.length - compactionIndex(history) < COMPACT_MIN_MID_TURN) return false
-    const compacted = await runCompaction(deps, { auto: true, midTurn: signal })
-    if (!compacted || meter.snapshot.ratio >= AUTO_COMPACT_AT) midTurnSpent = turn
-    return compacted
-  })
   const deps: InteractiveDeps = {
     ...host, renderer, region, ui, activity, modal, receipt, reply,
-    setBusy: () => {},
+    setBusy: (busy) => setBusy(busy),
+    onBusy: (handler) => { setBusy = handler },
     onResize: (handler) => {
       onResize = handler
     },
@@ -848,11 +843,12 @@ interface InteractiveDeps extends HostSession {
   renderer: Renderer
   region: LiveRegion
   /**
-   * The UI's busy indicator. Compaction uses it — during those tens of seconds the keyboard
-   * still takes input, but new messages should queue rather than be inserted into a
+   * The UI's busy indicator, for what isn't a turn but takes as long: compaction, a check,
+   * an upgrade. The keyboard still takes input, but new messages queue rather than land in a
    * history that's being folded.
    */
   setBusy(busy: boolean): void
+  onBusy(handler: (busy: boolean) => void): void
   ui: {
     preview(label: string, text: string): void
     clearPreview(): void
@@ -1328,37 +1324,18 @@ async function slashCommand(
  * things; nobody has ever asked for the latter.
  */
 function clearCommand(deps: InteractiveDeps): void {
-  // ★ Stop subagents first, then switch sessions. They were dispatched by the **previous**
-  //   session, and their answers have nowhere left to go
-  const stopped = deps.stopAgents()
-  deps.sshAccess.revoke()
-  deps.access.clearSession()
-  deps.gate.clearSession()
-  void killAllJobs()
-  const id = newSessionID()
-  deps.claimSession(id)
-  deps.session.id = id
-  // ★ Reset first, then clear — same reason as restore(): the renderer may be holding a
-  //   half line of markdown the previous session never closed, and the other order would
-  //   drop that half line into the new session's transcript
+  const { stoppedAgents } = clearSession(deps)
+  // ★ Reset the renderer first: it may be holding a half line of markdown the previous
+  //   session never closed, and that would land in the new session's transcript
   deps.renderer.reset()
   deps.renderer.resetPlan()
-  deps.plan.items = []
-  // A new session: context drops back to just system + tool definitions, and spend starts
-  // from zero. Without clearing, the status line would keep showing the previous
-  // session's numbers, which is exactly what this command is meant to clean up
-  deps.meter.drop()
-  deps.meter.resetSpend()
-  // Files read in the previous session no longer count — in the new session it doesn't
-  // hold a single byte of file content
-  forgetReads()
   deps.settleContext()
   // Nothing else on screen changes — the old session's lines stay in the scrollback above
   // — so this line is the **only** evidence that the keypress did anything
   deps.reply(theme.dim(`  ${t.cleared}`))
   // Also say how many were stopped. Otherwise the ones the user sent out just never
   // report back, with no word why
-  if (stopped > 0) deps.reply(theme.dim(`  ${t.agentsStopped(stopped)}`))
+  if (stoppedAgents > 0) deps.reply(theme.dim(`  ${t.agentsStopped(stoppedAgents)}`))
 }
 
 /**
@@ -1868,31 +1845,23 @@ function restore(
   info: SessionInfo,
   options: { replay?: boolean; clear?: () => void } = {},
 ): void {
-  const taken = deps.claimSession(info.id)
-  if (taken) {
-    deps.receipt(theme.yellow(`  ⌁ ${taken}`), "warn", taken)
+  let switched: SwitchResult
+  try {
+    switched = resumeSession(deps, info.id)
+  } catch (error) {
+    if (!(error instanceof SessionInUseError)) throw error
+    deps.receipt(theme.yellow(`  ⌁ ${error.message}`), "warn", error.message)
     return
   }
-  // Same reason as `/clear`: after resuming another session, the conclusions the previous
-  // session's subagents bring back have nowhere to go. See InteractiveDeps.stopAgents
-  const stopped = deps.stopAgents()
-  deps.sshAccess.revoke()
-  deps.access.clearSession()
-  deps.gate.clearSession()
-  void killAllJobs()
-  deps.session.id = info.id
-  deps.store.touchSession(info.id)
-  void deps.titleSession(info.id, info.preview)
+  const { history, stoppedAgents } = switched
   // ★ Reset first, then clear. The renderer may be holding a half line of markdown the
   //   previous session never closed — the other order would have that half line **land
   //   in the new session's transcript** after clearing
   deps.renderer.reset()
   options.clear?.()
 
-  const history = deps.store.listAll(info.id)
   let restored = info.messages
   deps.renderer.resetPlan()
-  deps.plan.items = latestPlan(history)
   if (options.replay !== false) {
     restored = replay(history, {
       line: (text) => deps.renderer.line(text),
@@ -1903,27 +1872,10 @@ function restore(
     deps.renderer.reset()
   }
   deps.receipt(theme.dim(`  ⏎ ${t.resumed(restored)}`), "good", t.resumed(restored))
-  if (stopped > 0) deps.receipt(theme.dim(`  · ${t.agentsStopped(stopped)}`), "info", t.agentsStopped(stopped))
-  // A different session, so of course a different usage figure — the number the provider
-  // reported belongs to the **previous** session, and the same goes for spend (it counts
-  // "how much this run spent on this session").
-  // Placed after "resumed": when resuming a nearly full session, the reminder then won't
-  // jump ahead of "restored N messages" and read as if it were about another session
-  deps.meter.drop()
-  // ★ Spend **continues from the previous run of this session**, not from zero. Tokens this
-  //   session spent before were really spent, and restarting the process doesn't refund
-  //   them — show 0 and a long-running session resumed with `--continue` would only ever
-  //   show the small "since this launch" slice, while the user reads it to learn what
-  //   this session has cost
-  deps.meter.resetSpend(billedFromHistory(history))
-  // A different session, so what's been read changes too. The read outputs in history are
-  // indeed still in context, but they may be from three days ago — and "resume after a
-  // process restart" has to re-read anyway; the same command giving different safety
-  // levels for "resume after restart" versus "resume while running" is what would
-  // really bite
-  forgetReads()
+  if (stoppedAgents > 0) deps.receipt(theme.dim(`  · ${t.agentsStopped(stoppedAgents)}`), "info", t.agentsStopped(stoppedAgents))
+  // After "resumed": for a nearly full session the reminder then won't jump ahead of
+  // "restored N messages" and read as if it were about another session
   deps.settleContext()
-
 }
 
 
@@ -2141,55 +2093,6 @@ function expandOneShot(text: string, host: InitHost): string {
 }
 
 /**
- * With fewer messages than this there's nothing worth compacting — compaction itself
- * costs a request
- */
-const COMPACT_MIN_MESSAGES = 4
-/**
- * The same between two rounds of a turn. Lower: there each message is a whole round, and on
- * a small window the request plus two large reads is already all of it
- */
-const COMPACT_MIN_MID_TURN = 3
-
-/**
- * At what fraction to act on our own.
- *
- * Sitting a bit above the yellow line (WARN_AT = 0.8) is deliberate: that line first says
- * "nearly full", leaving the user some room to decide for themselves — compact now,
- * finish what they're in the middle of first, or just switch sessions. Only at this line
- * do we stop waiting for them, because beyond it is the wall, and hitting the wall looks
- * like "every turn fails" — by then the only move they have is compaction, and they're
- * most likely stuck in the middle of something half done.
- */
-const AUTO_COMPACT_AT = 0.9
-
-/**
- * A turn finished; see whether to compact on our own.
- *
- * ── Here first, and between rounds only as the fallback ──
- * Compaction rewrites nothing in the store, but it moves where the model's history
- * starts: it appends a compaction point, and from then on everything before it — bar
- * whole turns kept verbatim (CompactPart.keptFrom) — reaches the model only as the
- * summary. At the turn boundary the history is complete and nobody is reading it, so
- * this is where it should happen. What was wrong was making it the *only* place: one long
- * autonomous turn reached 100% and failed on overflow before its boundary came. So the
- * loop also offers the gap between two rounds (betweenRounds, LoopDeps.between): never
- * mid-call — every tool of the last round has its result — but the turn in progress is
- * then usually folded too, which is why that path hands the model the user's request and
- * its plan verbatim (midTurnNote in agent/compact.ts).
- *
- * ── No compaction after an interrupt ──
- * The user just pressed esc; what they want is to **stop**. Automatically running
- * something that takes tens of seconds right then is exactly what that keypress was
- * trying to avoid.
- */
-async function maybeAutoCompact(deps: InteractiveDeps, outcome?: { interrupted?: boolean }): Promise<void> {
-  if (!deps.autoCompact() || outcome?.interrupted === true) return
-  if (deps.meter.snapshot.ratio < AUTO_COMPACT_AT) return
-  await runCompaction(deps, { auto: true })
-}
-
-/**
  * `/compact [auto on|off] [what to keep]`: fold history into handoff notes.
  *
  * ── It folds **the copy sent to the model**, not the one in the store ──
@@ -2211,7 +2114,8 @@ async function compactCommand(arg: string, deps: InteractiveDeps): Promise<void>
     autoCompactCommand(words.slice(1).join(" ").toLowerCase(), deps)
     return
   }
-  await runCompaction(deps, { focus: arg })
+  const outcome = await compactSession(deps, { ...(arg.length > 0 ? { focus: arg } : {}) })
+  if (outcome.status === "nothing") deps.reply(theme.dim(`  ${t.compactNothing}`))
 }
 
 /**
@@ -2401,75 +2305,6 @@ function autoCompactCommand(arg: string, deps: InteractiveDeps): void {
 }
 
 /**
- * Actually run a compaction. `/compact` and the automatic trigger take the same path —
- * write it once for each and sooner or later you get an error like "manual compaction
- * cleared the ledger, automatic didn't", which only surfaces in long sessions.
- */
-async function runCompaction(deps: InteractiveDeps, options: { focus?: string; auto?: boolean; midTurn?: AbortSignal } = {}): Promise<boolean> {
-  const history = deps.store.listAll(deps.session.id)
-  const foldable = history.length - compactionIndex(history)
-  if (foldable < (options.midTurn ? COMPACT_MIN_MID_TURN : COMPACT_MIN_MESSAGES)) {
-    // Stay quiet on the automatic path: the user pressed no key, and "nothing worth
-    // compacting" isn't something they need to know
-    if (!options.auto) deps.reply(theme.dim(`  ${t.compactNothing}`))
-    return false
-  }
-
-  const before = deps.meter.snapshot.used
-  // Mid-turn the turn already holds busy; dropping it here would show an idle box while
-  // the turn carries on
-  if (!options.midTurn) deps.setBusy(true)
-  deps.reply(theme.dim(`  ${options.auto ? t.compactingAuto : t.compacting}`))
-  let result: CompactResult
-  try {
-    result = await deps.compact(history, options.focus, options.midTurn)
-  } finally {
-    if (!options.midTurn) deps.setBusy(false)
-  }
-
-  if (result.failed || result.text.length === 0) {
-    // The turn reports its own interruption; a second red line about it says nothing new
-    if (options.midTurn?.aborted) return false
-    const why = t.compactFailed(result.failed ?? "empty summary")
-    deps.receipt(theme.red(`  ✗ ${why}`), "bad", why)
-    return false
-  }
-
-  applyCompaction(deps.store, deps.session.id, result.text, {
-    folded: result.folded,
-    tokensBefore: before,
-    ...(result.keptFrom ? { keptFrom: result.keptFrom } : {}),
-  }, {
-    ...(history.length > 0 ? { after: history.at(-1)! } : {}),
-    ...(options.midTurn ? { note: midTurnNote(history, planLines(deps.plan.items), result.keptFrom) } : {}),
-  })
-  // The reported number is from the request **before** compaction and no longer counts.
-  // Without clearing it, the gauge would stay frozen — right at the moment the user is
-  // staring at it
-  deps.meter.drop()
-  // The pinned plan follows what the model is sent: folded away → gone, kept tail → stays.
-  // Mid-turn the note hands the plan back, so it stays pinned
-  if (!options.midTurn) deps.plan.items = latestPlan(deps.store.listAll(deps.session.id))
-  // The folded history includes those read outputs. Handoff notes often say "next: change
-  // X to Y in foo.ts", and without clearing the ledger it would act on that line directly
-  // — while it no longer has foo.ts in hand
-  forgetReads()
-  deps.remeasure()
-  const freed = Math.max(0, before - deps.meter.snapshot.used)
-  // Also say how many messages were kept verbatim. Otherwise "folded 40" reads as "the
-  // last few turns are gone too", while the user's next message often continues exactly
-  // those turns
-  const line =
-    t.compacted(result.folded, compactNumber(freed)) + (result.kept > 0 ? ` · ${t.compactKept(result.kept)}` : "")
-  deps.receipt(theme.green(`  ⌦ ${line}`), "good", line)
-  // Re-arm the "nearly full" reminder. If it's still above the yellow line after
-  // compaction (possible in a session piled with tens of MB of output), it says so again
-  // on the spot — which is exactly what the user needs to know
-  deps.settleContext()
-  return true
-}
-
-/**
  * `/view`: the single-column transcript is the only view, so this just says so and
  * points at the scrollback and `/detail`. Kept rather than deleted for anyone who still
  * types `/view stream` — "unknown command" would leave them guessing where the other view
@@ -2648,7 +2483,7 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
     },
     pasteText: (text) => saveDataImages(text, join(dataDir(), "clipboard")),
     // The launch tip is gone for good once anything is sent (see cli/tips.ts)
-    onSubmit: (text) => { tips.dismiss(); void pump(text) },
+    onSubmit: (text) => { tips.dismiss(); queue.submit({ text }) },
     onSubmitBusy: (text) => {
       // Settings-only commands are handled on the spot even mid-turn. See isLiveCommand
       if (isLiveCommand(text)) {
@@ -2657,7 +2492,10 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
         void command(text.trim()).finally(() => deps.renderer.line(""))
         return "handled"
       }
-      if (!deps.submitWhileBusy(text)) return false
+      // Other slash commands act on **this session** (switch session, fold history, switch
+      // model); they're not words for the model. Mid-turn they would pull the ground out from
+      // under it, so they queue
+      if (text.trim().startsWith("/") || !queue.steer({ text })) return false
       appendHistory(text)
       for (const line of userLines(text, deps.region.active ? deps.region.width : undefined)) deps.renderer.line(line)
       return true
@@ -2745,7 +2583,7 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
     finally { deps.onResize(() => shell.paint()); shell.paint() }
   }
   deps.setApprovalDraft({ editor, restore: () => shell.paint() })
-  deps.setBusy = (busy) => shell.setBusy(busy)
+  deps.onBusy((busy) => shell.setBusy(busy))
   deps.ui.preview = (label, text) => shell.setPreview(label, text)
   deps.ui.clearPreview = () => shell.clearPreview()
   deps.onResize(() => shell.paint())
@@ -2768,22 +2606,6 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
   }
 
 
-  /**
-   * User input and subagent wake-ups share one lock; after an interrupt it must not resume
-   * on its own
-   */
-  const pending: string[] = []
-  let pumping = false
-  /**
-   * Was woken while running.
-   *
-   * ★ Without recording this there's a hole: a report lands after runTurn returns but
-   *   before the loop has decided, that wake is blocked by the pumping lock, and if this
-   *   turn was interrupted by esc (mayResume is false) the loop just wraps up — the report
-   *   sits in the store waiting for the user to speak, while the screen says "you'll be
-   *   woken". A newly arrived report is **new input**, not "carry on after an interrupt".
-   */
-  let wokenWhilePumping = false
   const echo = (text: string) => {
     for (const line of userLines(text, deps.region.width)) deps.renderer.line(line)
   }
@@ -2802,60 +2624,40 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
   }
 
   /**
-   * Run one message, then check whether anything piled up in the queue.
-   *
-   * Pressing enter while running doesn't interrupt: a plain message slips into the running
-   * turn (submitWhileBusy), a slash command queues here — an afterthought shouldn't force
-   * the user to wait for the previous turn to end before they can type.
+   * Pressing enter while a turn runs doesn't interrupt: a plain message slips into the
+   * running turn (onSubmitBusy), a slash command waits in the shell's own queue and is
+   * taken from there. An afterthought shouldn't force the user to wait before they can type.
    */
-  const pump = async (first?: string): Promise<void> => {
-    if (first !== undefined) pending.push(first)
-    if (pumping) {
-      if (first === undefined) wokenWhilePumping = true
-      return
-    }
-    pumping = true
-    let mayResume = true
-    try {
-      while (true) {
-        const next = pending.shift() ?? shell.takeQueued()
-        const woken = wokenWhilePumping
-        wokenWhilePumping = false
-        if (next === undefined && (!(mayResume || woken) || !deps.hasUnanswered())) break
-
-        let send: string | undefined
-        if (next !== undefined) {
-          appendHistory(next)
-          // A line starting with `/` is echoed before it runs, so what it prints lands
-          // under it; anything else is echoed as the message it turns out to be. A path
-          // like `/Users/…` or an unknown command takes the first branch and still goes
-          // to the model — the echo is the same one either way
-          const slash = next.trim().startsWith("/")
-          const expanded = slash ? await command(next) : await slashCommand(next, deps, done)
-          if (expanded === true) continue
-          if (!slash) echo(next)
-          send = expanded === false ? next : expanded
-        }
-
-        shell.setBusy(true)
-        const outcome = await deps.runTurn(send)
-        const summary = deps.activity.end()
-        shell.setBusy(false)
-        if (summary) deps.renderer.line(theme.dim(`  ✻ ${turnReceipt(summary)}`))
-        deps.renderer.line("")
-        mayResume = finished(outcome)
-        deps.settleContext()
-        await maybeAutoCompact(deps, outcome)
-        void files.refresh().then(() => shell.paint())
-      }
-    } catch (error) {
+  const queue = new TurnQueue(deps, {
+    take: () => {
+      const text = shell.takeQueued()
+      return text === undefined ? undefined : { text }
+    },
+    prepare: async (item) => {
+      appendHistory(item.text)
+      // A line starting with `/` is echoed before it runs, so what it prints lands under it;
+      // anything else is echoed as the message it turns out to be. A path like `/Users/…` or
+      // an unknown command takes the first branch and still goes to the model — the echo is
+      // the same one either way
+      const slash = item.text.trim().startsWith("/")
+      const expanded = slash ? await command(item.text) : await slashCommand(item.text, deps, done)
+      if (expanded === true) return undefined
+      if (!slash) echo(item.text)
+      return expanded === false ? item : { ...item, text: expanded }
+    },
+    start: () => shell.setBusy(true),
+    end: () => {
+      const summary = deps.activity.end()
+      shell.setBusy(false)
+      if (summary) deps.renderer.line(theme.dim(`  ✻ ${turnReceipt(summary)}`))
+      deps.renderer.line("")
+    },
+    settled: () => void files.refresh().then(() => shell.paint()),
+    failed: (error) => {
       shell.setBusy(false)
       deps.reply(describe(error))
-    } finally {
-      pumping = false
-    }
-  }
-  deps.onWake(() => void pump())
+    },
+  })
 
   deps.onSignal(() => shell.stop())
   shell.start()
@@ -2899,25 +2701,22 @@ async function piped(deps: InteractiveDeps): Promise<number> {
   const exit = () => {
     stop = true
   }
+  const queue = new TurnQueue(deps, {
+    prepare: async (item) => {
+      const expanded = await slashCommand(item.text, deps, exit)
+      return expanded === true ? undefined : expanded === false ? item : { ...item, text: expanded }
+    },
+    end: () => deps.renderer.line(""),
+    failed: (error) => deps.reply(describe(error)),
+  })
   for await (const line of readLines(process.stdin)) {
     const text = line.trim()
     if (text.length === 0) continue
     // A pipe has no echo, so print the question ourselves; otherwise the output holds only
     // answers with no way to tell what they're answering
     for (const line of userLines(text, deps.region.active ? deps.region.width : undefined)) deps.renderer.line(line)
-    const expanded = await slashCommand(text, deps, exit)
-    if (expanded !== true) {
-      const outcome = await deps.runTurn(expanded === false ? text : expanded)
-      // ★ Dispatched subagents must be waited for. On the pipe path there's no UI to wake
-      //   anyone, and "it dispatched three investigators and exited immediately" hands
-      //   downstream an unfinished answer
-      if (finished(outcome)) await deps.drainAgents()
-      deps.renderer.line("")
-      deps.settleContext()
-      // Pipes need it even more: dozens of messages fed in by a while loop, and once the
-      // window is full every remaining one fails, with nobody there to see it
-      await maybeAutoCompact(deps, outcome)
-    }
+    queue.submit({ text })
+    await queue.drain()
     if (stop) break
   }
   return 0

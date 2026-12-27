@@ -26,7 +26,7 @@ import {
   type ReasoningEffort,
   type Tokens,
 } from "../llm/types.ts"
-import { MAX_STEPS, MAX_STEPS_PROMPT } from "../prompt/max-steps.ts"
+import { MAX_STEPS, maxStepsPrompt } from "../prompt/max-steps.ts"
 import { newMessageID } from "../session/id.ts"
 import type { AssistantMessage, MessageWithParts, ToolPart } from "../session/schema.ts"
 import type { Store } from "../session/store.ts"
@@ -143,6 +143,8 @@ export interface RunInput {
   attachments?: Attachment[]
   /** See UserMessage.clientID. Ignored without text */
   clientID?: string
+  /** Model requests at most, the last one without tools. Default MAX_STEPS */
+  maxSteps?: number
 }
 
 export interface RunResult {
@@ -152,7 +154,7 @@ export interface RunResult {
   billedTokens: Tokens
   interrupted: boolean
   error?: Error
-  /** Stopped because it hit MAX_STEPS */
+  /** Stopped because it hit the step limit */
   hitStepLimit: boolean
 }
 
@@ -174,6 +176,7 @@ export class Loop {
       })
     }
 
+    const maxSteps = Math.max(1, input.maxSteps ?? MAX_STEPS)
     let steps = 0
     let billed = emptyTokens()
     let interrupted = false
@@ -207,7 +210,7 @@ export class Loop {
       }
 
       steps++
-      const isLastStep = steps >= MAX_STEPS
+      const isLastStep = steps >= maxSteps
 
       const parentID = latestUser(history)?.info.id
       if (!parentID) break // no user message at all, nothing to answer
@@ -236,7 +239,7 @@ export class Loop {
         model: input.model,
         // On the round that hits the cap: put it in system, not history — it shouldn't be
         // persisted, and the next turn has no need to see this text again.
-        system: isLastStep ? [...system, MAX_STEPS_PROMPT] : system,
+        system: isLastStep ? [...system, maxStepsPrompt(maxSteps)] : system,
         messages: toLLMMessages(history, { model: input.model }),
         tools: this.deps.tools(),
         makeToolContext: (call) => {

@@ -14,9 +14,9 @@
  */
 export const MAX_STEPS = 100
 
-export const MAX_STEPS_PROMPT = [
+export const maxStepsPrompt = (limit: number): string => [
   "<system-reminder>",
-  `You have reached the maximum number of tool-use steps (${MAX_STEPS}) for this turn.`,
+  `You have reached the maximum number of tool-use steps (${limit}) for this turn.`,
   "No further tool calls are possible. Respond now with text only:",
   "- What you accomplished",
   "- What is left unfinished, and precisely where you stopped",
@@ -24,3 +24,5 @@ export const MAX_STEPS_PROMPT = [
   "Do not apologize at length. Be specific and factual.",
   "</system-reminder>",
 ].join("\n")
+
+export const MAX_STEPS_PROMPT = maxStepsPrompt(MAX_STEPS)

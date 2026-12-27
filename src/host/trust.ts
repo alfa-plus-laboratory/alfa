@@ -178,7 +178,8 @@ export function trustConcernNote(detail: string): string {
 export function settleTrustReview(
   root: string,
   report: string,
-  path?: string,
+  /** null = write nothing down */
+  path?: string | null,
   previousConcern?: string,
 ): TrustOutcome {
   const verdict = readVerdict(report)
@@ -187,8 +188,10 @@ export function settleTrustReview(
   // downgrade the risk to plain untrusted. Only an explicit clean lifts it; new concerns
   // replace the old summary with the newer findings.
   const trust: TrustState = verdict === "clean" ? "trusted" : verdict === "concerns" || previousConcern !== undefined ? "concerns" : "untrusted"
-  if (trust === "concerns") markTrustConcern(root, verdict === "concerns" ? detail : previousConcern ?? detail, ...(path ? ([path] as const) : ([] as const)))
-  else markTrust(root, trust, ...(path ? ([path] as const) : ([] as const)))
+  if (path !== null) {
+    if (trust === "concerns") markTrustConcern(root, verdict === "concerns" ? detail : previousConcern ?? detail, path)
+    else markTrust(root, trust, path)
+  }
   return { verdict, trust, detail }
 }
 

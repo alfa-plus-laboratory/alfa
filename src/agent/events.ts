@@ -25,6 +25,17 @@ export type UIEvent =
   /** Retrying. attempt is the one that just failed. */
   | { type: "retry"; attempt: number; maxAttempts: number; delayMs: number; message: string }
   | { type: "error"; error: Error }
+  /** History is being folded into a summary; between two rounds of a turn if midTurn */
+  | ({ type: "compaction.start" } & CompactionInfo)
+  /** failed = nothing was folded, and why; otherwise the summary and how much it replaced */
+  | ({ type: "compaction.end"; tokensAfter: number; failed?: string; summary?: string; folded?: number; kept?: number } & CompactionInfo)
+
+export interface CompactionInfo {
+  sessionID: string
+  trigger: "manual" | "auto"
+  midTurn: boolean
+  tokensBefore: number
+}
 
 export type Listener<E> = (event: E) => void
 

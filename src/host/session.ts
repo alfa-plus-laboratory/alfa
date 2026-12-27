@@ -19,7 +19,7 @@ import { writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { checkReminder, detectChecker, runCheck, worthChecking } from "../agent/check.ts"
-import { createCompactor, type CompactFn, type CompactResult } from "../agent/compact.ts"
+import { createCompactor, type CompactFn } from "../agent/compact.ts"
 import { ContextMeter, contextReport, type ContextReport } from "../agent/context.ts"
 import { Emitter, type UIEvent } from "../agent/events.ts"
 import { isFlowWindow } from "../agent/flow.ts"
@@ -31,33 +31,16 @@ import { liveHistory } from "../agent/to-model-messages.ts"
 import { billedFromHistory, usable, WARN_AT } from "../agent/tokens.ts"
 import { appendUserMessage, type Attachment } from "../agent/user-message.ts"
 import { loadAuth } from "../config/auth.ts"
-import {
-  configPath,
-  loadConfig,
-  rememberAgentflow,
-  rememberAutoCompact,
-  rememberAutoOutsideReads,
-  rememberCheck,
-  rememberClassifierEnabled,
-  rememberClassifierModel,
-  rememberEffort,
-  rememberPermission,
-  rememberThinking,
-  saveConfig,
-  setDefaultModel,
-  type Config,
-  type LanguageConfig,
-  type TrustState,
-} from "../config/config.ts"
+import { configPath, loadConfig, rememberAgentflow, rememberAutoCompact, rememberAutoOutsideReads, rememberCheck, rememberClassifierEnabled, rememberClassifierModel, rememberEffort, rememberPermission, rememberThinking, saveConfig, setDefaultModel, type Config, type LanguageConfig, type TrustState } from "../config/config.ts"
 import { folderConfig, isEmptyFolder, isFirstVisit, markTrust, needsTrustChoice, rememberFolder, trustFor } from "../config/folders.ts"
 import { programName } from "../env/program.ts"
 import { envNameInUse } from "../env/vars.ts"
 import { Extensions } from "../extension/api.ts"
-import { workspaceLabel, type WorkspaceLabel } from "../fs/workspace.ts"
+import { workspaceLabel } from "../fs/workspace.ts"
 import { setInterfaceLanguage, t, uiText } from "../i18n/index.ts"
 import { OPENAI_CACHE_RULES } from "../llm/cache/openai.ts"
 import { CACHE_ADAPTERS } from "../llm/cache/protocols.ts"
-import { Diagnostics, type DiagnosticSnapshot } from "../llm/diagnostics.ts"
+import { Diagnostics } from "../llm/diagnostics.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { aggregateExecutionUsage } from "../llm/execution-usage.ts"
 import { parseModelRef, resolveTypedModel } from "../llm/registry.ts"
@@ -66,14 +49,13 @@ import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import { stream } from "../llm/stream.ts"
 import { NoCredentialsError, UnknownModelError, type LLMRequest, type ModelInfo, type ModelRef, type ReasoningEffort } from "../llm/types.ts"
 import { observeUsage, type UsageRecord } from "../llm/usage.ts"
-import { loadMcpConfig, type McpProblem, type McpServerConfig } from "../mcp/config.ts"
-import { McpManager, MCP_SERVER_PERMISSION, type McpStatus } from "../mcp/manager.ts"
+import { loadMcpConfig, type McpServerConfig } from "../mcp/config.ts"
+import { McpManager, MCP_SERVER_PERMISSION } from "../mcp/manager.ts"
 import { loadApprovals, rememberApprovals, toRuleset } from "../permission/approvals.ts"
 import { delegatedTask, userVoice } from "../permission/auto/evidence.ts"
 import { createAutoDecider } from "../permission/auto/index.ts"
 import { createLLMClassifier } from "../permission/auto/llm.ts"
-import { PermissionGate, type PromptFn, type PromptRequest } from "../permission/gate.ts"
-import type { PermissionMode } from "../permission/mode.ts"
+import { PermissionGate, type PromptFn } from "../permission/gate.ts"
 import { builtinSkills } from "../prompt/builtin-skills.ts"
 import { gitContextBlock } from "../prompt/git.ts"
 import { discoverMemories, renderMemories } from "../prompt/memory.ts"
@@ -86,8 +68,7 @@ import { sandboxStatus } from "../security/sandbox.ts"
 import { SshHostAccess } from "../security/ssh-access.ts"
 import { runSsh } from "../security/ssh.ts"
 import { newSessionID } from "../session/id.ts"
-import type { MessageWithParts } from "../session/schema.ts"
-import { processAlive, Store, type Mail, type Peer, type SessionInfo } from "../session/store.ts"
+import { processAlive, Store, type Mail, type Peer } from "../session/store.ts"
 import type { JobSnapshot } from "../tool/background.ts"
 import { kill as killJob, killAll as killAllJobs, list as listJobs, read as readJob, setJobObserver } from "../tool/bash/jobs.ts"
 import { registerBuiltins } from "../tool/builtin.ts"
@@ -95,356 +76,32 @@ import { createToolContext } from "../tool/context.ts"
 import type { Messenger } from "../tool/message.ts"
 import { ToolRegistry } from "../tool/registry.ts"
 import { parseTodos, PlanNudge, type TodoItem } from "../tool/todo.ts"
-import type { Answer, AskDecision, Question } from "../tool/types.ts"
+import type { Question } from "../tool/types.ts"
 import { envelope, inspectLocalText, LOCAL_SOURCES, sanitize, scanForInjection } from "../tool/untrusted.ts"
 import { compact as compactNumber, firstLine } from "../util/format.ts"
 import { redact } from "../util/redact.ts"
 import { configDir, dataDir, startToolOutputGC } from "../util/xdg.ts"
 import { collectImages, hasDataImage, imageReferences, saveDataImages, type ImageProblem } from "./attachments.ts"
+import { compactBetweenRounds } from "./actions.ts"
 import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyNote, trustReviewPrompt } from "./trust.ts"
-
-/**
- * How long a run without a front end that can be woken waits for subagents at most.
- *
- * The cap isn't distrust of them (they have their own step limit); it's that this path
- * mostly runs in scripts or CI, and a command that never returns is much harder to debug
- * than an incomplete answer.
- */
-const ONE_SHOT_AGENT_LIMIT_MS = 15 * 60_000
-
-export type NoteTone = "info" | "good" | "warn" | "bad"
-
-/** One line of record: something happened that isn't part of the model's answer */
-export interface Notice {
-  tone: NoteTone
-  /** Plain text; how a tone looks is up to the view */
-  text: string
-  /** The character the terminal puts in front */
-  mark?: string
-  /** True for good news nobody needs to look at */
-  quiet?: boolean
-}
-
-/** What whoever shows the session has to supply */
-export interface HostView {
-  event(event: UIEvent): void
-  /** The same for a subagent's own stream, named by its job */
-  subagentEvent?(job: string, event: UIEvent): void
-  /** Live output of a running tool, the latest tail each time. undefined = it settled */
-  progress?(callID: string, tool: string, text: string | undefined): void
-  /** The signal is the asker's: once it aborts, nobody waits for the answer any more */
-  permission(request: PromptRequest, signal: AbortSignal | undefined): Promise<AskDecision>
-  ask(question: Question, signal: AbortSignal | undefined): Promise<Answer>
-  notice(notice: Notice): void
-  /** A longer answer to the user, not from the model */
-  reply(text: string, tone?: NoteTone): void
-  turnStart?(): void
-  /** What `/model` can switch to, at the start and whenever it changes */
-  modelsChanged?(choices: string[]): void
-}
-
-export interface HostOptions {
-  cwd: string
-  root: string
-  config: Config
-  registry: ReturnType<typeof buildRegistry>
-  model: { spec: string; ref: ModelRef; info: ModelInfo }
-  /** Default: what the configuration remembers, and "auto" without that */
-  mode?: PermissionMode
-  thinking?: boolean
-  /** null = send none, even if the configuration remembers one */
-  effort?: ReasoningEffort | null
-  /** Carry on with this session. UnknownSessionError if there is none */
-  sessionID?: string
-  /** Carry on with the newest session of this directory, if there is one */
-  continueLatest?: boolean
-  /** Whether a new session gets a title from the model. Default true */
-  title?: boolean
-  /** Whether other sessions on this machine can send this one messages. Default true */
-  reachable?: boolean
-  /** Write the metrics of the run to this file when it closes */
-  report?: string
-}
-
-export class UnknownSessionError extends Error {
-  constructor(id: string) {
-    super(uiText(`No session "${id}".`, `没有会话“${id}”。`, `セッション「${id}」はありません。`))
-    this.name = "UnknownSessionError"
-  }
-}
-
-/** Another live process has the session open. See Store.claim */
-export class SessionInUseError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = "SessionInUseError"
-  }
-}
-
-/**
- * Turn outcomes decide whether automatic continuation and compaction may proceed.
- */
-export interface TurnOutcome {
-  interrupted?: boolean
-  hitStepLimit?: boolean
-  error?: string
-}
-
-/** Ended on its own terms. Anything else must not be carried on with automatically */
-export function finished(outcome: TurnOutcome): boolean {
-  return !outcome.interrupted && !outcome.hitStepLimit && outcome.error === undefined
-}
-
-export interface HostSession {
-  emitter: Emitter<UIEvent>
-  subagents: SubagentJobs
-  extensions: Extensions
-  access: AccessManager
-  sshAccess: SshHostAccess
-  runner: Runner
-  /** No text = go on answering the unanswered one in history (subagent reports use this) */
-  runTurn(text?: string): Promise<TurnOutcome>
-  /**
-   * Mutable box for the current session. **Don't pull the id out and keep it** — /resume
-   * swaps it
-   */
-  session: { id: string }
-  cwd: string
-  root: string
-  /** cwd / root as shown to the user. The always-visible "where am I" in the UI */
-  workspace: WorkspaceLabel
-  /**
-   * The current model string. **Read live** — `/model` swaps it, and anywhere that stores
-   * a copy stays stuck on the old one forever
-   */
-  spec(): string
-  store: Store
-  titleSession(sessionID: string, initialPrompt: string): Promise<void>
-  /**
-   * The context gauge. The status line reads it every frame, so it must be **cached**, not
-   * computed live
-   */
-  meter: ContextMeter
-  /** How much is used now, and by whom. Used by `/context` */
-  diagnostics(): DiagnosticSnapshot
-  measure(): ContextReport
-  /**
-   * Re-estimate usage. Must be called after compaction, clearing or switching sessions —
-   * the reported number no longer holds
-   */
-  remeasure(): void
-  /** A turn finished: re-estimate + one reminder when nearly full */
-  settleContext(): void
-  /** Dispatch the compaction agent to write handoff notes. interrupt() handles aborts */
-  compact(history: MessageWithParts[], focus?: string, midTurn?: AbortSignal): Promise<CompactResult>
-  /**
-   * The user wants to stop what's in progress.
-   *
-   * Not just this turn: compaction is also something **that takes tens of seconds**, and
-   * when the user presses esc they don't know which kind they're waiting on. Both share
-   * one entry point so that "I pressed it and nothing happened" never occurs.
-   */
-  interrupt(): void
-  /**
-   * Interface / reply language. /language can change it, so it's a live object, not a
-   * snapshot
-   */
-  language: Required<LanguageConfig>
-  /**
-   * The current turn's abort signal. On interrupt, any pending permission question must be
-   * taken down along with it.
-   */
-  turnSignal(): AbortSignal | undefined
-  /** Background processes started by bash */
-  jobs(): readonly JobSnapshot[]
-  /** The checklist the pinned plan row shows; replaced on session switch and compaction */
-  plan: { items: TodoItem[] }
-  /** Install the repaint for changes the main event stream doesn't carry */
-  onLiveChange(handler: () => void): void
-  /**
-   * Subagents dispatched by task. **Listed separately** from processes (`/agents` vs
-   * `/jobs`); see the two data sources in main()
-   */
-  agents(): readonly JobSnapshot[]
-  /** `/agents kill`: kill every subagent of this session for good. Returns the names killed. */
-  killAgents(): Promise<string[]>
-  /** `/agents <id> suspend`: stop it but keep its memory for resume. Returns the receipt. */
-  suspendAgent(id: string): Promise<string>
-  jobOutput(id: string, kill: boolean): Promise<string>
-  /**
-   * A message the user slips in while it's still running, passed into the running turn on
-   * the spot.
-   *
-   * Returns false = this message can't be passed that way (a slash command); it queues as
-   * usual.
-   */
-  submitWhileBusy(text: string): boolean
-  /**
-   * Insert a message into the current session that **the model sees but the UI doesn't
-   * show**.
-   *
-   * ── Why flipping a switch also inserts a message into history ──
-   * The system prompt is rebuilt every step, so once `/agentflow` is flipped, the next
-   * request already carries the new section — in theory "effective immediately". In real
-   * runs it isn't: in a session twenty turns in, **history speaks much louder than
-   * system**. In front of the model sit twenty turns of evidence that "I've always done
-   * it myself", while the change happens only inside a long text it has seen since the
-   * first request, with a few sections quietly swapped this time. What the user sees is
-   * "I flipped the switch, and it's still doing things the old way".
-   *
-   * A message landing **at the moment of the switch** turns it into an event: it has a
-   * position, a time, and sits right next to the steps that follow. The synthetic flag
-   * keeps it out of the scrollback — it's not something the user
-   * said (see TextPart.synthetic in session/schema.ts).
-   */
-  noteToModel(text: string): void
-  /** Whether history holds an unanswered message (that's how subagent reports come in) */
-  hasUnanswered(): boolean
-  /**
-   * Wait for all subagents to come back and digest their reports. Needed by the two paths
-   * that have no UI to wake anyone
-   */
-  drainAgents(): Promise<TurnOutcome>
-  /**
-   * The "something needs answering, go around once" entry point. The host hooks up its own
-   * pump — besides the main loop there's queued user input and context
-   * recomputation that must follow along, and only the host knows about those
-   */
-  onWake(handler: () => void): void
-  /**
-   * Stop all subagents; returns how many were stopped.
-   *
-   * Used by `/clear` and `/resume`: after switching conversations, the conclusions those
-   * subagents bring back have nowhere to go (the session that dispatched them is gone),
-   * while they keep burning money. **Background processes are not included** — a dev
-   * server has nothing to do with which session you're in.
-   */
-  stopAgents(): number
-  /**
-   * The permission gatekeeper. Both commands and the UI read its mode — there's only one
-   * source of truth.
-   */
-  gate: PermissionGate
-  setMode(mode: PermissionMode): Promise<void>
-  /** Is extended thinking on right now. Read by `/think` */
-  thinking(): boolean
-  /** Toggle extended thinking and remember it. Effective next turn — no restart needed */
-  setThinking(value: boolean): void
-  /** Reasoning effort; undefined = provider default. Read and written by `/effort` */
-  effort(): ReasoningEffort | undefined
-  setEffort(value: ReasoningEffort | undefined): void
-  /**
-   * agentflow: when on, the max number of concurrent subagents; false = off. Read and
-   * written by `/agentflow`
-   */
-  agentflow(): number | false
-  setAgentflow(value: number | false): void
-  /** Self-compact when the window is nearly full. Read and written by `/compact auto` */
-  autoCompact(): boolean
-  setAutoCompact(value: boolean): void
-  setSandbox(enabled: boolean): Promise<void>
-  /** Read and written by `/model` and the `/setting` screen */
-  models: {
-    limit(): { context: number; output: number }
-    setLimit(limit: { context: number; output: number }): void
-    /**
-     * Which ones to list on tab. Empty doesn't mean broken, just that nobody configured any
-     * (see catalog in llm/registry.ts)
-     */
-    choices(): string[]
-    /**
-     * Whether the current model supports extended thinking. Switching to one that doesn't
-     * while /think is on must be called out on the spot
-     */
-    supportsThinking(): boolean
-    /**
-     * The reason it can't be saved (the environment variable overrides config at
-     * startup). undefined if it can be saved
-     */
-    rememberBlockedBy(): string | undefined
-    reload(): void
-    /**
-     * Switch over. **Either everything switches or not a single field changes** — a
-     * returned sentence means it didn't switch, and says why (unknown provider / no key
-     * for it).
-     */
-    switch(spec: string, remember?: boolean): string | undefined
-    /** auto mode's classifier model; undefined = the conversation's model */
-    classifier(): string | undefined
-    /**
-     * Change it and save it. Resolved first, like switch: a returned sentence means
-     * nothing changed. undefined = follow the conversation's model again
-     */
-    setClassifier(spec: string | undefined): string | undefined
-    /** false = auto runs everything unscored (Settings → Auto classifier → Off) */
-    classifierEnabled(): boolean
-    /** Takes effect on the next operation and is saved */
-    setClassifierEnabled(on: boolean): void
-  }
-  /** Auto check before wrapping up (see agent/check.ts). Read/written by `/check` */
-  check: {
-    /** The command currently recognized. undefined = none detected in this project */
-    command(): string | undefined
-    enabled(): boolean
-    setEnabled(value: boolean): void
-    /** Run once right now. By the time it returns the receipt has been written */
-    run(): Promise<void>
-  }
-  /** Which skills this session has loaded. See prompt/skills.ts */
-  skillSet(): SkillSet
-  /** MCP status and approval. See mcp/manager.ts */
-  mcpStatuses(): McpStatus[]
-  mcpShelf(): string[]
-  /**
-   * The config entries that couldn't be read. **Someone must speak them out loud** — see
-   * the star in mcpCommand
-   */
-  mcpProblems(): McpProblem[]
-  /** Take over writing to a session, before session.id changes to it. A returned sentence
-   *  = another process has it open */
-  claimSession(id: string): string | undefined
-  /** This folder's trust piece. See host/trust.ts */
-  trust: {
-    state(): TrustState
-    /**
-     * Never asked, or trust was explicitly turned off last time. Only a host with a
-     * keyboard can choose again.
-     */
-    needsChoice(): boolean
-    empty(): boolean
-    /** The day the trust mark was set. undefined if none (or not trusted now) */
-    at(): string | undefined
-    /**
-     * The summary of what the review explicitly found. Only meaningful in the concerns
-     * state; must be wrapped in an untrusted envelope before reaching the model.
-     */
-    concern(): string | undefined
-    set(next: TrustState): void
-    /** The opening choice: updates both this session's state and seenAt. */
-    remember(next: TrustState): void
-    /** Dispatch someone to read it through. A returned sentence = not dispatched: why */
-    check(): Promise<string | undefined>
-    running(): boolean
-    /**
-     * A background review can change the state at a moment with no keypress, so the input
-     * host must actively redraw on it.
-     */
-    onChange(handler: () => void): void
-  }
-  mcpApprove(name: string): boolean
-  /** The session `--continue` resumed at startup. Absent means a fresh one */
-  continued?: SessionInfo
-  /** Compaction between the rounds of a long turn. See LoopDeps.between */
-  onBetweenRounds(handler: (signal: AbortSignal) => Promise<boolean>): void
-  /**
-   * End it: turn, background jobs, subagents, MCP servers, store. Safe to call again, and
-   * the only thing that leaves no process behind
-   */
-  close(): Promise<void>
-}
+import { SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
 
 export async function openSession(options: HostOptions, view: HostView): Promise<HostSession> {
   const { cwd, root } = options
+  // First of all: a name that is taken throws, and by then nothing is open
+  const tools = registerBuiltins(new ToolRegistry())
+  for (const tool of options.tools ?? []) tools.register(tool)
+  const auth = () => options.auth ?? loadAuth()
+  const persist = options.persist !== false
+  /** What the user chose for good goes to their configuration, unless this run leaves it alone */
+  const save = (write: () => void): void => { if (persist) write() }
+  /** Change the configuration: on disk and here, or only here */
+  const changeConfig = (change: (config: Config) => void): void => {
+    const next = persist ? loadConfig() : structuredClone(config)
+    change(next)
+    save(() => saveConfig(next))
+    config = next
+  }
   let { config, registry, model } = options
   const reachable = options.reachable !== false
   const invocationStarted = Date.now()
@@ -452,10 +109,6 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   // The debugger needs observations from before it was opened. Its ring stays bounded;
   // only an explicit report keeps the complete invocation history.
   const diagnostics = new Diagnostics()
-  const stopUsage = observeUsage(record => {
-    diagnostics.add(record)
-    if (options.report) usageRecords.push(record)
-  }, { cache: true })
   let approvalCount = 0
   let interruptions = 0
   const language: Required<LanguageConfig> = {
@@ -483,9 +136,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    * mid-session, and so does `/trust`. For who reads it, see the trustProject star in
    * buildSystemParts.
    */
-  let trust = trustFor(root, config)
-  let trustConcern = folderConfig(root, config)?.concern
-  let needsTrustPrompt = needsTrustChoice(root, config)
+  let trust: TrustState = options.trust ?? trustFor(root, config)
+  let trustConcern = options.trust ? undefined : folderConfig(root, config)?.concern
+  let needsTrustPrompt = options.trust === undefined && needsTrustChoice(root, config)
   const emptyFolder = isFirstVisit(root, config) && isEmptyFolder(root)
   /**
    * agentflow: when on, the max number of concurrent subagents; false = off. **Mutable**,
@@ -515,7 +168,13 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     store.close()
     throw new UnknownSessionError(options.sessionID)
   }
-  if (continued) session.id = continued.id
+  const minted = options.newSessionID ?? session.id
+  if ((options.fork || !continued) && store.getSession(minted)) {
+    store.close()
+    throw new SessionExistsError(minted)
+  }
+  if (continued && options.fork) store.fork(continued.id, minted, { directory: cwd })
+  session.id = continued && !options.fork ? continued.id : minted
   /**
    * Make a session the one this process writes to. A returned sentence = another process
    * has it open, and nothing changed. See Store.claim
@@ -529,6 +188,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     store.close()
     throw new SessionInUseError(taken)
   }
+  // From here on there is something to close, and nothing above it leaves anything behind
+  const stopUsage = observeUsage(record => {
+    diagnostics.add(record)
+    if (options.report) usageRecords.push(record)
+  }, { cache: true })
   startToolOutputGC()
 
   const emitter = new Emitter<UIEvent>()
@@ -584,8 +248,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     return view.permission(request, request.signal ?? turnSignal)
   }
   const access = new AccessManager(root, request => askPermission(request), join(configDir(), `access-${createHash("sha256").update(root).digest("hex")}.json`), () => gate.permissionMode === "auto", {
-    allowed: () => { try { return loadConfig().autoOutsideReads === true } catch { return false } },
-    remember: () => { try { rememberAutoOutsideReads() } catch { /* not saved: the next session asks again */ } },
+    allowed: () => { try { return (persist ? loadConfig() : config).autoOutsideReads === true } catch { return false } },
+    remember: () => { try { save(rememberAutoOutsideReads) } catch { /* not saved: the next session asks again */ } },
   })
   access.sandboxEnabled = config.sandbox === true
   const sshAccess = new SshHostAccess()
@@ -637,7 +301,6 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const remembered = loadApprovals(root)
   gate.restoreApproved(toRuleset(remembered))
 
-  const tools = registerBuiltins(new ToolRegistry())
   const extensions = new Extensions(tools, text => view.reply(text))
   await extensions.load(config.extensions ?? [])
 
@@ -795,7 +458,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       //   turn down with it.
       trustProject: trust === "trusted",
     }).parts
-  const systemPrompt = () => buildSystemParts(agentflow)
+  const systemPrompt = () => [...buildSystemParts(agentflow), ...(options.appendSystemPrompt ? [options.appendSystemPrompt] : [])]
 
   /**
    * The subagent's tool list: minus `task` and `ask`.
@@ -1144,7 +807,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // truncated report must not quietly downgrade an already confirmed risk to plain
     // untrusted.
     const previousConcern = trust === "concerns" ? trustConcern ?? "" : undefined
-    const outcome = settleTrustReview(root, report, undefined, previousConcern)
+    const outcome = settleTrustReview(root, report, persist ? undefined : null, previousConcern)
     trust = outcome.trust
     trustConcern = outcome.trust === "concerns"
       ? outcome.verdict === "concerns" ? outcome.detail : previousConcern
@@ -1176,19 +839,17 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const processJobs = (): readonly JobSnapshot[] => listJobs()
   const agentJobs = (): readonly JobSnapshot[] => subagents.list()
 
-  /**
-   * Compaction between the rounds of a long turn (see LoopDeps.between). Bound once the
-   * interactive deps exist; -p runs have none and keep the turn-boundary path only.
-   */
-  let betweenRounds: ((signal: AbortSignal) => Promise<boolean>) | undefined
-  // ⚠ Set once a compaction this turn failed or left the window over the line anyway:
-  //   repeated, it would be a summarizer request before every remaining round. Having too
-  //   little to fold yet doesn't count — a small window is over the line from the start
+  /** This turn's compaction between rounds didn't help. See compactBetweenRounds */
   let midTurnSpent = false
   const loop = new Loop({
     store,
     emitter,
-    between: ({ abortSignal }) => betweenRounds?.(abortSignal) ?? Promise.resolve(false),
+    between: async ({ abortSignal }) => {
+      if (midTurnSpent) return false
+      const { done, spent } = await compactBetweenRounds(host, abortSignal)
+      midTurnSpent = spent
+      return done
+    },
     verify: async ({ touched, abortSignal }) => {
       if (!checker || checkOff) return undefined
       if (!worthChecking(checker, touched)) return undefined
@@ -1249,10 +910,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const runner = new Runner(loop)
 
   const titleAbort = new AbortController()
-  const titleSession = createSessionTitler({
+  const titler = createSessionTitler({
     store, stream: request => stream(registry, request), model: () => model.ref,
     language: () => language.reply, signal: titleAbort.signal,
   })
+  const titleSession: HostSession["titleSession"] = (id, prompt) => options.title === false ? Promise.resolve() : titler(id, prompt)
 
   // ── Context usage ──
   //
@@ -1366,13 +1028,14 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     return images.map((image) => ({ mediaType: image.mediaType, filename: image.filename, url: image.url }))
   }
 
-  const runTurn = async (text?: string): Promise<TurnOutcome> => {
+  const runTurn = async (input?: TurnInput): Promise<TurnOutcome> => {
     midTurnSpent = false
+    let text = input?.text
     // The interactive box already did this on paste (ShellDeps.pasteText); -p and piped
     // input arrive here with the data: URL still in them
     if (text !== undefined) text = saveDataImages(text, join(dataDir(), "clipboard"))
     store.createSession(session.id, cwd)
-    if (options.title !== false && text !== undefined) void titleSession(session.id, store.getSession(session.id)?.preview || text)
+    if (text !== undefined) void titleSession(session.id, store.getSession(session.id)?.preview || text)
     // Land the pending "settings were just changed" note first. ★ It goes **before** the
     // user's message — reading down, it's "the switch was flipped, then they said this";
     // the other order would read as an extra demand attached to their message
@@ -1381,12 +1044,14 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       pendingNote = undefined
     }
     view.turnStart?.()
-    const attachments = text !== undefined ? await attachImages(text) : []
+    const attachments = [...(input?.attachments ?? []), ...(text !== undefined ? await attachImages(text) : [])]
     if (closing) return { interrupted: true }
     const run = runner.start({
       sessionID: session.id,
       model: model.ref,
       ...(text !== undefined ? { text } : {}),
+      ...(input?.id ? { clientID: input.id } : {}),
+      ...(options.maxTurns !== undefined ? { maxSteps: options.maxTurns } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(thinking ? { thinking: true } : {}),
       ...(effort ? { effort } : {}),
@@ -1482,8 +1147,13 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    *   the session, `/compact` folds history; touching them mid-run pulls the ground out
    *   from under it — those still queue and run after this turn ends.
    */
-  const injectUser = (text: string): void => {
-    appendUserMessage(store, { sessionID: session.id, text }, emitter)
+  const steer = ({ text, id, attachments }: TurnInput): boolean => {
+    // A line that names images waits for its own turn: this is synchronous and reading
+    // (maybe shrinking) them isn't, and a message the running turn sees at its next step
+    // without its images would be answered as if there were none
+    if (imageReferences(text).length > 0 || hasDataImage(text)) return false
+    appendUserMessage(store, { sessionID: session.id, text, ...(id ? { clientID: id } : {}), ...(attachments ? { attachments } : {}) }, emitter)
+    return true
   }
 
   /**
@@ -1538,38 +1208,6 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    * result and dispatch another" works.
    */
   let wake: () => void = () => {}
-
-  /**
-   * In `-p`, wait for all subagents to come back and digest their reports turn by turn.
-   *
-   * Interactive mode doesn't use this — there deliverReport wakes the main agent (see the
-   * section above it). The cap is a lifeline: a subagent stuck on the network shouldn't
-   * make a `-p` command never return.
-   *
-   * ★ A turn that didn't finish cleanly ends it: history stays "unanswered" after a step
-   *   limit or a failure behind a tool call, so carrying on would run the same turn again,
-   *   with a fresh step limit each time. Returns that last turn's outcome.
-   */
-  const drainAgents = async (): Promise<TurnOutcome> => {
-    const until = Date.now() + ONE_SHOT_AGENT_LIMIT_MS
-    let outcome: TurnOutcome = {}
-    while (Date.now() < until && !closing) {
-      if (hasUnanswered()) {
-        outcome = await runTurn()
-        if (!finished(outcome)) return outcome
-        continue
-      }
-      // Wait for queued ones too: in `-p`, "it dispatched three investigators and exited
-      // immediately" and "exited with three still in the queue" are the same kind of
-      // unfinished answer
-      if (!subagents.list().some((job) => job.status !== "exited")) return outcome
-      await new Promise((resolve) => {
-        const timer = setTimeout(resolve, 200)
-        timer.unref?.()
-      })
-    }
-    return closing ? { interrupted: true } : outcome
-  }
 
   /**
    * Already shutting down. See shutdown: once the store is closed, any write is a write to
@@ -1813,11 +1451,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     }
   }
 
-  view.modelsChanged?.(registry.catalog())
-  pollMail()
-  mailTimer = setInterval(pollMail, 1_000)
-  mailTimer.unref?.()
-  return {
+  const host: HostSession = {
     emitter, subagents, runner, runTurn, session, cwd, root,
     spec: () => model.spec,
     workspace: workspaceLabel(root, cwd),
@@ -1867,19 +1501,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       const result = await (stop ? killJob(id, "user") : readJob(id, 0, "user"))
       return `${result.job.id}: ${result.job.status}\n${result.output}`
     },
-    submitWhileBusy: (text) => {
-      // Slash commands act on **this session** (switch session, fold history, switch
-      // model); they're not words for the model. Running them mid-turn pulls the ground out
-      // from under it — they still queue. The settings ones are the exception, executed on
-      // the spot by the host (see isLiveCommand)
-      if (text.trim().startsWith("/")) return false
-      // A line with images waits for its own turn: injecting is synchronous and reading
-      // (maybe shrinking) the images isn't, and a message the running turn sees at its
-      // next step without its images would be answered as if there were none
-      if (imageReferences(text).length > 0 || hasDataImage(text)) return false
-      injectUser(text)
-      return true
-    },
+    steer,
     noteToModel: (text) => {
       // While running, insert on the spot: the main loop rereads the full history from the
       // store **every step** (see agent/loop.ts), so it sees it on the next step — and
@@ -1892,7 +1514,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       else pendingNote = text
     },
     hasUnanswered,
-    drainAgents,
+    // Queued ones too: "it dispatched three investigators and exited" and "exited with
+    // three still in the queue" are the same kind of unfinished answer
+    agentsPending: () => subagents.list().some((job) => job.status !== "exited"),
+    closing: () => closing,
     stopAgents: () => subagents.abort(),
     onWake: (handler) => {
       wake = handler
@@ -1913,28 +1538,28 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           "タスクを停止中のため、権限モードは変更されませんでした。停止後に再試行してください。",
         ))
       }
-      rememberPermission(mode)
+      save(() => rememberPermission(mode))
       gate.setMode(mode)
     },
     thinking: () => thinking,
     setThinking: (value) => {
       thinking = value
-      rememberThinking(value)
+      save(() => rememberThinking(value))
     },
     effort: () => effort,
     setEffort: (value) => {
       effort = value
-      rememberEffort(value)
+      save(() => rememberEffort(value))
     },
     autoCompact: () => autoCompact,
     setAutoCompact: (value) => {
       autoCompact = value
-      rememberAutoCompact(value)
+      save(() => rememberAutoCompact(value))
     },
     agentflow: () => agentflow,
     setAgentflow: (value) => {
       agentflow = value
-      rememberAgentflow(value)
+      save(() => rememberAgentflow(value))
     },
     sshAccess,
     setSandbox: async enabled => {
@@ -1949,9 +1574,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         "任务仍在停止中，沙盒设置尚未更改。请稍后重试。",
         "タスクを停止中のため、サンドボックス設定は変更されませんでした。停止後に再試行してください。",
       ))
-      const saved = loadConfig()
-      saved.sandbox = enabled
-      saveConfig(saved)
+      changeConfig((next) => { next.sandbox = enabled })
       access.sandboxEnabled = enabled
     },
     models: {
@@ -1962,22 +1585,22 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           "令牌上限必须为正整数，且输出上限不能超过上下文上限。",
           "トークン上限には正の整数を指定し、出力上限はコンテキスト上限以下にしてください。",
         ))
-        const saved = loadConfig(), ref = parseModelRef(model.spec)
-        const effective = resolveProviders({ config: saved, auth: loadAuth() }).find(p => p.id === ref.providerID)
-        if (!effective) throw new Error(uiText("Current provider is unavailable", "当前 provider 不可用", "現在のプロバイダーは利用できません"))
-        saved.providers ??= {}
-        const provider = saved.providers[ref.providerID] ??= { type: effective.type }
-        provider.models ??= {}
-        provider.models[ref.modelID] = { ...provider.models[ref.modelID], limit: { ...limit } }
-        saveConfig(saved)
-        config = saved
-        registry = buildRegistry({ config, auth: loadAuth() })
+        const ref = parseModelRef(model.spec)
+        changeConfig((next) => {
+          const effective = resolveProviders({ config: next, auth: auth() }).find(p => p.id === ref.providerID)
+          if (!effective) throw new Error(uiText("Current provider is unavailable", "当前 provider 不可用", "現在のプロバイダーは利用できません"))
+          next.providers ??= {}
+          const provider = next.providers[ref.providerID] ??= { type: effective.type }
+          provider.models ??= {}
+          provider.models[ref.modelID] = { ...provider.models[ref.modelID], limit: { ...limit } }
+        })
+        registry = buildRegistry({ config, auth: auth() })
         model = { ...model, info: registry.resolve(model.spec).info }
         meter.retarget(model.info)
         remeasure()
         view.modelsChanged?.(registry.catalog())
       },
-      reload: () => { config = loadConfig(); registry = buildRegistry({ config, auth: loadAuth() }); view.modelsChanged?.(registry.catalog()); model = { ...model, info: registry.resolve(model.spec).info }; meter.retarget(model.info); remeasure() },
+      reload: () => { if (persist) config = loadConfig(); registry = buildRegistry({ config, auth: auth() }); view.modelsChanged?.(registry.catalog()); model = { ...model, info: registry.resolve(model.spec).info }; meter.retarget(model.info); remeasure() },
       choices: () => registry.catalog(),
       supportsThinking: () => model.info.supportsThinking,
       // The only reason it can't be remembered. The environment variable overrides config
@@ -1997,7 +1620,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           throw error
         }
         model = { spec: next, ref: parseModelRef(next), info }
-        if (remember && !envNameInUse("MODEL")) setDefaultModel(next)
+        if (remember && !envNameInUse("MODEL")) save(() => setDefaultModel(next))
         // The window and the cache accounting all change with it; the reported number was
         // counted by the previous model
         meter.retarget(info)
@@ -2016,14 +1639,14 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           }
         }
         classifierSpec = next
-        rememberClassifierModel(next)
+        save(() => rememberClassifierModel(next))
         return undefined
       },
       classifierEnabled: () => classifierOn,
       setClassifierEnabled: (on) => {
         classifierOn = on
         // Not saved = still in force for this session, like the other remember* calls
-        try { rememberClassifierEnabled(on) } catch {}
+        try { save(() => rememberClassifierEnabled(on)) } catch {}
       },
     },
     check: {
@@ -2034,7 +1657,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         // On = delete the false from config and go back to auto-detection; while at it,
         // rerun this session's detection (the user may have just run npm install, and tsc
         // wasn't there at last startup)
-        rememberCheck(value ? undefined : false)
+        save(() => rememberCheck(value ? undefined : false))
         checker = value ? detectChecker(root) : detectChecker(root, config.check)
       },
       run: async () => {
@@ -2066,7 +1689,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         // for humans — throwing over it would take down the whole startup banner or the
         // /trust reply
         try {
-          return folderConfig(root, loadConfig())?.trustedAt
+          return folderConfig(root, persist ? loadConfig() : config)?.trustedAt
         } catch {
           return undefined
         }
@@ -2075,14 +1698,14 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       set: (next) => {
         trust = next
         if (next !== "concerns") trustConcern = undefined
-        markTrust(root, next)
+        save(() => markTrust(root, next))
         repaintTrustInput()
       },
       remember: (next) => {
         trust = next
         if (next !== "concerns") trustConcern = undefined
         needsTrustPrompt = false
-        rememberFolder(root, { trust: next })
+        save(() => rememberFolder(root, { trust: next }))
       },
       check: async () => {
         // Started from a normal state, fail closed with checking; started from concerns,
@@ -2090,7 +1713,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         // not evidence that the risk is gone.
         if (trust !== "concerns") {
           trust = "checking"
-          markTrust(root, "checking")
+          save(() => markTrust(root, "checking"))
           repaintTrustInput()
         }
         return await startTrustReview()
@@ -2108,9 +1731,14 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       return true
     },
     ...(continued ? { continued } : {}),
-    onBetweenRounds: (handler) => { betweenRounds = handler },
     close: shutdown,
   }
+
+  view.modelsChanged?.(registry.catalog())
+  pollMail()
+  mailTimer = setInterval(pollMail, 1_000)
+  mailTimer.unref?.()
+  return host
 }
 
 /**

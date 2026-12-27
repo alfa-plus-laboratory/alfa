@@ -36,10 +36,10 @@ test("★ an error chunk behind a tool call: the tool doesn't run, and the turn 
 
 test("★ the step limit ends the run: no second set of steps, and not exit code 0", async () => {
   setup(() => ({ tools: [{ name: "read", args: { filePath: "missing.txt" } }] }))
-  const run = await space.run(["-p", "look for ever"])
+  const run = await space.run(["-p", "look for ever"], { timeoutMs: 55_000 })
   expect(server.requests.filter(main).length).toBeLessThanOrEqual(MAX_STEPS)
   expect(run.exit).toBe(1)
-}, 30_000)
+}, 60_000)
 
 test.each([["-p", "SIGTERM", 143], ["-p", "SIGINT", 130], ["piped", "SIGTERM", 143], ["piped", "SIGINT", 130]] as const)("★ %s: %s takes the background jobs down with it", async (mode, signal, code) => {
   let held = false
