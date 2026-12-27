@@ -74,6 +74,8 @@ import { runtimeSnapshot } from "../security/runtime.ts"
 import { sandboxStatus } from "../security/sandbox.ts"
 import { SshHostAccess } from "../security/ssh-access.ts"
 import { runSsh } from "../security/ssh.ts"
+import { CheckpointStore } from "../session/checkpoint-store.ts"
+import { messageOfChange } from "../session/checkpoint-turn.ts"
 import { newSessionID } from "../session/id.ts"
 import { processAlive, Store, type Mail, type Peer } from "../session/store.ts"
 import type { JobSnapshot } from "../tool/background.ts"
@@ -178,6 +180,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   let agentflow: number | false = isFlowWindow(config.agentflow) ? config.agentflow : false
 
   const store = new Store()
+  const checkpoints = new CheckpointStore()
   /**
    * The current session. **A mutable box**, not an id.
    *
@@ -220,6 +223,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     if (options.report) usageRecords.push(record)
   }, { cache: true })
   startToolOutputGC()
+  // Late, so that starting up stays quick; a run that ends before does it on its way out
+  const sweepCheckpoints = (): void => { checkpointSweep = undefined; checkpoints.sweep((id) => store.getSession(id) !== undefined) }
+  let checkpointSweep: ReturnType<typeof setTimeout> | undefined = setTimeout(sweepCheckpoints, 60_000)
+  checkpointSweep.unref?.()
 
   const emitter = new Emitter<UIEvent>()
   /**
@@ -365,8 +372,13 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     root,
     entries: mcpConfig.servers,
     isTrusted: (entry) => mcpTrusted.has(serverApproval(entry)),
+    wrap: withLimit,
   })
   mcp.start()
+  /** The first request waits this long for servers still connecting. See McpManager.settled */
+  const MCP_PATIENCE_MS = 5_000
+  let awaitServers = true
+  let stopWaiting = (): void => {}
 
   /**
    * Skills: the catalogue goes into system (one line each); the body is fetched by name
@@ -445,7 +457,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   })
   const subagentTotal = (): number => flowTotal(profileOf(model.info), contextLimits(model.info.limit).compactAt)
   /** The tools of a server that lost its connection get new definitions with it */
-  const mcpTools = (): ToolDef<any>[] => mcp.tools().map((tool) => withLimit({
+  const mcpTools = (): ToolDef<any>[] => mcp.tools().map((tool) => ({
     ...tool, execute: (args, ctx) => (mcp.tools().find((one) => one.id === tool.id) ?? tool).execute(args, ctx),
   }))
 
@@ -568,7 +580,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     const { flow, trusted } = settled(), state = sessionState()
     told = { session: session.id, facts: new Map(sessionFacts(state)), flow }
     if (trusted) loadedIn = session.id
-    return [sessionNote(state, profileOf(model.info)) ?? [], pendingNotes.splice(0)].flat()
+    return [sessionNote(state, profileOf(model.info)) ?? [], takeNotes()].flat()
   }
 
   /** For a compaction: it folds the notes that said these things. One entry may have several lines */
@@ -627,7 +639,22 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       else settled().told.set("agentflow", text)
       injectSynthetic(note(text))
     }
-    for (const one of pendingNotes.splice(0)) injectSynthetic(one)
+    for (const one of takeNotes()) injectSynthetic(one)
+  }
+
+  /** The end of the conversation is gone, and maybe the notes that told what holds now */
+  const retell = (): void => {
+    told = undefined
+    // Nothing left at all: the next message begins the session again
+    if (!store.hasUserMessage(session.id)) {
+      sent = loadedIn = undefined
+      return
+    }
+    const project = sent?.told.get("project")
+    if (project === undefined || programTexts().some((text) => text.includes(project))) return
+    sent!.told.delete("project")
+    loadedIn = undefined
+    if (trust === "trusted") introduceProject(false)
   }
 
   /** A task's `model`. Read live: registry and model both change under /model and /setting */
@@ -763,9 +790,18 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     sessionID: string,
     call: { messageID: string; callID: string; abortSignal: AbortSignal },
     options: { subagent?: string } = {},
-  ) =>
-    createToolContext(
+  ) => {
+    // A subagent's changes are undone with the turn that sent it out
+    const owner = (options.subagent && subagents.parentOf(options.subagent)) || session.id
+    const kept = new Set<string>()
+    return createToolContext(
       {
+        checkpoint: async (path) => {
+          const message = messageOfChange(store, owner, options.subagent ? sessionID : undefined)
+          if (message === undefined) return
+          kept.add(path)
+          await checkpoints.keep(owner, message, path)
+        },
         access,
         runtime: () => runtimeSnapshot(access, gate.dontAsk ? "dontAsk" : gate.permissionMode, sshAccess.list(), classifierOn),
         ssh: async (input, signal, onProgress) => {
@@ -801,7 +837,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         onProgress: options.subagent
           ? () => {}
           : (callID, text) => view.progress?.(callID, toolNames.get(callID) ?? "running", text),
-        onMetadata: () => {},
+        // The tools report the path once the file is written, and again with their result
+        onMetadata: (_callID, patch) => {
+          const path = patch["filePath"]
+          if (typeof path === "string" && kept.has(path)) checkpoints.wrote(owner, path)
+        },
         // recall's source: this session's whole record, compacted turns included. Read live
         // — the turn in progress is part of what it may look up
         history: () => store.listAll(sessionID),
@@ -829,6 +869,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       },
       call,
     )
+  }
 
   /**
    * Background subagents.
@@ -927,7 +968,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    * Hooked up to the synthetic-message channel once assembly is done; the review may build
    * its closure earlier, but it only finishes after interactive startup.
    */
-  let notifyTrustOutcome: (note: string) => void = () => {}
+  let notifyTrustOutcome: (note: string, sessionID?: string) => void = () => {}
   /**
    * concerns changes the input box's entire look; when the review finishes in the
    * background it must actively trigger a frame.
@@ -964,7 +1005,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const introduceProject = (reviewed: boolean): void => {
     if (sent?.key !== assemblyKey() || !store.hasUserMessage(session.id)) return
     if (loadedIn === session.id) {
-      if (told?.facts.has("trust")) notifyTrustOutcome(note("The user trusts this folder again. Its instructions, skills and notes hold from here."))
+      if (told?.facts.has("trust")) notifyTrustOutcome(note("The user trusts this folder again. Its instructions, skills and notes hold from here."), session.id)
       return
     }
     loadedIn = session.id
@@ -975,7 +1016,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       memory: projectMemory(session.id)?.text ?? "",
     }, reviewed)
     sent.told.set("project", text)
-    notifyTrustOutcome(note(text))
+    notifyTrustOutcome(note(text), session.id)
   }
 
   /** The report is in. Persist it, say something, flip the live variable */
@@ -1227,6 +1268,14 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     if (text !== undefined) text = saveDataImages(text, join(dataDir(), "clipboard"))
     store.createSession(session.id, cwd)
     if (text !== undefined) void titleSession(session.id, store.getSession(session.id)?.preview || text)
+    let stopped = false
+    // Before the notes: what they say is fitted to the tools this session has, and the list of
+    // tools stands from here on
+    if (awaitServers) {
+      awaitServers = false
+      await Promise.race([mcp.settled(MCP_PATIENCE_MS), new Promise<void>((resolve) => { stopWaiting = () => { stopped = true; resolve() } })])
+      stopWaiting = () => {}
+    }
     // ★ **Before** the user's message — reading down, it's "the switch was flipped, then they
     //   said this"; the other order would read as an extra demand attached to their message
     tellChanges()
@@ -1238,12 +1287,15 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       model: model.ref,
       ...(text !== undefined ? { text } : {}),
       ...(input?.id ? { clientID: input.id } : {}),
+      ...(input?.context ? { background: [{ type: "text", text: input.context }] } : {}),
       ...(options.maxTurns !== undefined ? { maxSteps: options.maxTurns } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(thinking !== undefined ? { thinking } : {}),
       ...(effort ? { effort } : {}),
     })
     turnSignal = run.controller.signal
+    // Interrupted before there was a turn: it still records what was asked, and stops there
+    if (stopped) void runner.cancel(session.id)
     const outcome: TurnOutcome = {}
     try {
       const result = await run.promise
@@ -1286,7 +1338,13 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    * twice and sooner or later "the UI thinks it's answered, while the loop wants another
    * turn".
    */
-  const hasUnanswered = (): boolean => !isSettled(store.listLive(session.id))
+  const hasUnanswered = (): boolean => {
+    const history = store.listLive(session.id)
+    return history.at(-1)?.info.id !== heldAt && !isSettled(history)
+  }
+
+  /** The message a rewind left as the last one. See HostSession.rewound */
+  let heldAt: string | undefined
 
   /**
    * Notes that wait for the next request. See noteToModel.
@@ -1295,7 +1353,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    *   true, and pump would then start a turn out of nowhere — the user flips a switch and
    *   gets a model call nobody asked for, plus a bill.
    */
-  const pendingNotes: string[] = []
+  const pendingNotes: Array<{ text: string; sessionID?: string }> = []
+  /** Without those about a session that is no longer the current one */
+  const takeNotes = (): string[] =>
+    pendingNotes.splice(0).flatMap((one) => one.sessionID === undefined || one.sessionID === session.id ? [one.text] : [])
   // After a tool call another request follows, so a note costs no round of its own
   emitter.on((event) => {
     if (event.type === "tool.state" && event.part.state.status === "completed" && turnSignal?.aborted === false) tellChanges()
@@ -1313,7 +1374,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     return appendUserMessage(store, { sessionID: session.id, text, synthetic: true }, emitter).id
   }
 
-  notifyTrustOutcome = (note) => { pendingNotes.push(note) }
+  notifyTrustOutcome = (text, sessionID) => { pendingNotes.push({ text, ...(sessionID ? { sessionID } : {}) }) }
 
   /**
    * A message the user slips in **while it's still running**, inserted into the current
@@ -1335,12 +1396,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    *   the session, `/compact` folds history; touching them mid-run pulls the ground out
    *   from under it — those still queue and run after this turn ends.
    */
-  const steer = ({ text, id, attachments }: TurnInput): boolean => {
+  const steer = ({ text, id, attachments, context }: TurnInput): boolean => {
     // A line that names images waits for its own turn: this is synchronous and reading
     // (maybe shrinking) them isn't, and a message the running turn sees at its next step
     // without its images would be answered as if there were none
     if (imageReferences(text).length > 0 || hasDataImage(text)) return false
-    appendUserMessage(store, { sessionID: session.id, text, ...(id ? { clientID: id } : {}), ...(attachments ? { attachments } : {}) }, emitter)
+    appendUserMessage(store, { sessionID: session.id, text, ...(id ? { clientID: id } : {}), ...(attachments ? { attachments } : {}), ...(context ? { background: [{ type: "text", text: context }] } : {}) }, emitter)
     return true
   }
 
@@ -1395,6 +1456,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const stop = async (): Promise<void> => {
     closing = true
     if (mailTimer) clearInterval(mailTimer)
+    if (checkpointSweep) { clearTimeout(checkpointSweep); sweepCheckpoints() }
     try { store.withdraw(process.pid) } catch { /* the heartbeat ages out anyway */ }
     await runner.cancelAll()
     await runner.drain()
@@ -1648,7 +1710,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     emitter, subagents, runner, runTurn, session, cwd, root,
     spec: () => model.spec,
     workspace: workspaceLabel(root, cwd),
-    store, language, titleSession,
+    store, checkpoints, language, titleSession,
     meter, measure, remeasure, settleContext,
     diagnostics: () => diagnostics.snapshot(),
     relief,
@@ -1663,6 +1725,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       })
     },
     interrupt: () => {
+      stopWaiting()
       void runner.cancel(session.id)
       compaction?.abort()
       manualCheck?.abort()
@@ -1696,8 +1759,15 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       return `${result.job.id}: ${result.job.status}\n${result.output}`
     },
     steer,
-    noteToModel: (text) => { pendingNotes.push(text) },
+    noteToModel: (text) => { pendingNotes.push({ text }) },
     hasUnanswered,
+    rewound: ({ cut, note }) => {
+      if (cut) {
+        heldAt = store.listLive(session.id).at(-1)?.info.id
+        retell()
+      }
+      if (note !== undefined) pendingNotes.push({ text: note, sessionID: session.id })
+    },
     // Queued ones too: "it dispatched three investigators and exited" and "exited with
     // three still in the queue" are the same kind of unfinished answer
     agentsPending: () => subagents.list().some((job) => job.status !== "exited"),
@@ -1869,6 +1939,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     },
     skillSet: () => visibleSkills(),
     mcpStatuses: () => mcp.statuses(),
+    mcpCheck: () => mcp.check(),
+    mcpReconnect: (name) => mcp.reconnect(name),
+    mcpSetEnabled: (name, enabled) => mcp.setEnabled(name, enabled),
     // What's on the shelf but not named this time. See shelf in mcp/config.ts — a shelf you
     // can't browse might as well not exist
     mcpShelf: () => mcpConfig.shelf,

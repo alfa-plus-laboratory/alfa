@@ -168,6 +168,7 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
     },
     nativeApplyPatch,
     noToolCalls,
+    ...(resolved.plainSchemas ? { plainSchemas: true } : {}),
   })
 
   const messages: ModelMessage[] = toModelMessages(request.messages, {

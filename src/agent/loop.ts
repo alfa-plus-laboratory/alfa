@@ -172,6 +172,8 @@ export interface RunInput {
   attachments?: Attachment[]
   /** See UserMessage.clientID. Ignored without text */
   clientID?: string
+  /** Hangs on the message, behind what a session's first one brings along. Ignored without text */
+  background?: UserMessageInput["background"]
   /** Model requests at most, the last one without tools. Default MAX_STEPS */
   maxSteps?: number
 }
@@ -226,6 +228,7 @@ export class Loop {
         sessionID: input.sessionID, text: input.text,
         ...(input.clientID ? { clientID: input.clientID } : {}),
         ...(input.attachments ? { attachments: input.attachments } : {}),
+        ...(input.background ? { background: input.background } : {}),
       })
     }
 
@@ -493,7 +496,7 @@ export class Loop {
     // ★ "Is this the first message" must be asked **before** inserting. Ask afterwards and
     //   the message just inserted is itself that user message, so the test can never hold
     const first = !input.synthetic && !this.deps.store.hasUserMessage(input.sessionID)
-    appendUserMessage(this.deps.store, { ...input, ...(first ? { background: this.background(input.sessionID) } : {}) }, this.deps.emitter)
+    appendUserMessage(this.deps.store, { ...input, ...(first ? { background: [...this.background(input.sessionID), ...(input.background ?? [])] } : {}) }, this.deps.emitter)
   }
 
   /**

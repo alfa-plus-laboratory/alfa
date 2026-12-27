@@ -136,6 +136,24 @@ Resizing automatically clears and rebuilds the current viewport at the new dimen
 Native scrollback is not cleared; the current streamed tail and input draft are retained.
 `Ctrl-L` remains available for manual recovery.
 
+## Going back
+
+`/rewind` lists the messages you typed, newest first. After picking one it prints which
+files would be put back or removed, then asks what should go back: files and
+conversation, files only, or conversation only. The message returns to the input box.
+
+`write`, `edit` and `apply_patch` leave copies of what they change in the data directory,
+with or without git; a subagent's changes belong to the message that sent it out. Changes
+made by shell commands are not covered, and the list says so. A file something else has
+changed since is listed as left alone, with a choice of its own to overwrite it.
+
+Copies stay for 30 days, up to 100 MB per session and 500 MB together. Files over 10 MB
+are not copied. Without a keyboard: `/rewind`, `/rewind 2`, `/rewind 2 files`
+(`conversation`, `both`; add `force` to overwrite).
+
+`/<skill-name> what to work on` runs one of your skills, also with `-p`. Your own and the
+project's skills are offered behind the commands when you type `/`.
+
 ## Settings and appearance
 
 `/settings` opens a searchable list with current values. Use arrows to select,

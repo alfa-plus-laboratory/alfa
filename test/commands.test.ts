@@ -44,6 +44,7 @@ describe("completing command names", () => {
       "/model",
       "/setting",
       "/resume",
+      "/rewind",
       "/cache-hit",
       "/debugger",
       "/context",

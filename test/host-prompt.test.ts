@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
-import { clearSession } from "../src/host/actions.ts"
+import { clearSession, rewindPoints, rewindSession } from "../src/host/actions.ts"
 import type { HostOptions, HostSession, HostView } from "../src/host/types.ts"
 import type { ModelInfo } from "../src/llm/types.ts"
 import type { ToolDef } from "../src/tool/types.ts"
@@ -124,6 +124,29 @@ test("★ a switch during a turn is told after the tool call, not behind the fin
   await host.runTurn({ text: "again" })
   expect(notes(server.requests[2]).at(-1)).toContain("Permission mode confirm")
   expectGrows(server.requests)
+})
+
+test("★ a rewind takes notes with it, so what they said is told again", async () => {
+  await Bun.write(`${bench.root}/AGENTS.md`, "PROJECT RULE ONE")
+  const host = await open({ trust: "untrusted", mode: "default" })
+  await host.runTurn({ text: "one" })
+  await host.setMode("bypass")
+  host.trust.set("trusted")
+  await host.runTurn({ text: "two" })
+  await rewindSession(host, rewindPoints(host)[1]!.messageID, { conversation: true })
+  await host.runTurn({ text: "two, in other words" })
+  const again = notes(server.requests[2]).slice(1).join("\n")
+  expect(again).toContain("Permission mode bypass")
+  expect(again).toContain("PROJECT RULE ONE")
+  expect(again).toContain("The user went back to this point.")
+  expect(JSON.stringify(server.requests[2].messages)).toContain("two, in other words")
+
+  // Back to the very start: the session begins anew, with everything in its place
+  await rewindSession(host, rewindPoints(host)[0]!.messageID, { conversation: true })
+  await host.runTurn({ text: "from the start" })
+  expect(JSON.stringify(server.requests[3].messages[0])).toContain("PROJECT RULE ONE")
+  expect(notes(server.requests[3])).toHaveLength(1)
+  expect(notes(server.requests[3])[0]).toContain("Permission mode bypass")
 })
 
 test("a new session starts with what holds now, and a resumed one hears what changed since", async () => {

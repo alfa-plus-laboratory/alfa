@@ -9,6 +9,7 @@
  */
 import { jsonSchema, tool, type ToolSet } from "ai"
 import { openai } from "@ai-sdk/openai"
+import { plainSchema } from "../mcp/schema.ts"
 import type { ToolContext, ToolDef } from "../tool/types.ts"
 import { runTool } from "./tool-call.ts"
 
@@ -23,6 +24,8 @@ export interface AdaptOptions {
    * in it when no tools are declared.
    */
   noToolCalls?: boolean
+  /** See ResolvedModel.plainSchemas */
+  plainSchemas?: boolean
 }
 
 const NO_TOOLS_NOW = "No tool runs on this step. Answer with text only."
@@ -45,7 +48,7 @@ export function adaptTools(options: AdaptOptions): ToolSet {
         description: typeof def.description === "function" ? def.description() : def.description,
         // MCP schemas bypass the lossy zod round trip, and our own go out trimmed
         // (tool/schema.ts). Either way `parameters` is what the arguments are checked with.
-        inputSchema: def.rawSchema === undefined ? (def.parameters as never) : (jsonSchema(def.rawSchema as never, { validate: (value) => {
+        inputSchema: def.rawSchema === undefined ? (def.parameters as never) : (jsonSchema((options.plainSchemas ? plainSchema(def.rawSchema) : def.rawSchema) as never, { validate: (value) => {
           const parsed = def.parameters.safeParse(value)
           return parsed.success ? { success: true, value: parsed.data } : { success: false, error: parsed.error }
         } }) as never),

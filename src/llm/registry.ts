@@ -62,6 +62,8 @@ export interface ResolvedModel {
    * gains nothing, and the user can't change a template the model's authors wrote.
    */
   singleSystem?: boolean
+  /** The server may turn tool schemas into a grammar, so they get the plain form. See mcp/schema.ts */
+  plainSchemas?: boolean
   /**
    * providerOptions passed to streamText (thinking budget, cache control, etc.).
    * Values must be JSON-serializable — the SDK puts them straight into the request body,

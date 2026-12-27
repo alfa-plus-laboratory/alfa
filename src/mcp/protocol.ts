@@ -13,6 +13,8 @@
 export interface RpcOptions {
   signal?: AbortSignal
   timeoutMs?: number
+  /** Asks the server to say how far it is. Each word from it also starts the timeout anew */
+  onProgress?(text: string): void
 }
 
 export interface JsonRpcClientOptions {
@@ -34,6 +36,29 @@ export class RpcError extends Error {
   }
 }
 
+/**
+ * The other end is gone. `sent` = the request may have reached it, so nobody knows whether
+ * it was carried out; false = it certainly didn't, and can be made again elsewhere.
+ */
+export class ConnectionLostError extends Error {
+  readonly sent: boolean
+  constructor(message: string, sent: boolean) {
+    super(message)
+    this.name = "ConnectionLostError"
+    this.sent = sent
+  }
+}
+
+export class RpcTimeoutError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "RpcTimeoutError"
+  }
+}
+
+/** One message may not be longer. A server that never ends a line would fill the memory */
+export const MAX_MESSAGE_CHARS = 32 * 1024 * 1024
+
 const DEFAULT_TIMEOUT_MS = 120_000
 /**
  * Cap on a single request's timeout: 30 minutes.
@@ -49,12 +74,22 @@ const MAX_TIMEOUT_MS = 1_800_000
 interface Pending {
   resolve(value: unknown): void
   reject(error: Error): void
-  timer: ReturnType<typeof setTimeout>
+  progress(params: Record<string, unknown>): void
   cleanup(): void
 }
 
+/** What a transport needs to know where each request is an exchange of its own (HTTP) */
+export interface SendOptions {
+  /** Set for a request, which waits for an answer */
+  id?: number
+  /** Nobody waits for the answer any more */
+  signal?: AbortSignal
+  /** This one request failed, the connection may be fine */
+  failed?(error: Error): void
+}
+
 export interface Transportish {
-  send(line: string): void
+  send(line: string, options?: SendOptions): void
   onMessage(handler: (line: string) => void): void
   onClose(handler: (why: string) => void): void
 }
@@ -75,52 +110,63 @@ export class JsonRpcClient {
 
   notify(method: string, params?: unknown): void {
     if (this.dead) return
-    this.transport.send(JSON.stringify({ jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }) }))
+    try {
+      this.transport.send(JSON.stringify({ jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }) }))
+    } catch {
+      // Nobody waits for the outcome of a notification
+    }
   }
 
   request(method: string, params?: unknown, options: RpcOptions = {}): Promise<unknown> {
-    if (this.dead) return Promise.reject(new Error(this.dead))
+    if (this.dead) return Promise.reject(new ConnectionLostError(this.dead, false))
+    if (options.signal?.aborted) return Promise.reject(new Error("Interrupted."))
     const id = this.nextID++
     const timeoutMs = Math.min(options.timeoutMs ?? this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
+    const started = Date.now()
 
     return new Promise<unknown>((resolve, reject) => {
-      const onAbort = (): void => {
-        this.pending.get(id)?.cleanup()
-        this.pending.delete(id)
-        // The server side is still running; politely let it know. Fine if it ignores us
-        this.notify("notifications/cancelled", { requestId: id, reason: "client aborted" })
-        reject(new Error("Interrupted."))
-      }
-      const timer = setTimeout(() => {
-        this.pending.get(id)?.cleanup()
-        this.pending.delete(id)
-        this.notify("notifications/cancelled", { requestId: id, reason: "timed out" })
-        reject(new Error(`${method} timed out after ${timeoutMs}ms`))
-      }, timeoutMs)
-
+      const exchange = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
       const cleanup = (): void => {
         clearTimeout(timer)
         options.signal?.removeEventListener("abort", onAbort)
-      }
-
-      this.pending.set(id, { resolve, reject, timer, cleanup })
-
-      if (options.signal) {
-        if (options.signal.aborted) {
-          cleanup()
-          this.pending.delete(id)
-          reject(new Error("Interrupted."))
-          return
-        }
-        options.signal.addEventListener("abort", onAbort, { once: true })
-      }
-
-      try {
-        this.transport.send(JSON.stringify({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) }))
-      } catch (error) {
-        cleanup()
         this.pending.delete(id)
-        reject(error as Error)
+      }
+      const fail = (error: Error): void => {
+        cleanup()
+        reject(error)
+      }
+      /** We stop waiting, but the server is still at it: let it know. Fine if it ignores us */
+      const giveUp = (reason: string, error: Error): void => {
+        fail(error)
+        // The handshake is the one request that must not be cancelled this way
+        if (method !== "initialize") this.notify("notifications/cancelled", { requestId: id, reason })
+        exchange.abort()
+      }
+      const onAbort = (): void => giveUp("client aborted", new Error("Interrupted."))
+      const arm = (ms: number): void => {
+        clearTimeout(timer)
+        timer = setTimeout(() => giveUp("timed out", new RpcTimeoutError(`${method} timed out after ${Math.round((Date.now() - started) / 100) / 10} s`)), ms)
+      }
+
+      arm(timeoutMs)
+      options.signal?.addEventListener("abort", onAbort, { once: true })
+      this.pending.set(id, {
+        cleanup, resolve, reject,
+        progress: (progress) => {
+          arm(Math.min(timeoutMs, started + MAX_TIMEOUT_MS - Date.now()))
+          options.onProgress?.(progressText(progress))
+        },
+      })
+
+      const body = options.onProgress === undefined ? params : { ...(params as object), _meta: { progressToken: id } }
+      try {
+        this.transport.send(JSON.stringify({ jsonrpc: "2.0", id, method, ...(body === undefined ? {} : { params: body }) }), {
+          id, signal: exchange.signal,
+          failed: (error) => { if (this.pending.has(id)) fail(error) },
+        })
+      } catch (error) {
+        fail(new ConnectionLostError((error as Error).message, false))
       }
     })
   }
@@ -132,43 +178,55 @@ export class JsonRpcClient {
   private die(why: string): void {
     if (this.dead) return
     this.dead = why
-    for (const [, one] of this.pending) {
+    for (const one of [...this.pending.values()]) {
       one.cleanup()
-      one.reject(new Error(why))
+      one.reject(new ConnectionLostError(why, true))
     }
-    this.pending.clear()
   }
 
   private receive(line: string): void {
-    let message: Record<string, unknown>
+    let parsed: unknown
     try {
-      message = JSON.parse(line) as Record<string, unknown>
+      parsed = JSON.parse(line)
     } catch {
       // Got a line that isn't JSON: most likely the server printed its logs to stdout.
       // That's its bug, not ours — drop the line and keep reading; don't let the whole
       // connection go down
       return
     }
+    // Several in one line is what the protocol calls a batch. `null` or `42` is JSON too
+    for (const one of Array.isArray(parsed) ? parsed : [parsed]) {
+      if (one !== null && typeof one === "object") this.handle(one as Record<string, unknown>)
+    }
+  }
 
+  private handle(message: Record<string, unknown>): void {
     const id = message["id"]
 
-    // ① A request the server sent on its own (sampling / elicitation / roots). We support
-    //    none of them, and **must reply with an error**: without a reply it waits forever,
-    //    and the whole call hangs there. Silence and refusal are two different things in
-    //    the protocol; to the user, the difference between them is a hang.
+    // ① A request the server sent on its own. ping is a health check, and a server may hang
+    //    up on a client that fails it. The others (sampling / elicitation / roots) we don't
+    //    support, and **must reply with an error**: without a reply it waits forever, and
+    //    the whole call hangs there. Silence and refusal are two different things in the
+    //    protocol; to the user, the difference between them is a hang.
     if (message["method"] !== undefined && id !== undefined && id !== null) {
-      this.transport.send(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id,
-          error: { code: -32601, message: `alfa is an MCP client only; it does not implement ${String(message["method"])}` },
-        }),
-      )
+      const answer = message["method"] === "ping"
+        ? { result: {} }
+        : { error: { code: -32601, message: `alfa is an MCP client only; it does not implement ${String(message["method"])}` } }
+      try {
+        this.transport.send(JSON.stringify({ jsonrpc: "2.0", id, ...answer }))
+      } catch {
+        // It asked and died; there is nobody to answer
+      }
       return
     }
 
     // ② Notifications
     if (message["method"] !== undefined) {
+      const params = message["params"] as Record<string, unknown> | null | undefined
+      if (message["method"] === "notifications/progress" && params && typeof params["progressToken"] === "number") {
+        this.pending.get(params["progressToken"])?.progress(params)
+        return
+      }
       this.options.onNotification?.(String(message["method"]), message["params"])
       return
     }
@@ -177,7 +235,6 @@ export class JsonRpcClient {
     if (typeof id !== "number") return
     const waiting = this.pending.get(id)
     if (!waiting) return
-    this.pending.delete(id)
     waiting.cleanup()
 
     const error = message["error"]
@@ -194,4 +251,11 @@ export class JsonRpcClient {
     }
     waiting.resolve(message["result"])
   }
+}
+
+/** "3/10 indexing files", or as much of it as the server gives */
+function progressText(params: Record<string, unknown>): string {
+  const { progress, total, message } = params
+  const share = typeof progress === "number" ? (typeof total === "number" ? `${progress}/${total}` : String(progress)) : ""
+  return [share, typeof message === "string" ? message : ""].filter(Boolean).join(" ")
 }

@@ -20,7 +20,7 @@
 import { debuggerMenu, renderCacheOverview } from "./debugger.ts"
 import { redact } from "../util/redact.ts"
 import { settings } from "./settings.ts"
-import { terminalForm, type Form } from "./form.ts"
+import { terminalForm, type Choice, type Form } from "./form.ts"
 import { InputCancelled } from "./secret-input.ts"
 import { bwrapBlocked, sandboxBackend, sandboxStatus } from "../security/sandbox.ts"
 import { sandboxMessage, sandboxStartupMessage } from "./sandbox-message.ts"
@@ -31,7 +31,7 @@ import { parseArgs } from "node:util"
 import type { UIEvent } from "../agent/events.ts"
 import { buildRegistry, defaultModelSpec } from "../llm/setup.ts"
 import { resolveShell } from "../env/shell.ts"
-import { setModelChoices } from "./commands.ts"
+import { setModelChoices, setSkillChoices } from "./commands.ts"
 import { manualSetupHint, onboard, repairInvalidProviderType } from "./onboard.ts"
 import { VERSION as ALFA_VERSION } from "../update/release.ts"
 import { upgrade, sweepParkedBinary, type UpgradeEvent } from "../update/upgrade.ts"
@@ -61,7 +61,8 @@ import { discoverInstructions } from "../prompt/instructions.ts"
 import { clearSession, compactSession, resumeSession, type SwitchResult } from "../host/actions.ts"
 import { TurnQueue } from "../host/queue.ts"
 import { openSession } from "../host/session.ts"
-import { ContextTooSmallError, finished, SessionInUseError, type HostSession, type HostView, type Notice, type NoteTone } from "../host/types.ts"
+import { skillCommands, skillTurn } from "../host/skill-command.ts"
+import { ContextTooSmallError, finished, SessionInUseError, type HostSession, type HostView, type Notice, type NoteTone, type TurnInput } from "../host/types.ts"
 import { trustConcernNote, trustSummary } from "../host/trust.ts"
 import { firstFolderReview } from "./trust.ts"
 import { discoverMemories } from "../prompt/memory.ts"
@@ -89,6 +90,7 @@ import { pickSession } from "./picker.ts"
 import { compact as compactNumber } from "../util/format.ts"
 import { commandLines, Renderer, userLines, toolDetails } from "./render.ts"
 import { replay } from "./replay.ts"
+import { rewindCommand } from "./rewind.ts"
 import { relativeTime } from "./sessions.ts"
 import { Shell } from "./shell.ts"
 import { Activity, turnReceipt } from "./activity.ts"
@@ -98,6 +100,7 @@ import { Tips } from "./tips.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { displayWidth, padToWidth } from "./width.ts"
 import { brandMark, clearInteractiveViewport } from "./brand.ts"
+import { terminalText } from "./terminal-text.ts"
 import { setColorEnabled, theme, setTheme, currentTheme, type ThemeName } from "./theme.ts"
 
 /**
@@ -594,13 +597,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   if (oneShot) {
     // The run is over with the last answer, so nothing is compacted behind it
     const queue = new TurnQueue(host, {}, { compactWhenIdle: false })
-    queue.submit({ text: expandOneShot(flags.prompt!, { root, receipt, reply }) })
+    const text = expandOneShot(flags.prompt!, { root, receipt, reply })
+    queue.submit(await skillTurn(host.skillSet(), text) ?? { text })
     const result = await queue.drain()
     await shutdown()
     return result.interrupted ? 130 : finished(result) ? 0 : 1
   }
 
   // ── Interactive mode ──
+  setSkillChoices(() => skillCommands(host.skillSet()))
   keyboard = new Keyboard()
   // ★ When the terminal is gone we must leave. Nobody is watching the UI and keypresses
   //   will never come again, and the cost of staying is an orphan process spinning at
@@ -901,6 +906,10 @@ interface InteractiveDeps extends HostSession {
    * undefined in pipes, where commands are still typed one by one (see settingCommand).
    */
   openDebugger?(): Promise<void>
+  /** Let the user pick from a list in the live area; undefined = they backed out. Only boxed() has it */
+  choose?(label: string, choices: Choice[], initial?: string): Promise<string | undefined>
+  /** Put text into the input box, unless something is being written there */
+  draft?(text: string): void
   openSettings?(page?: string): Promise<void>
 }
 /**
@@ -1058,8 +1067,9 @@ function shortPath(path: string, root: string): string {
  *
  *   true    — stop here, don't send it to the model
  *   false   — not a command at all; send it as-is as a message
- *   string  — the command **expanded into a prompt**; send that (`/init` is currently the
- *             only one)
+ *   string  — the command **expanded into a prompt**; send that (`/init`)
+ *   object  — what was typed is the message, and the model gets something along with it (a
+ *             skill, see host/skill-command.ts)
  *
  * The third was added later. It exists because half of what `/init` does only the model
  * can do (reading through the repo), while the command itself has no runTurn — forcing a
@@ -1067,7 +1077,7 @@ function shortPath(path: string, root: string): string {
  * message all over again in each host. Return a piece of text and all of that stays on
  * the host's usual path.
  */
-type SlashOutcome = boolean | string
+type SlashOutcome = boolean | string | Pick<TurnInput, "text" | "context">
 
 /**
  * Slash commands that can be **executed on the spot** even while a turn is running.
@@ -1232,7 +1242,11 @@ async function slashCommand(
     return true
   }
   if (text === "/mcp" || text.startsWith("/mcp ")) {
-    mcpCommand(arg("/mcp"), deps)
+    await mcpCommand(arg("/mcp"), deps)
+    return true
+  }
+  if (text === "/rewind" || text.startsWith("/rewind ")) {
+    await rewindCommand(arg("/rewind"), deps, deps)
     return true
   }
   if (text === "/trust" || text.startsWith("/trust ")) {
@@ -1310,8 +1324,14 @@ async function slashCommand(
       clearCommand(deps)
       return true
     default:
-      return false
+      return (await skillTurn(deps.skillSet(), text)) ?? false
   }
+}
+
+/** What to send for an item once its text has been through slashCommand. undefined = nothing */
+function expanded(item: TurnInput, outcome: SlashOutcome): TurnInput | undefined {
+  if (outcome === true) return undefined
+  return outcome === false ? item : { ...item, ...(typeof outcome === "string" ? { text: outcome } : outcome) }
 }
 
 /**
@@ -1519,6 +1539,7 @@ function cleanHistoryCommand(arg: string, deps: InteractiveDeps): void {
 
   const was = fileBytes(deps.store.file)
   deps.store.deleteSessions(sweep.ids)
+  deps.checkpoints.forget(sweep.ids)
   // After deleting we must VACUUM, or the file won't shrink by a single byte (see
   // store.vacuum). Failing to get the exclusive lock isn't a failure — the data is already
   // deleted; the file just couldn't be shrunk this time
@@ -2143,10 +2164,15 @@ function skillsCommand(deps: InteractiveDeps): void {
  * path. So the default is **not to start them**; the banner says how many are waiting,
  * and `/mcp` lays them out, command lines included, for the user to see.
  */
-function mcpCommand(arg: string, deps: InteractiveDeps): void {
+async function mcpCommand(arg: string, deps: InteractiveDeps): Promise<void> {
   const words = arg.split(/\s+/).filter((one) => one.length > 0)
-  const statuses = deps.mcpStatuses()
 
+  if (words[0] === "reconnect" && words.length > 1) {
+    const name = words.slice(1).join(" ")
+    if (await deps.mcpReconnect(name)) deps.reply(theme.green(`  ${t.mcpReconnected(name)}`))
+    else deps.reply(theme.red(`  ${deps.mcpStatuses().some((one) => one.name === name && one.state === "failed") ? t.mcpNotReconnected(name) : t.mcpNotThere(name)}`))
+    return
+  }
   if (words[0] === "trust" || words[0] === "allow") {
     const name = words.slice(1).join(" ")
     if (name.length === 0) {
@@ -2166,6 +2192,8 @@ function mcpCommand(arg: string, deps: InteractiveDeps): void {
     return
   }
 
+  // Asked now, not remembered: "ready" has to be true at the moment somebody reads it
+  const statuses = await deps.mcpCheck()
   const shelf = deps.mcpShelf()
   const problems = deps.mcpProblems()
   /**
@@ -2202,9 +2230,10 @@ function mcpCommand(arg: string, deps: InteractiveDeps): void {
             ? theme.yellow("●")
             : theme.dim("○")
     const head = `  ${mark} ${theme.bold(one.name)} ${theme.dim(one.origin)}`
-    if (one.state === "ready") return `${head}  ${theme.dim(t.mcpTools(one.tools))}`
-    if (one.state === "failed") return `${head}\n      ${theme.red(one.why ?? "failed")}`
-    if (one.state === "needs-approval") return `${head}\n      ${theme.yellow(t.mcpPending(one.source))}`
+    const unknown = one.unknownTools ? `\n      ${theme.yellow(t.mcpUnknownTools(terminalText(one.unknownTools.join(", "))))}` : ""
+    if (one.state === "ready") return `${head}  ${theme.dim(t.mcpTools(one.tools))}${unknown}`
+    if (one.state === "failed") return `${head}\n      ${theme.red(terminalText(one.why ?? "failed"))}${one.tools > 0 ? `\n      ${theme.dim(t.mcpAgain)}` : ""}`
+    if (one.state === "needs-approval") return `${head}\n      ${theme.yellow(t.mcpPending(one.source))}${one.shown ? `\n      ${theme.dim(terminalText(one.shown))}` : ""}`
     if (one.state === "connecting") return `${head}  ${theme.dim(t.mcpConnecting)}`
     return `${head}  ${theme.dim(t.mcpOff)}`
   })
@@ -2495,6 +2524,19 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
     liveTimer.unref?.()
   })
 
+  deps.choose = async (label, choices, initial) => {
+    try {
+      return await deps.modal(() => {
+        const input = terminalForm(keyboard, deps.region)
+        deps.onResize(() => input.repaint?.())
+        return input.choose!(label, choices, initial, { receipt: false })
+      })
+    } catch (error) {
+      if (error instanceof InputCancelled) return undefined
+      throw error
+    } finally { deps.onResize(() => shell.paint()); shell.paint() }
+  }
+  deps.draft = (text) => { if (editor.text.length === 0) { editor.setText(text); shell.paint() } }
   deps.openDebugger = async () => {
     try {
       const input = terminalForm(keyboard, deps.region)
@@ -2618,10 +2660,9 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
       // an unknown command takes the first branch and still goes to the model — the echo is
       // the same one either way
       const slash = item.text.trim().startsWith("/")
-      const expanded = slash ? await command(item.text) : await slashCommand(item.text, deps, done)
-      if (expanded === true) return undefined
-      if (!slash) echo(item.text)
-      return expanded === false ? item : { ...item, text: expanded }
+      const outcome = slash ? await command(item.text) : await slashCommand(item.text, deps, done)
+      if (!slash && outcome !== true) echo(item.text)
+      return expanded(item, outcome)
     },
     start: () => shell.setBusy(true),
     end: () => {
@@ -2681,8 +2722,7 @@ async function piped(deps: InteractiveDeps): Promise<number> {
   }
   const queue = new TurnQueue(deps, {
     prepare: async (item) => {
-      const expanded = await slashCommand(item.text, deps, exit)
-      return expanded === true ? undefined : expanded === false ? item : { ...item, text: expanded }
+      return expanded(item, await slashCommand(item.text, deps, exit))
     },
     end: () => deps.renderer.line(""),
     failed: (error) => deps.reply(describe(error)),
