@@ -20,7 +20,7 @@
 import { debuggerMenu, renderCacheOverview } from "./debugger.ts"
 import { redact } from "../util/redact.ts"
 import { settings } from "./settings.ts"
-import { terminalForm, type Form } from "./form.ts"
+import { terminalForm, type Choice, type Form } from "./form.ts"
 import { InputCancelled } from "./secret-input.ts"
 import { bwrapBlocked, sandboxBackend, sandboxStatus } from "../security/sandbox.ts"
 import { sandboxMessage, sandboxStartupMessage } from "./sandbox-message.ts"
@@ -90,6 +90,7 @@ import { pickSession } from "./picker.ts"
 import { compact as compactNumber } from "../util/format.ts"
 import { commandLines, Renderer, userLines, toolDetails } from "./render.ts"
 import { replay } from "./replay.ts"
+import { rewindCommand } from "./rewind.ts"
 import { relativeTime } from "./sessions.ts"
 import { Shell } from "./shell.ts"
 import { Activity, turnReceipt } from "./activity.ts"
@@ -899,6 +900,10 @@ interface InteractiveDeps extends HostSession {
    * undefined in pipes, where commands are still typed one by one (see settingCommand).
    */
   openDebugger?(): Promise<void>
+  /** Let the user pick from a list in the live area; undefined = they backed out. Only boxed() has it */
+  choose?(label: string, choices: Choice[], initial?: string): Promise<string | undefined>
+  /** Put text into the input box, unless something is being written there */
+  draft?(text: string): void
   openSettings?(page?: string): Promise<void>
 }
 /**
@@ -1232,6 +1237,10 @@ async function slashCommand(
     mcpCommand(arg("/mcp"), deps)
     return true
   }
+  if (text === "/rewind" || text.startsWith("/rewind ")) {
+    await rewindCommand(arg("/rewind"), deps, deps)
+    return true
+  }
   if (text === "/trust" || text.startsWith("/trust ")) {
     await trustCommand(arg("/trust"), deps)
     return true
@@ -1542,6 +1551,7 @@ function cleanHistoryCommand(arg: string, deps: InteractiveDeps): void {
 
   const was = fileBytes(deps.store.file)
   deps.store.deleteSessions(sweep.ids)
+  deps.checkpoints.forget(sweep.ids)
   // After deleting we must VACUUM, or the file won't shrink by a single byte (see
   // store.vacuum). Failing to get the exclusive lock isn't a failure — the data is already
   // deleted; the file just couldn't be shrunk this time
@@ -2518,6 +2528,19 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
     liveTimer.unref?.()
   })
 
+  deps.choose = async (label, choices, initial) => {
+    try {
+      return await deps.modal(() => {
+        const input = terminalForm(keyboard, deps.region)
+        deps.onResize(() => input.repaint?.())
+        return input.choose!(label, choices, initial, { receipt: false })
+      })
+    } catch (error) {
+      if (error instanceof InputCancelled) return undefined
+      throw error
+    } finally { deps.onResize(() => shell.paint()); shell.paint() }
+  }
+  deps.draft = (text) => { if (editor.text.length === 0) { editor.setText(text); shell.paint() } }
   deps.openDebugger = async () => {
     try {
       const input = terminalForm(keyboard, deps.region)

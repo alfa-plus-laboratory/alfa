@@ -355,6 +355,32 @@ export const en = {
   askNobody: "nobody to ask",
   moreQuestions: (n: number) => (n === 1 ? "1 more question" : `${n} more questions`),
 
+  // ─────────────────────────────────────────── /rewind
+  cmdRewind: "undo: go back to before one of your messages",
+  rewindTitle: "go back to before which message?",
+  rewindEmpty: "nothing to go back to yet.",
+  rewindImage: "(image)",
+  rewindFiles: (count: number) => `${count} file${count === 1 ? "" : "s"}`,
+  rewindTo: (text: string) => `back to before “${text}”`,
+  rewindRestore: "put back",
+  rewindRemove: "remove",
+  rewindLeave: "leave",
+  rewindMore: (count: number) => `+${count} more`,
+  rewindNoFiles: "no file changes recorded from there on",
+  /** Always shown with the list: it's the one thing the list can't show */
+  rewindShell: "changes made by shell commands are not covered",
+  rewindWhat: "what should go back?",
+  rewindBoth: "files and conversation",
+  rewindFilesOnly: "files only",
+  rewindConversationOnly: "conversation only",
+  rewindOverwrite: (what: string) => `${what}, overwriting changes made by something else`,
+  rewindCancelled: "nothing changed",
+  rewindDone: (files: number, messages: number) =>
+    [files > 0 ? `${files} file${files === 1 ? "" : "s"} put back` : "", messages > 0 ? `${messages} message${messages === 1 ? "" : "s"} removed` : ""].filter(Boolean).join(" · ") || "nothing changed",
+  rewindAgents: (n: number) => `stopped ${n} subagent${n === 1 ? "" : "s"}`,
+  rewindUsage: "/rewind <number> to see what would change, then /rewind <number> files | conversation | both [force]",
+  rewindUnknown: (value: string) => `no message "${value}" in this list`,
+
   // ─────────────────────────────────────────── Resuming a session
   resumeTitle: "resume a session",
   resumeEmpty: "nothing to resume in this directory yet.",
@@ -716,7 +742,7 @@ export const en = {
     "  ctrl-c         clear / exit     ctrl-d   exit",
     "  up/down        history",
     "  /setting /context /cache-hit /debugger /compact /check /detail /access /language /permission /trust",
-    "  /think /agentflow /model /resume /clear /upgrade",
+    "  /think /agentflow /model /resume /rewind /clear /upgrade",
     "  /jobs /agents /history-clean /reset /help /exit",
   ].join("\n"),
 }

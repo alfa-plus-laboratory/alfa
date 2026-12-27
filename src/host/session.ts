@@ -68,6 +68,8 @@ import { runtimeSnapshot } from "../security/runtime.ts"
 import { sandboxStatus } from "../security/sandbox.ts"
 import { SshHostAccess } from "../security/ssh-access.ts"
 import { runSsh } from "../security/ssh.ts"
+import { CheckpointStore } from "../session/checkpoint-store.ts"
+import { messageOfChange } from "../session/checkpoint-turn.ts"
 import { newSessionID } from "../session/id.ts"
 import { processAlive, Store, type Mail, type Peer } from "../session/store.ts"
 import type { JobSnapshot } from "../tool/background.ts"
@@ -166,6 +168,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   let agentflow: number | false = isFlowWindow(config.agentflow) ? config.agentflow : false
 
   const store = new Store()
+  const checkpoints = new CheckpointStore()
   /**
    * The current session. **A mutable box**, not an id.
    *
@@ -208,6 +211,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     if (options.report) usageRecords.push(record)
   }, { cache: true })
   startToolOutputGC()
+  // Late, so that starting up stays quick; a run that ends before does it on its way out
+  const sweepCheckpoints = (): void => { checkpointSweep = undefined; checkpoints.sweep((id) => store.getSession(id) !== undefined) }
+  let checkpointSweep: ReturnType<typeof setTimeout> | undefined = setTimeout(sweepCheckpoints, 60_000)
+  checkpointSweep.unref?.()
 
   const emitter = new Emitter<UIEvent>()
   /**
@@ -625,9 +632,18 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     sessionID: string,
     call: { messageID: string; callID: string; abortSignal: AbortSignal },
     options: { subagent?: string } = {},
-  ) =>
-    createToolContext(
+  ) => {
+    // A subagent's changes are undone with the turn that sent it out
+    const owner = (options.subagent && subagents.parentOf(options.subagent)) || session.id
+    const kept = new Set<string>()
+    return createToolContext(
       {
+        checkpoint: async (path) => {
+          const message = messageOfChange(store, owner, options.subagent ? sessionID : undefined)
+          if (message === undefined) return
+          kept.add(path)
+          await checkpoints.keep(owner, message, path)
+        },
         access,
         runtime: () => runtimeSnapshot(access, gate.permissionMode, sshAccess.list(), classifierOn),
         ssh: async (input, signal, onProgress) => {
@@ -658,7 +674,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         onProgress: options.subagent
           ? () => {}
           : (callID, text) => view.progress?.(callID, toolNames.get(callID) ?? "running", text),
-        onMetadata: () => {},
+        // The tools report the path once the file is written, and again with their result
+        onMetadata: (_callID, patch) => {
+          const path = patch["filePath"]
+          if (typeof path === "string" && kept.has(path)) checkpoints.wrote(owner, path)
+        },
         // recall's source: this session's whole record, compacted turns included. Read live
         // — the turn in progress is part of what it may look up
         history: () => store.listAll(sessionID),
@@ -685,6 +705,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       },
       call,
     )
+  }
 
   /**
    * Background subagents.
@@ -1057,6 +1078,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       injectSynthetic(pendingNote)
       pendingNote = undefined
     }
+    if (rewindNote?.sessionID === session.id) injectSynthetic(rewindNote.text)
+    rewindNote = undefined
     view.turnStart?.()
     const attachments = [...(input?.attachments ?? []), ...(text !== undefined ? await attachImages(text) : [])]
     if (closing) return { interrupted: true }
@@ -1111,7 +1134,14 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    * twice and sooner or later "the UI thinks it's answered, while the loop wants another
    * turn".
    */
-  const hasUnanswered = (): boolean => !isSettled(store.listLive(session.id))
+  const hasUnanswered = (): boolean => {
+    const history = store.listLive(session.id)
+    return history.at(-1)?.info.id !== heldAt && !isSettled(history)
+  }
+
+  /** The message a rewind left as the last one, and what the model is told about it. See HostSession.rewound */
+  let heldAt: string | undefined
+  let rewindNote: { sessionID: string; text: string } | undefined
 
   /**
    * The "settings were just changed" note not yet inserted. See noteToModel.
@@ -1236,6 +1266,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const stop = async (): Promise<void> => {
     closing = true
     if (mailTimer) clearInterval(mailTimer)
+    if (checkpointSweep) { clearTimeout(checkpointSweep); sweepCheckpoints() }
     try { store.withdraw(process.pid) } catch { /* the heartbeat ages out anyway */ }
     await runner.cancelAll()
     await runner.drain()
@@ -1470,7 +1501,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     emitter, subagents, runner, runTurn, session, cwd, root,
     spec: () => model.spec,
     workspace: workspaceLabel(root, cwd),
-    store, language, titleSession,
+    store, checkpoints, language, titleSession,
     meter, measure, remeasure, settleContext,
     diagnostics: () => diagnostics.snapshot(),
     compact: (history, focus, midTurn) => {
@@ -1529,6 +1560,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       else pendingNote = text
     },
     hasUnanswered,
+    rewound: ({ cut, note }) => {
+      if (cut) heldAt = store.listLive(session.id).at(-1)?.info.id
+      rewindNote = note === undefined ? undefined : { sessionID: session.id, text: note }
+    },
     // Queued ones too: "it dispatched three investigators and exited" and "exited with
     // three still in the queue" are the same kind of unfinished answer
     agentsPending: () => subagents.list().some((job) => job.status !== "exited"),

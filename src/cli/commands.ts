@@ -225,6 +225,7 @@ export function commands(): SlashCommand[] {
       aliases: ["/settings", "/config"],
     },
     { name: "/resume", hint: t.cmdResume },
+    { name: "/rewind", hint: t.cmdRewind },
     // `/content` is an alias: what fills the window is called context, but fingers type
     // content often enough that it's not worth an "unknown command" — accept both, list one
     { name: "/cache-hit", hint: uiText("Cache usage for recent LLM calls", "近期 LLM 调用缓存情况", "最近の LLM 呼び出しのキャッシュ状況") },

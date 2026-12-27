@@ -13,7 +13,7 @@ import type { AuthStore } from "../config/auth.ts"
 import type { Config, LanguageConfig, TrustState } from "../config/config.ts"
 import type { Extensions } from "../extension/api.ts"
 import type { WorkspaceLabel } from "../fs/workspace.ts"
-import { uiText } from "../i18n/index.ts"
+import { t, uiText } from "../i18n/index.ts"
 import type { DiagnosticSnapshot } from "../llm/diagnostics.ts"
 import type { buildRegistry } from "../llm/setup.ts"
 import type { ModelInfo, ModelRef, ReasoningEffort } from "../llm/types.ts"
@@ -24,6 +24,7 @@ import type { PermissionMode } from "../permission/mode.ts"
 import type { SkillSet } from "../prompt/skills.ts"
 import type { AccessManager } from "../security/access.ts"
 import type { SshHostAccess } from "../security/ssh-access.ts"
+import type { Checkpoints } from "../session/checkpoint.ts"
 import type { MessageWithParts } from "../session/schema.ts"
 import type { Store, SessionInfo } from "../session/store.ts"
 import type { JobSnapshot } from "../tool/background.ts"
@@ -135,6 +136,14 @@ export class SessionInUseError extends Error {
   }
 }
 
+/** The history and the files can't be changed under a turn that is running */
+export class TurnRunningError extends Error {
+  constructor() {
+    super(t.resumeBusy)
+    this.name = "TurnRunningError"
+  }
+}
+
 export interface TurnInput {
   text: string
   /** The sender's own id for the message. See UserMessage.clientID */
@@ -187,6 +196,8 @@ export interface HostSession {
    */
   spec(): string
   store: Store
+  /** Copies of the files the tools changed. rewindSession in host/actions.ts is the way to go back */
+  checkpoints: Checkpoints
   titleSession(sessionID: string, initialPrompt: string): Promise<void>
   /**
    * The context gauge. The status line reads it every frame, so it must be **cached**, not
@@ -267,6 +278,14 @@ export interface HostSession {
   noteToModel(text: string): void
   /** Whether history holds an unanswered message (that's how subagent reports come in) */
   hasUnanswered(): boolean
+  /**
+   * Called by rewindSession (host/actions.ts) once it is done.
+   *
+   * cut = messages were deleted, so what history ends with now needs no answer until
+   * something is added: it can be the first half of a turn, and the queue would go on with
+   * it. The note reaches the model with the next message, if it still belongs to this session.
+   */
+  rewound(result: { cut: boolean; note?: string }): void
   /** Subagents still at work or waiting for their turn. Their reports are yet to come */
   agentsPending(): boolean
   /** Being closed: the store may be gone, so nothing may read or write history */
