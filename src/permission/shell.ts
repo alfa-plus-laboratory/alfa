@@ -237,8 +237,8 @@ class Place {
 
   private quiet(name: string, args: string[], words: Word[], view: CommandView): boolean {
     if (name === "[" || name === "test") {
-      // `-v a[$(cmd)]` runs cmd, quoted or not
-      return !args.some((arg) => arg === "-v" || arg === "-R") && (name === "test" || args.at(-1) === "]")
+      // `-v a[$(cmd)]` runs cmd, quoted or not; in zsh `a[$(cmd)] -eq 0` does too
+      return !args.some((arg) => arg === "-v" || arg === "-R" || /\[.*[$`]/s.test(arg)) && (name === "test" || args.at(-1) === "]")
     }
     if (name === "echo") return true
     if (name === "printf") return args.length > 0 && !args[0]!.startsWith("-") && !/%[^a-zA-Z%]*[hlLjtz]*n/.test(args[0]!)

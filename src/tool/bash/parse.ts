@@ -11,8 +11,9 @@
  * Where the grammar isn't followed (`((…))`, quotes inside `${…}`, coproc), complete is
  * false. ⚠ Guessing there instead would break the first promise without any error.
  *
- * zsh and dash agree with bash in the part read here; what only zsh knows (glob qualifiers,
- * `=(…)`) begins with an unquoted parenthesis and stops the reader.
+ * dash agrees with bash in the part read here. What zsh reads differently stops the reader:
+ * glob qualifiers and `=(…)` by their parenthesis, `if true { rm x }` by the brace among the
+ * arguments, `>! file` by the exclamation mark. env/shell.ts gives commands to no other shell.
  */
 
 export type Part =
@@ -345,6 +346,7 @@ class Reader {
       const redirect = this.redirect()
       if (redirect) { command.redirects.push(redirect); end = this.at; command.raw = this.src.slice(from, end); continue }
       const word = this.word()
+      if (word.raw === "{" || word.raw === "}") throw new Unreadable("syntax")
       if (command.words.length === 0 && ASSIGNMENT.test(word.raw)) command.assignments.push(word)
       else command.words.push(word)
       end = this.at
@@ -379,7 +381,7 @@ class Reader {
     if (this.src.startsWith("\\\n", this.at)) throw new Unreadable("syntax")
     this.blanks()
     const next = this.src[this.at]
-    if (next === undefined || (META.test(next) && !this.processSubstitution())) throw new Unreadable("syntax")
+    if (next === undefined || (META.test(next) && !this.processSubstitution()) || (next === "!" && op.includes(">"))) throw new Unreadable("syntax")
     const target = this.word()
     if (op === "<<" || op === "<<-") {
       this.out.forms.add("heredoc")

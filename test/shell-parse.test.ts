@@ -76,7 +76,7 @@ test("the text and the pieces of what is read are the words bash would pass", ()
 })
 
 test("what can't be read is said to be so, never guessed", () => {
-  for (const text of ["echo 'open", 'echo "open', "echo `open", "echo $(open", "( ls", "if true; then ls", "ls )", "coproc ls", "cat <<E"]) {
+  for (const text of ["echo 'open", 'echo "open', "echo `open", "echo $(open", "( ls", "if true; then ls", "ls )", "coproc ls", "cat <<E", "if true { rm y }\nthen ls; fi", "echo a >! y"]) {
     expect([text, parseShell(text).complete]).toEqual([text, false])
     expect(scan(text)).toMatchObject({ parseOk: false, forceAsk: true, forbidAlways: true })
   }

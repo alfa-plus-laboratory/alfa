@@ -99,7 +99,7 @@ export const DEFAULTS: Ruleset = [
   //   never matches — a silent failure.
   { permission: "read", pattern: "*", action: "allow" },
   ...[
-    "*.env", "*.env.*", "*.envrc", "*secret*", "*credential*",
+    "*.env", "*.env.*", "*.env~", "*.env-*", "*.env_*", "*.envrc", "*secret*", "*credential*",
     "*.pem", "*.key", "*.p12", "*.pfx", "*.jks",
     "*id_rsa*", "*id_ed25519*", "*id_ecdsa*", "*id_dsa*",
   ].map((pattern): Rule => ({ permission: "read", pattern, action: "ask" })),
@@ -108,7 +108,7 @@ export const DEFAULTS: Ruleset = [
   ...["*secret*", "*credential*"].flatMap((name) => SOURCE_FILES.map((ending): Rule => ({ permission: "read", pattern: `${name}${ending}`, action: "allow" }))),
   ...["secret", "secrets", "credential", "credentials"].flatMap((name) => [".py", ".js", ".php", ".rb"].flatMap((ending) => ["", "*/"].map((folder): Rule => ({ permission: "read", pattern: `${folder}${name}${ending}`, action: "ask" })))),
   // Template files hold no real values; blocking them is pure harassment
-  ...["*.env.example", "*.env.sample", "*.env.template", "*.pem.example"].map(
+  ...["*.env.example", "*.env.sample", "*.env.template", "*.env-example", "*.env-sample", "*.env-template", "*.pem.example"].map(
     (pattern): Rule => ({ permission: "read", pattern, action: "allow" }),
   ),
 

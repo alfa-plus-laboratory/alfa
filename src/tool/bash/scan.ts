@@ -55,6 +55,10 @@ export interface ScanResult {
 export const INDIRECT_EXEC: ReadonlySet<string> = new Set([
   "sudo",
   "doas",
+  // zsh
+  "noglob",
+  "nocorrect",
+  "-",
   "su",
   "eval",
   "exec",

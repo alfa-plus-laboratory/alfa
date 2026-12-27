@@ -106,13 +106,13 @@ export function seatbeltProfile(grants: Grant[], opened: Grant[] = []): string {
   const later = runLater(grants).map((path) => clause(path, true)), reopened = openedAgain(grants, opened).map((g) => clause(g.path, g.directory))
   const privatePaths = PRIVATE.map(p => clause(`${homedir()}/${p}`, true)).concat([clause(configDir(), true), clause(dataDir(), true)])
   // The last clause that matches decides
-  const template = `(regex #"(^|/)[.]env[.](example|sample|template|dist|defaults?)$")`
+  const template = `(regex #"(^|/)[.]env[._-](example|sample|template|dist|defaults?)$")`
   return `(version 1)
 (deny default)
 (allow process* signal sysctl-read mach-lookup ipc-posix* network* file-read-metadata)
 (allow file-read* ${reads.join(" ")} (literal "/") (literal ${JSON.stringify(canonicalPath(process.execPath))}) (subpath "/dev"))
 (allow file-write* ${writes.join(" ")} (literal "/dev/null") (literal "/dev/tty"))
-${later.length > 0 ? `(deny file-write* ${later.join(" ")})\n` : ""}${reopened.length > 0 ? `(allow file-write* ${reopened.join(" ")})\n` : ""}(deny file-read-data file-write* ${privatePaths.join(" ")} (regex #"(^|/)([.]ssh|[.]gnupg|[.]aws|[.]kube|[.]docker)(/|$)") (regex #"(^|/)([.]env([.][^/]*)?|[.]netrc|[.]npmrc|[.]pypirc|[^/]*[.](pem|key|p12|pfx))$"))
+${later.length > 0 ? `(deny file-write* ${later.join(" ")})\n` : ""}${reopened.length > 0 ? `(allow file-write* ${reopened.join(" ")})\n` : ""}(deny file-read-data file-write* ${privatePaths.join(" ")} (regex #"(^|/)([.]ssh|[.]gnupg|[.]aws|[.]kube|[.]docker)(/|$)") (regex #"(^|/)([.]env([.~_-][^/]*)?|[.]netrc|[.]npmrc|[.]pypirc|[^/]*[.](pem|key|p12|pfx))$"))
 ${grants.length > 0 ? `(allow file-read-data (require-all ${template} (require-any ${grants.map((g) => clause(g.path, g.directory)).join(" ")})))\n` : ""}${writes.length > 0 ? `(allow file-write* (require-all ${template} (require-any ${writes.join(" ")})))\n` : ""}`
 }
 
@@ -188,9 +188,9 @@ function isDirectory(path: string): boolean {
   try { return statSync(path).isDirectory() } catch { return false }
 }
 
-const SECRET = /^(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.netrc|\.npmrc|\.pypirc|\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx))$/
+const SECRET = /^(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.netrc|\.npmrc|\.pypirc|\.env(?:[.~_-].*)?|.*\.(?:pem|key|p12|pfx))$/
 /** Written to be read and copied; without it a project can't be set up inside the sandbox */
-const TEMPLATE = /^\.env\.(?:example|sample|template|dist|defaults?)$/
+const TEMPLATE = /^\.env[._-](?:example|sample|template|dist|defaults?)$/
 /** Too large to walk before a command, and what lies in them is published anyway */
 const SKIP = new Set([".git", "node_modules", "site-packages"])
 const SCAN_LIMIT = 200_000

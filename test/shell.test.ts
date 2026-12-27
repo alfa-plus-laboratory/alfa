@@ -44,6 +44,14 @@ describe("POSIX", () => {
     expect(shell.detached).toBe(true)
   })
 
+  test("★ one that reads commands differently isn't used: the gate reads them as bash does", () => {
+    const resolve = (SHELL: string, bash = true) => resolveShell({ platform: "linux", env: { SHELL }, exists: () => bash }).file
+    for (const shell of ["/usr/bin/fish", "/usr/bin/nu", "/bin/tcsh", "/usr/sbin/nologin", "/bin/dash"]) expect(resolve(shell)).toBe("/bin/bash")
+    expect(resolve("/usr/bin/fish", false)).toBe("/bin/sh")
+    expect(resolve("/bin/ash", false)).toBe("/bin/ash")
+    for (const shell of ["/usr/local/bin/zsh", "/opt/bin/bash"]) expect(resolve(shell)).toBe(shell)
+  })
+
   test("no $SHELL means /bin/bash", () => {
     expect(resolveShell({ platform: "linux", env: {} }).file).toBe("/bin/bash")
   })
