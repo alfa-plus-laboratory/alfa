@@ -228,6 +228,10 @@ export class Loop {
       // declared here first and captured by the closure — by the time a tool actually
       // runs, it's certain to have been assigned.
       let processor: Processor | undefined
+      // ★ Every step owns a signal, aborted as soon as the step has failed. The SDK goes on
+      //   with a stream we stopped reading: an error chunk after a complete tool call still
+      //   flushes that call, and the tool ran after its part had been closed as "NOT run".
+      const step = new AbortController()
 
       const system = this.deps.system()
       const request: LLMRequest = {
@@ -239,11 +243,9 @@ export class Loop {
         messages: toLLMMessages(history, { model: input.model }),
         tools: this.deps.tools(),
         makeToolContext: (call) => {
-          const ctx = this.deps.makeToolContext({
-            messageID: message.id,
-            callID: call.callID,
-            abortSignal: call.abortSignal,
-          })
+          const signal = AbortSignal.any([call.abortSignal, step.signal])
+          const ctx = this.deps.makeToolContext({ messageID: message.id, callID: call.callID, abortSignal: signal })
+          if (!signal.aborted) processor?.toolStarted(call.callID)
           return {
             ...ctx,
             // Metadata a tool reports must go into the part as well — diff / exitCode /
@@ -258,7 +260,7 @@ export class Loop {
         ...(isLastStep ? { activeTools: [] } : {}),
         ...(input.thinking ? { thinking: true } : {}),
         ...(input.effort ? { effort: input.effort } : {}),
-        abortSignal: input.abortSignal,
+        abortSignal: AbortSignal.any([input.abortSignal, step.signal]),
       }
 
       try {
@@ -266,6 +268,7 @@ export class Loop {
         processor = new Processor(store, emitter, message, handle.info)
         const outcome = await processor.run(handle.events)
         billed = accumulateBilled(billed, outcome.billedTokens)
+        if (outcome.error) step.abort()
         // ★ abort does **not** throw out of here, so the test has to be the signal itself.
         //
         //   The catch below holds a complete interrupt handler, and in production it's
@@ -296,6 +299,7 @@ export class Loop {
         }
       } catch (thrown) {
         const failure = toError(thrown)
+        step.abort()
         if (isAbort(failure, input.abortSignal)) {
           interrupted = true
           if (processor) processor.cleanup("interrupted")

@@ -9,8 +9,8 @@
  *   - skip killing the process group → `sleep 60` becomes an orphan and keeps eating CPU
  *   - skip rewriting tool parts → history keeps a tool_use with no result, and every turn
  *     after that gets a 400
- * The CLI's SIGINT handler may only call cancel(); it may not touch the store or processes
- * itself.
+ * A front end's interrupt may only call cancel(); it may not touch the store or processes
+ * itself. A signal goes through the shutdown, which cancels here first.
  *
  * ── Why cancel waits ──
  * Allowing the next input only once the turn has truly wound down keeps two Processors from

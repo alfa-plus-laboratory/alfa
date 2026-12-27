@@ -22,7 +22,7 @@ async function events(finish: string | null | undefined): Promise<{ types: strin
     const types: string[] = []
     const handle = stream(registry, {
       model: { providerID: "local", modelID: "m" }, system: ["s"], messages: [{ role: "user", content: [{ type: "text", text: "go" }] }], tools: [probe],
-      makeToolContext: () => ({ ask: async () => {}, metadata: () => {}, onProgress: () => {} }) as never, abortSignal: new AbortController().signal,
+      makeToolContext: (call) => ({ abortSignal: call.abortSignal, ask: async () => {}, metadata: () => {}, onProgress: () => {} }) as never, abortSignal: new AbortController().signal,
     })
     for await (const event of handle.events) types.push(event.type)
     return { types, ran }

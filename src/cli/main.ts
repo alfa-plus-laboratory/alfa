@@ -1486,6 +1486,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
     renderer.reset()
     const attachments = text !== undefined ? await attachImages(text) : []
+    if (closing) return { interrupted: true }
     const run = runner.start({
       sessionID: session.id,
       model: model.ref,
@@ -1506,6 +1507,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         const line = t.imageRejectedHint(model.spec)
         receipt(theme.yellow(`  ⌁ ${line}`), "warn", line)
       }
+      // The error event already put it on screen; callers need it for the exit code and to
+      // not resume. Without it `-p` exited 0, and an unanswered history was sent again at once
+      if (result.error) outcome.error = describe(result.error)
       if (result.interrupted) {
         interruptions++
         outcome.interrupted = true
@@ -1668,30 +1672,30 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    * Interactive mode doesn't use this — there deliverReport wakes the main agent (see the
    * section above it). The cap is a lifeline: a subagent stuck on the network shouldn't
    * make a `-p` command never return.
+   *
+   * ★ A turn that didn't finish cleanly ends it: history stays "unanswered" after a step
+   *   limit or a failure behind a tool call, so carrying on would run the same turn again,
+   *   with a fresh step limit each time. Returns that last turn's outcome.
    */
-  const drainAgents = async (): Promise<void> => {
+  const drainAgents = async (): Promise<TurnOutcome> => {
     const until = Date.now() + ONE_SHOT_AGENT_LIMIT_MS
-    /**
-     * Consecutive turns that ended badly. If history stays "unanswered", this would keep
-     * rerunning the same turn
-     */
-    let failures = 0
-    while (Date.now() < until) {
+    let outcome: TurnOutcome = {}
+    while (Date.now() < until && !closing) {
       if (hasUnanswered()) {
-        if (failures >= 3) return
-        const outcome = await runTurn()
-        failures = outcome.error || outcome.interrupted ? failures + 1 : 0
+        outcome = await runTurn()
+        if (!finished(outcome)) return outcome
         continue
       }
       // Wait for queued ones too: in `-p`, "it dispatched three investigators and exited
       // immediately" and "exited with three still in the queue" are the same kind of
       // unfinished answer
-      if (!subagents.list().some((job) => job.status !== "exited")) return
+      if (!subagents.list().some((job) => job.status !== "exited")) return outcome
       await new Promise((resolve) => {
         const timer = setTimeout(resolve, 200)
         timer.unref?.()
       })
     }
+    return closing ? { interrupted: true } : outcome
   }
 
   /**
@@ -1700,7 +1704,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    */
   let closing = false
 
-  const shutdown = async (): Promise<void> => {
+  let stopping: Promise<void> | undefined
+  /** Once: a signal starts it while main() is still on its way to the same call */
+  const shutdown = (): Promise<void> => (stopping ??= stop())
+  const stop = async (): Promise<void> => {
     closing = true
     if (mailTimer) clearInterval(mailTimer)
     try { store.withdraw(process.pid) } catch { /* the heartbeat ages out anyway */ }
@@ -1953,18 +1960,33 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
   }
 
+  /** The time-boxed shutdown. The store may be held by a turn's unfinished write */
+  const shutdownSoon = async (): Promise<void> => {
+    const forced = new Promise<void>((resolve) => setTimeout(resolve, HANGUP_SHUTDOWN_MS).unref?.())
+    await Promise.race([shutdown(), forced])
+  }
+  /**
+   * SIGTERM and SIGINT, in every mode. The default action ends only this process: a
+   * background job, a subagent's command and the MCP servers all stayed behind, adopted by
+   * init, with their ports still taken.
+   *
+   * ⚠ A listener replaces the default "terminate", so it must exit itself. 128 + signal is
+   *   what a shell reports for a killed process. SIGHUP is left alone: a handler would
+   *   undo `nohup`.
+   */
+  let onSignal = (code: number): void => { void shutdownSoon().finally(() => process.exit(code)) }
+  process.on("SIGTERM", () => onSignal(143))
+  process.on("SIGINT", () => onSignal(130))
+
   // ── One-shot mode ──
   if (oneShot) {
-    const onSigint = () => void runner.cancel(session.id)
-    process.on("SIGINT", onSigint)
-    const result = await runTurn(expandOneShot(flags.prompt!, { root, receipt, reply }))
+    let result = await runTurn(expandOneShot(flags.prompt!, { root, receipt, reply }))
     // ★ Dispatched subagents must be waited for. On the -p path there's no UI to wake
     //   anyone, and "it dispatched three investigators and exited immediately" hands the
     //   script an unfinished answer
-    if (!result.interrupted && !result.error) await drainAgents()
-    process.off("SIGINT", onSigint)
+    if (finished(result)) result = await drainAgents()
     await shutdown()
-    return result.error ? 1 : result.interrupted ? 130 : 0
+    return result.interrupted ? 130 : finished(result) ? 0 : 1
   }
 
   // ── Interactive mode ──
@@ -1981,10 +2003,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   //   killing all the more, or they'll outlive this process. But it **must be time-boxed**:
   //   on this path the store may be held by a turn's unfinished write, and waiting here
   //   indefinitely turns the spin we avoided back into a hung orphan.
-  keyboard.onHangup = () => {
-    const forced = new Promise<void>((resolve) => setTimeout(resolve, HANGUP_SHUTDOWN_MS).unref?.())
-    void Promise.race([shutdown(), forced]).finally(() => process.exit(0))
-  }
+  keyboard.onHangup = () => { void shutdownSoon().finally(() => process.exit(0)) }
   betweenRounds = async (signal) => {
     if (midTurnSpent || !deps.autoCompact()) return false
     const history = store.listAll(session.id)
@@ -2258,16 +2277,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     // can't browse might as well not exist
     mcpShelf: () => mcpConfig.shelf,
     mcpProblems: () => mcpConfig.problems,
-    /**
-     * Shut down. Runs **time-boxed**; see the SIGTERM comment in boxed().
-     *
-     * It hangs off deps because the only place with a SIGTERM listener is in boxed(),
-     * while `shutdown` is a closure of main() — on that path `process.exit()` skips
-     * main()'s finally entirely, so not one line of the shutdown code would run.
-     */
-    shutdown: async () => {
-      const forced = new Promise<void>((resolve) => setTimeout(resolve, HANGUP_SHUTDOWN_MS).unref?.())
-      await Promise.race([shutdown(), forced])
+    onSignal: (before) => {
+      const next = onSignal
+      onSignal = (code) => { before(); next(code) }
     },
     trust: {
       state: () => trust,
@@ -2539,6 +2551,11 @@ interface TurnOutcome {
   error?: string
 }
 
+/** Ended on its own terms. Anything else must not be carried on with automatically */
+function finished(outcome: TurnOutcome): boolean {
+  return !outcome.interrupted && !outcome.hitStepLimit && outcome.error === undefined
+}
+
 interface InteractiveDeps {
   setApprovalDraft(value: ApprovalDraft): void
   modal<T>(fn: () => Promise<T>): Promise<T>
@@ -2664,7 +2681,7 @@ interface InteractiveDeps {
    * Wait for all subagents to come back and digest their reports. Needed by the two paths
    * that have no UI to wake anyone
    */
-  drainAgents(): Promise<void>
+  drainAgents(): Promise<TurnOutcome>
   /**
    * The "something needs answering, go around once" entry point. The host hooks up its own
    * pump — besides the main loop there's queued user input and context
@@ -2783,11 +2800,8 @@ interface InteractiveDeps {
    * the star in mcpCommand
    */
   mcpProblems(): McpProblem[]
-  /**
-   * Time-boxed shutdown: kill background jobs, subagents, MCP servers; close the store.
-   * See the SIGTERM comment in boxed()
-   */
-  shutdown(): Promise<void>
+  /** Run this before the shutdown a signal starts: the input box restores the terminal */
+  onSignal(before: () => void): void
   /** This folder's trust piece. See cli/trust.ts */
   trust: {
     state(): TrustState
@@ -4806,7 +4820,7 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
         shell.setBusy(false)
         if (summary) deps.renderer.line(theme.dim(`  ✻ ${turnReceipt(summary)}`))
         deps.renderer.line("")
-        mayResume = !outcome.interrupted && !outcome.hitStepLimit && outcome.error === undefined
+        mayResume = finished(outcome)
         deps.settleContext()
         await maybeAutoCompact(deps, outcome)
         void files.refresh().then(() => shell.paint())
@@ -4820,18 +4834,7 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
   }
   deps.onWake(() => void pump())
 
-  // ★ Installing a SIGTERM listener replaces the default "terminate", so this must exit
-  //   itself — only restore the terminal and `kill` tidies the screen while the process
-  //   **keeps running**, leaving `kill -9` as the only way out. 143 = 128+15, the code a
-  //   shell gives a TERM kill, so scripts can't tell the difference.
-  //
-  // ⚠ Restoring the terminal isn't enough either: shutdown() is the only place that kills
-  //   background jobs, subagents and MCP servers. Skip it and after `kill <pid>` or
-  //   `docker stop` the dev server still holds its port and the `npx` MCP tree keeps
-  //   running, all adopted by init. deps.shutdown is time-boxed for the same reason as
-  //   onHangup in main(): the store may be held by a turn's unfinished write.
-  const onTerm = () => { shell.stop(); void deps.shutdown().finally(() => process.exit(143)) }
-  process.on("SIGTERM", onTerm)
+  deps.onSignal(() => shell.stop())
   shell.start()
   void files.refresh().then(() => shell.paint())
   if (deps.continued) restore(deps, deps.continued)
@@ -4840,7 +4843,7 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
   // first and then call it — the other order would have the input box cover the list
   // immediately
   if (deps.askResume) resumeCommand(deps)
-  try { await exited } finally { process.off("SIGTERM", onTerm); shell.stop() }
+  try { await exited } finally { shell.stop() }
   return 0
 }
 
@@ -4885,7 +4888,7 @@ async function piped(deps: InteractiveDeps): Promise<number> {
       // ★ Dispatched subagents must be waited for. On the pipe path there's no UI to wake
       //   anyone, and "it dispatched three investigators and exited immediately" hands
       //   downstream an unfinished answer
-      await deps.drainAgents()
+      if (finished(outcome)) await deps.drainAgents()
       deps.renderer.line("")
       deps.settleContext()
       // Pipes need it even more: dozens of messages fed in by a while loop, and once the

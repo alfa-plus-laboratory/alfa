@@ -61,6 +61,9 @@ export function adaptTools(options: AdaptOptions): ToolSet {
           callID: toolCallId,
           abortSignal: abortSignal ?? new AbortController().signal,
         })
+        // The SDK still executes calls it had buffered when the step was given up. Nothing
+        // may run after the loop has recorded that it didn't
+        ctx.abortSignal.throwIfAborted()
         const result = await def.execute(parsed.data, ctx)
         // Only output goes back to the model. metadata is for the UI and storage and
         // burns no tokens.

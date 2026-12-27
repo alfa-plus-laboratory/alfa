@@ -53,6 +53,8 @@ export class Processor {
   private tools = new Map<string, ToolPart>()
   /** Metadata a tool has reported, held here while its part hasn't landed yet */
   private toolMetadata = new Map<string, Record<string, unknown>>()
+  /** Calls whose executor really began. "running" only says the arguments are complete */
+  private started = new Set<string>()
   private finishReason: string | undefined
   private contextTokens: Tokens = emptyTokens()
   private billedTokens: Tokens = emptyTokens()
@@ -209,6 +211,10 @@ export class Processor {
     }
   }
 
+  toolStarted(callID: string): void {
+    this.started.add(callID)
+  }
+
   /**
    * Metadata a tool reports while executing (diff, exitCode, on-disk path...).
    *
@@ -265,6 +271,12 @@ export class Processor {
         error:
           reason === "interrupted"
             ? "Tool execution was interrupted by the user before it completed."
+            : this.started.has(part.callID)
+            ? // "Nothing changed" here would have the model repeat a write or a command that
+              // did happen
+              `The model stream failed while ${part.tool} was running, so its result was lost. It may have taken effect: check the current state before calling it again.`
+            : part.state.status === "running"
+            ? `The model stream failed before ${part.tool} started, so the tool was NOT run and nothing changed. Call it again if it is still needed.`
             : // ★ This sentence has to make clear that **nothing happened**.
               //
               // Getting here means the turn ended before the call's arguments were
