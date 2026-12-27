@@ -2,7 +2,7 @@
  * Paths are canonicalized before authorization. The old synchronous guard is kept for
  * hosts without an authorizer; test fixtures must not turn into allow-by-default.
  */
-import { realpathSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { isAbsolute, relative, resolve } from "node:path"
 
 export class OutsideWorkspaceError extends Error {
@@ -80,6 +80,18 @@ export function canonicalPath(path: string): string {
   }
 }
 
+/**
+ * Small models write `/src/a.ts` for `src/a.ts`, and again after "not found". Taken as it
+ * is, the user is asked about a place outside the project where nothing is.
+ */
+function withoutSlash(target: string, opts: { cwd: string; root: string }): string | undefined {
+  const inside = target.replace(/^\/+/, "")
+  if (inside === target || inside === "" || within(resolve(target), resolve(opts.root)) || existsSync(target)) return undefined
+  return existsSync(resolve(opts.cwd, inside)) ? inside : undefined
+}
+
 export async function authorizePath(target: string, ctx: import("../tool/types.ts").ToolContext, mode: "read" | "write"): Promise<string> {
+  const meant = withoutSlash(target, ctx)
+  if (meant !== undefined) throw new Error(`There is no ${target}, but the project folder has ${meant}. Send the call again with ${meant}, without the slash in front.`)
   return ctx.access ? ctx.access.authorize(target, ctx.cwd, mode, ctx.abortSignal, ctx.owner) : assertInsideWorkspace(target, ctx)
 }

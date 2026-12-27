@@ -95,6 +95,10 @@ describe("what isn't text", () => {
   test("a file that isn't there: similar names, or how to look for it", async () => {
     space.write("src/server.ts", "")
     expect(await failure(read("src/servers.js"))).toBe(`File not found: src/servers.js\nSimilar names here:\n${join(space.root, "src/server.ts")}`)
+    // Nobody is asked about a place outside the project where nothing is
+    const access = { authorize: async () => { throw new Error("asked") } }
+    expect(await failure(read("/src/server.ts", {}, { access }))).toBe("There is no /src/server.ts, but the project folder has src/server.ts. Send the call again with src/server.ts, without the slash in front.")
+    expect(await failure(read("/src/none.ts", {}, { access }))).toBe("asked")
     expect(await failure(read("nowhere/thing.py"))).toBe("File not found: nowhere/thing.py\nLook for it with glob, for example **/thing.py")
   })
 })

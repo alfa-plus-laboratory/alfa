@@ -47,6 +47,7 @@ const POOL: (() => string)[] = [
   () => uiText("/model shows or switches the model", "/model 查看或切换模型", "/model でモデルを切替"),
   () => uiText("/context shows what fills the window", "/context 查看上下文由什么占用", "/context でコンテキストの内訳"),
   () => uiText("/compact folds history to free context", "/compact 压缩历史释放上下文", "/compact で履歴を圧縮"),
+  () => uiText("/rewind takes back edits or a message", "/rewind 撤回文件修改或对话", "/rewind で編集や会話を取り消し"),
   () => uiText("/setting — model, theme, permissions", "/setting 管理模型、主题与权限", "/setting でモデル・テーマ・権限"),
   () => uiText("Shift-Tab cycles the permission mode", "Shift-Tab 切换权限模式", "Shift-Tab で権限モード切替"),
   () => uiText("Enter while it works slips your note in", "运行中按 Enter，消息会插进当前任务", "実行中の Enter で指示を差し込めます"),

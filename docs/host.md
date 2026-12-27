@@ -37,7 +37,7 @@ Both directions are JSON, one object per line, in the shapes of Claude Code's `s
 ### Lines in
 
 - `{"type":"user","uuid":"…","message":{"role":"user","content":"…"}}`. Content is text or a list of `text` and `image` blocks. A message sent during a turn is taken in between two steps.
-- `{"type":"control_request","request_id":"…","request":{"subtype":"…"}}`. Each one is answered, an unknown one with an error: `initialize`, `interrupt` (`send_now`, `spare_background_tasks`), `set_model`, `set_permission_mode`, `set_max_thinking_tokens`, `apply_flag_settings`, `get_context_usage`, `cancel_async_message`, `rename_session`, `rewind_files`, `stop_task`, `background_tasks`, `mcp_status`.
+- `{"type":"control_request","request_id":"…","request":{"subtype":"…"}}`. Each one is answered, an unknown one with an error: `initialize`, `interrupt` (`send_now`, `spare_background_tasks`), `set_model`, `set_permission_mode`, `set_max_thinking_tokens`, `apply_flag_settings`, `get_context_usage`, `cancel_async_message`, `rename_session`, `rewind_files`, `stop_task`, `background_tasks`, `mcp_status`, `mcp_reconnect`, `mcp_toggle`.
 - `{"type":"control_response",…}`: the answer to a request of alfa's.
 
 When stdin closes, the running turn is finished and the process ends. SIGTERM stops the turn first. Both still write its result.

@@ -187,7 +187,7 @@ Interactive keys:
   ctrl-v                paste an image from the clipboard (also: @image.png)
   esc                   interrupt the current turn
   /detail               retrieve full tool output from the session
-  shift-tab             permission mode (confirm / default / auto)
+  shift-tab             next permission mode
   /                     command palette (/resume switches sessions)
   ctrl-c                clear input; twice on an empty line to exit
 
