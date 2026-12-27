@@ -80,9 +80,16 @@ function shellNote(setup?: ToolSetup): string {
   return ""
 }
 
-const DESCRIPTION = `Runs a shell command and returns its output and exit code.
+/** Those this model has: with apply_patch it has neither edit nor write */
+function fileTools(setup?: ToolSetup): string {
+  const has = (name: string) => setup?.declares(name) ?? true
+  const names = ["read", "grep", "glob", ...(has("edit") ? ["edit", "write"] : ["apply_patch"])].filter(has)
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "the file tools"
+}
 
-- Use it to run things: tests, builds, git, package managers, programs. For files use read, grep, glob, edit and write instead of cat, sed or a heredoc, because they keep track of what you have read and show the user a diff. For a web page use webfetch.
+const description = (setup?: ToolSetup) => `Runs a shell command and returns its output and exit code.
+
+- Use it to run things: tests, builds, git, package managers, programs. For files use ${fileTools(setup)} instead of cat, sed or a heredoc, because they keep track of what you have read and show the user a diff. For a web page use webfetch.
 - Every call starts in the workspace folder; \`cd\` and variables do not carry over to the next call. Join steps that belong together with \`&&\`.
 - Ask for the answer, not for everything: \`git log --oneline -20 | grep -i migration\`, \`git diff --stat\`. The result gives the exit code of every part of a pipe, so look at the one that counts. Do not hide error output.
 - Of a long output only the end comes back. The rest is in a file whose path you get: search that file with grep instead of running the command again.
@@ -153,7 +160,7 @@ export const BashTool: ToolDef<Args> = {
   id: "bash", // Hard-coded: the permission-rule key; renaming it voids every rule the user saved.
   outputSource: "command",
   keep: "end",
-  description: (setup) => shellNote(setup) + DESCRIPTION,
+  description: (setup) => shellNote(setup) + description(setup),
   parameters: Parameters,
   compact: { description: (setup) => shellNote(setup) + COMPACT_DESCRIPTION, parameters: compactParameters },
   compactFrom: 32_000,

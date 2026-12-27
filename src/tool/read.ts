@@ -46,7 +46,7 @@ export const ReadTool: ToolDef<Args> = {
 
 - Read enough to understand what you will change: a file of ordinary size as a whole, a very large one in the range around what grep found. A small window hides what an edit will break.
 - Up to ${lines} lines or ${Math.round(bytes / 1024)} KB come back. The last line says whether the file ended and which offset continues it.
-- Lines come back as \`12: text\`. The number, the colon and the space are not in the file, so leave them out of \`edit\`.
+- Lines come back as \`12: text\`. The number, the colon and the space are not in the file, so leave them out of an edit.
 - Folders end in "/". Binary files are refused. An image the user attached is already in their message: look at it there.`
   },
   parameters: Parameters,

@@ -1014,15 +1014,16 @@ describe("★ context tool", () => {
     expect(shown).not.toContain("project memory")
   })
 
-  test("★ says when it's nearly full, and that compacting isn't something the model can do", async () => {
+  // It used to tell the model to ask for /compact. Old history is summarised on its own now,
+  // and a model that stops to ask stops for nothing
+  test("★ says when it's nearly full, what happens then, and how to go on", async () => {
     const result = await run(() => view({ used: 800_000 }))
-    expect(result.output).toContain("nearly full")
-    expect(result.output).toContain("/compact")
-    expect(result.output).toContain("cannot run it yourself")
+    expect(result.output).toContain("Nearly full. Older parts are summarised soon.")
+    expect(result.output).not.toContain("/compact")
   })
 
   test("no nagging while there's plenty of room — nagging every time is no nagging", async () => {
-    expect((await run(() => view({ used: 90_000 }))).output).not.toContain("nearly full")
+    expect((await run(() => view({ used: 90_000 }))).output).not.toMatch(/nearly full/i)
   })
 
   test("says whether the number is estimated or reported", async () => {
