@@ -150,6 +150,8 @@ export interface TurnInput {
   id?: string
   /** Images already at hand. The ones the text names (`@shot.png`) are read by runTurn */
   attachments?: Attachment[]
+  /** For the model alone, ahead of the text: what the message refers to, e.g. the skill it runs */
+  context?: string
 }
 
 /**

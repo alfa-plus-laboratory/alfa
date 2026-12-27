@@ -1098,6 +1098,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       model: model.ref,
       ...(text !== undefined ? { text } : {}),
       ...(input?.id ? { clientID: input.id } : {}),
+      ...(input?.context ? { background: [{ type: "text", text: input.context }] } : {}),
       ...(options.maxTurns !== undefined ? { maxSteps: options.maxTurns } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(thinking ? { thinking: true } : {}),
@@ -1204,12 +1205,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    *   the session, `/compact` folds history; touching them mid-run pulls the ground out
    *   from under it — those still queue and run after this turn ends.
    */
-  const steer = ({ text, id, attachments }: TurnInput): boolean => {
+  const steer = ({ text, id, attachments, context }: TurnInput): boolean => {
     // A line that names images waits for its own turn: this is synchronous and reading
     // (maybe shrinking) them isn't, and a message the running turn sees at its next step
     // without its images would be answered as if there were none
     if (imageReferences(text).length > 0 || hasDataImage(text)) return false
-    appendUserMessage(store, { sessionID: session.id, text, ...(id ? { clientID: id } : {}), ...(attachments ? { attachments } : {}) }, emitter)
+    appendUserMessage(store, { sessionID: session.id, text, ...(id ? { clientID: id } : {}), ...(attachments ? { attachments } : {}), ...(context ? { background: [{ type: "text", text: context }] } : {}) }, emitter)
     return true
   }
 

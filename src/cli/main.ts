@@ -31,7 +31,7 @@ import { parseArgs } from "node:util"
 import type { UIEvent } from "../agent/events.ts"
 import { buildRegistry, defaultModelSpec } from "../llm/setup.ts"
 import { resolveShell } from "../env/shell.ts"
-import { setModelChoices } from "./commands.ts"
+import { setModelChoices, setSkillChoices } from "./commands.ts"
 import { manualSetupHint, onboard, repairInvalidProviderType } from "./onboard.ts"
 import { VERSION as ALFA_VERSION } from "../update/release.ts"
 import { upgrade, sweepParkedBinary, type UpgradeEvent } from "../update/upgrade.ts"
@@ -62,7 +62,8 @@ import { discoverInstructions } from "../prompt/instructions.ts"
 import { clearSession, compactSession, resumeSession, type SwitchResult } from "../host/actions.ts"
 import { TurnQueue } from "../host/queue.ts"
 import { openSession } from "../host/session.ts"
-import { ContextTooSmallError, finished, SessionInUseError, type HostSession, type HostView, type Notice, type NoteTone } from "../host/types.ts"
+import { skillCommands, skillTurn } from "../host/skill-command.ts"
+import { ContextTooSmallError, finished, SessionInUseError, type HostSession, type HostView, type Notice, type NoteTone, type TurnInput } from "../host/types.ts"
 import { trustConcernNote, trustSummary } from "../host/trust.ts"
 import { firstFolderReview } from "./trust.ts"
 import { discoverMemories } from "../prompt/memory.ts"
@@ -594,13 +595,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   if (oneShot) {
     // The run is over with the last answer, so nothing is compacted behind it
     const queue = new TurnQueue(host, {}, { compactWhenIdle: false })
-    queue.submit({ text: expandOneShot(flags.prompt!, { root, receipt, reply }) })
+    const text = expandOneShot(flags.prompt!, { root, receipt, reply })
+    queue.submit(await skillTurn(host.skillSet(), text) ?? { text })
     const result = await queue.drain()
     await shutdown()
     return result.interrupted ? 130 : finished(result) ? 0 : 1
   }
 
   // ── Interactive mode ──
+  setSkillChoices(() => skillCommands(host.skillSet()))
   keyboard = new Keyboard()
   // ★ When the terminal is gone we must leave. Nobody is watching the UI and keypresses
   //   will never come again, and the cost of staying is an orphan process spinning at
@@ -1061,8 +1064,9 @@ function shortPath(path: string, root: string): string {
  *
  *   true    — stop here, don't send it to the model
  *   false   — not a command at all; send it as-is as a message
- *   string  — the command **expanded into a prompt**; send that (`/init` is currently the
- *             only one)
+ *   string  — the command **expanded into a prompt**; send that (`/init`)
+ *   object  — what was typed is the message, and the model gets something along with it (a
+ *             skill, see host/skill-command.ts)
  *
  * The third was added later. It exists because half of what `/init` does only the model
  * can do (reading through the repo), while the command itself has no runTurn — forcing a
@@ -1070,7 +1074,7 @@ function shortPath(path: string, root: string): string {
  * message all over again in each host. Return a piece of text and all of that stays on
  * the host's usual path.
  */
-type SlashOutcome = boolean | string
+type SlashOutcome = boolean | string | Pick<TurnInput, "text" | "context">
 
 /**
  * Slash commands that can be **executed on the spot** even while a turn is running.
@@ -1317,8 +1321,14 @@ async function slashCommand(
       clearCommand(deps)
       return true
     default:
-      return false
+      return (await skillTurn(deps.skillSet(), text)) ?? false
   }
+}
+
+/** What to send for an item once its text has been through slashCommand. undefined = nothing */
+function expanded(item: TurnInput, outcome: SlashOutcome): TurnInput | undefined {
+  if (outcome === true) return undefined
+  return outcome === false ? item : { ...item, ...(typeof outcome === "string" ? { text: outcome } : outcome) }
 }
 
 /**
@@ -2673,10 +2683,9 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
       // an unknown command takes the first branch and still goes to the model — the echo is
       // the same one either way
       const slash = item.text.trim().startsWith("/")
-      const expanded = slash ? await command(item.text) : await slashCommand(item.text, deps, done)
-      if (expanded === true) return undefined
-      if (!slash) echo(item.text)
-      return expanded === false ? item : { ...item, text: expanded }
+      const outcome = slash ? await command(item.text) : await slashCommand(item.text, deps, done)
+      if (!slash && outcome !== true) echo(item.text)
+      return expanded(item, outcome)
     },
     start: () => shell.setBusy(true),
     end: () => {
@@ -2736,8 +2745,7 @@ async function piped(deps: InteractiveDeps): Promise<number> {
   }
   const queue = new TurnQueue(deps, {
     prepare: async (item) => {
-      const expanded = await slashCommand(item.text, deps, exit)
-      return expanded === true ? undefined : expanded === false ? item : { ...item, text: expanded }
+      return expanded(item, await slashCommand(item.text, deps, exit))
     },
     end: () => deps.renderer.line(""),
     failed: (error) => deps.reply(describe(error)),

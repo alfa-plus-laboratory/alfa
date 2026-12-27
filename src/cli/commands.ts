@@ -98,6 +98,16 @@ export function setModelChoices(specs: string[]): void {
 }
 
 /**
+ * Skills that can be run as `/<name>`. Asked for each time: trusting the folder adds the
+ * project's in the middle of a session.
+ */
+let skillChoices = (): ReadonlyArray<{ name: string; description: string }> => []
+
+export function setSkillChoices(read: typeof skillChoices): void {
+  skillChoices = read
+}
+
+/**
  * Language candidates. auto means different things for interface and reply, so the hints
  * are written separately.
  */
@@ -379,6 +389,10 @@ export function complete(text: string, cursor: number, files?: FileSource): Comp
     const items = commands()
       .filter((command) => command.name.startsWith(prefix))
       .map((command) => ({ value: command.name, hint: command.hint, ...(command.args ? { more: true } : {}) }))
+    // Behind the commands, and never in place of one: that is also the order they are run in
+    for (const { name, description } of skillChoices()) {
+      if (`/${name}`.startsWith(prefix) && !lookup(`/${name}`)) items.push({ value: `/${name}`, hint: description, more: true })
+    }
     if (items.length === 0) return undefined
     const only = items.length === 1 && items[0]!.value === text
     // Fully typed, and it takes no arguments: leaving the box up only blocks the view
