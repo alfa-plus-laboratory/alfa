@@ -8,7 +8,7 @@
 import type { AccessManager } from "../security/access.ts"
 import type { SkillSet } from "../prompt/skills.ts"
 import type { AgentJobs } from "./background.ts"
-import type { Answer, AskInput, ContextView, Question, ToolContext } from "./types.ts"
+import type { Answer, AskInput, ContextView, PlanDecision, Question, ToolContext } from "./types.ts"
 
 export interface ToolContextDeps {
   runtime?: ToolContext["runtime"]
@@ -38,6 +38,8 @@ export interface ToolContextDeps {
   declares?: ToolContext["declares"]
   mayRead?: ToolContext["mayRead"]
   images?: boolean
+  /** See ToolContext.exitPlan. The call is named so the question lands on its card */
+  exitPlan?(plan: string, callID: string): Promise<PlanDecision>
   /** If this path belongs to a subagent, its name. See ToolContext.owner */
   owner?: string
   onProgress(callID: string, text: string): void
@@ -85,6 +87,7 @@ export function createToolContext(
     ...(deps.declares ? { declares: deps.declares } : {}),
     ...(deps.mayRead ? { mayRead: deps.mayRead } : {}),
     ...(deps.images ? { images: true } : {}),
+    ...(deps.exitPlan ? { exitPlan: (plan: string) => deps.exitPlan!(plan, call.callID) } : {}),
     ...(deps.skills ? { skills: deps.skills } : {}),
     ...(deps.owner ? { owner: deps.owner } : {}),
   }

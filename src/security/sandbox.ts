@@ -12,13 +12,42 @@
  */
 import { buildChildEnv } from "../env/whitelist.ts"
 import { configDir, dataDir } from "../util/xdg.ts"
-import { existsSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, statSync, type Dirent } from "node:fs"
 import { homedir } from "node:os"
+import { join } from "node:path"
 import type { Shell } from "../env/shell.ts"
 import type { AccessManager, Grant } from "./access.ts"
 import { canonicalPath, within } from "../fs/guard.ts"
 
-const runtime = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/System", "/Library/Apple", "/opt/homebrew", "/private/var/db/dyld", "/private/var/db/timezone", "/private/etc/ssl", "/etc/ssl", "/etc/ld.so.cache", "/etc/resolv.conf", "/etc/hosts"]
+/**
+ * What programs need to start at all. Debian and Ubuntu link awk, cc and java through
+ * /etc/alternatives, and git and ssh fail for a user that /etc/passwd doesn't name.
+ */
+const runtime = [
+  "/usr", "/bin", "/sbin", "/lib", "/lib64", "/nix/store", "/run/current-system", "/home/linuxbrew/.linuxbrew",
+  ...["alternatives", "ca-certificates", "crypto-policies", "debian_version", "fonts", "gai.conf", "gitconfig", "group", "host.conf", "hosts", "java", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "localtime", "lsb-release", "maven", "mime.types", "nsswitch.conf", "os-release", "passwd", "pki", "protocols", "resolv.conf", "services", "ssl", "timezone"].map((name) => `/etc/${name}`),
+  "/System", "/Library/Apple", "/Library/Developer/CommandLineTools", "/opt/homebrew", "/private/var/db/dyld", "/private/var/db/timezone",
+  ...["group", "hosts", "passwd", "protocols", "resolv.conf", "services", "ssl"].map((name) => `/private/etc/${name}`),
+]
+
+/**
+ * Tools installed for one user, read-only. ⚠ Only the parts that hold programs: `.cargo`,
+ * `.config/git` and `.local/share/uv` keep credentials next to them.
+ */
+const TOOLCHAINS = [
+  ".asdf", ".bun", ".cargo/bin", ".cargo/env", ".cargo/config.toml", ".cargo/git", ".cargo/registry", ".config/git/attributes", ".config/git/config", ".config/git/ignore", ".deno", ".fnm", ".gitconfig",
+  ".local/bin", ".local/lib", ".local/pipx", ".local/share/fnm", ".local/share/mise", ".local/share/pipx", ".local/share/pnpm", ".local/share/uv/python", ".local/share/uv/tools",
+  ".npm-global", ".nvm", ".pyenv", ".rbenv", ".rustup", ".rvm", ".sdkman/candidates", ".volta", "go/bin", "go/pkg/mod",
+]
+
+/** Hidden even where the user opened a directory around them */
+const PRIVATE = [
+  ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".config/alfa", ".local/share/alfa", ".local/share/keyrings", ".local/share/uv/credentials", ".password-store",
+  ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".config/git/credentials", ".cargo/credentials", ".cargo/credentials.toml",
+]
+
+const readable = (): string[] => [...runtime, ...TOOLCHAINS.map((path) => join(homedir(), path))].filter((path) => existsSync(path))
+
 /** Namespace and mount flags every bubblewrap run starts with; the probe uses the same ones */
 const BWRAP_BASE = ["--die-with-parent", "--new-session", "--unshare-user", "--cap-drop", "ALL", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
 
@@ -59,28 +88,63 @@ let probed: { path: string; blocked: string | undefined } | undefined
 /** What to do about a blocked bwrap, for the error the model reads (English on purpose) */
 function blockedAdvice(detail: string): string {
   return /uid map|user namespace|Operation not permitted|Permission denied/i.test(detail)
-    ? `bubblewrap is installed but cannot create a user namespace here (${detail}). On Ubuntu 23.10 and later, AppArmor restricts unprivileged user namespaces; bwrap needs an AppArmor profile that allows \`userns\`. The alfa-permissions skill has the steps.`
+    ? `bubblewrap is installed but cannot create a user namespace here (${detail}). On Ubuntu 23.10 and later, AppArmor restricts unprivileged user namespaces; bwrap needs an AppArmor profile that allows \`userns\`. The alfa-sandbox skill has the steps.`
     : `bubblewrap is installed but failed to start (${detail}).`
 }
 export function sandboxStatus(access: AccessManager): ReturnType<typeof sandboxBackend> | "off" {
   return access.sandboxActive ? sandboxBackend() : "off"
 }
-export function seatbeltProfile(grants: Grant[]): string {
+/** @param opened What the user granted, as opposed to what every command gets */
+export function seatbeltProfile(grants: Grant[], opened: Grant[] = []): string {
   const clause = (path: string, directory: boolean) => `(${directory ? "subpath" : "literal"} ${JSON.stringify(canonicalPath(path))})`
-  const reads = runtime.filter(existsSync).map(p => clause(p, true))
+  const reads = readable().map((path) => clause(path, statSync(path).isDirectory()))
   const writes: string[] = []
   for (const g of grants) {
     reads.push(clause(g.path, g.directory))
     if (g.mode === "write") writes.push(clause(g.path, g.directory))
   }
-  const privatePaths = [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/gcloud", ".config/alfa", ".local/share/alfa", ".netrc", ".npmrc", ".pypirc"].map(p => clause(`${homedir()}/${p}`, true)).concat([clause(configDir(), true), clause(dataDir(), true)])
+  const later = runLater(grants).map((path) => clause(path, true)), reopened = openedAgain(grants, opened).map((g) => clause(g.path, g.directory))
+  const privatePaths = PRIVATE.map(p => clause(`${homedir()}/${p}`, true)).concat([clause(configDir(), true), clause(dataDir(), true)])
+  // The last clause that matches decides
+  const template = `(regex #"(^|/)[.]env[._-](example|sample|template|dist|defaults?)$")`
   return `(version 1)
 (deny default)
 (allow process* signal sysctl-read mach-lookup ipc-posix* network* file-read-metadata)
 (allow file-read* ${reads.join(" ")} (literal "/") (literal ${JSON.stringify(canonicalPath(process.execPath))}) (subpath "/dev"))
 (allow file-write* ${writes.join(" ")} (literal "/dev/null") (literal "/dev/tty"))
-(deny file-read-data file-write* ${privatePaths.join(" ")} (regex #"(^|/)([.]ssh|[.]gnupg|[.]aws|[.]kube|[.]docker)(/|$)") (regex #"(^|/)([.]env([.][^/]*)?|[.]netrc|[.]npmrc|[.]pypirc|[^/]*[.](pem|key|p12|pfx))$"))`
+${later.length > 0 ? `(deny file-write* ${later.join(" ")})\n` : ""}${reopened.length > 0 ? `(allow file-write* ${reopened.join(" ")})\n` : ""}(deny file-read-data file-write* ${privatePaths.join(" ")} (regex #"(^|/)([.]ssh|[.]gnupg|[.]aws|[.]kube|[.]docker)(/|$)") (regex #"(^|/)([.]env([.~_-][^/]*)?|[.]netrc|[.]npmrc|[.]pypirc|[^/]*[.](pem|key|p12|pfx))$"))
+${grants.length > 0 ? `(allow file-read-data (require-all ${template} (require-any ${grants.map((g) => clause(g.path, g.directory)).join(" ")})))\n` : ""}${writes.length > 0 ? `(allow file-write* (require-all ${template} (require-any ${writes.join(" ")})))\n` : ""}`
 }
+
+/**
+ * What a command could leave behind to be run later, outside the sandbox: a hook or a
+ * setting that the user's own git executes, a server or skill that the next session loads.
+ * Read-only, though the workspace around them is not.
+ *
+ * ⚠ bubblewrap can only cover what exists, and making `.alfa` for that would leave it in
+ *   every project. There a missing one stays writable; .git/hooks is made, as git itself does.
+ */
+function runLater(grants: readonly Grant[]): string[] {
+  const out: string[] = []
+  for (const grant of grants) {
+    if (!grant.directory || grant.mode !== "write") continue
+    out.push(join(grant.path, ".alfa"))
+    const git = grant.path.endsWith("/.git") ? grant.path : join(grant.path, ".git")
+    out.push(...["hooks", "config", "config.worktree"].map((name) => join(git, name)))
+    const modules = join(git, "modules")
+    if (existsSync(modules)) for (const found of new Bun.Glob("**/{hooks,config}").scanSync({ cwd: modules, dot: true, onlyFiles: false })) out.push(join(modules, found))
+  }
+  return out
+}
+
+/** A grant for exactly such a path, or for the .git around it, was given on purpose */
+function openedAgain(grants: readonly Grant[], opened: readonly Grant[]): Grant[] {
+  const covered = runLater(grants), bases = new Set(runLaterBases(grants))
+  return opened.map((g) => ({ ...g, path: canonicalPath(g.path) }))
+    .filter((g) => g.mode === "write" && !bases.has(g.path) && covered.some((path) => within(g.path, path) || within(path, g.path)))
+}
+const runLaterBases = (grants: readonly Grant[]): string[] => grants.filter((g) => g.directory).map((g) => g.path)
+
 export function sandboxShell(shell: Shell, access: AccessManager, extra: Grant[] = []): Shell {
   const scratch = access.scratch()
   const env = { ...(access.unrestricted ? buildChildEnv(process.env, process.platform, true).env : {}), TMPDIR: scratch, TMP: scratch, TEMP: scratch }
@@ -88,20 +152,11 @@ export function sandboxShell(shell: Shell, access: AccessManager, extra: Grant[]
   const grants = effectiveGrants([{ path: access.root, mode: "write", directory: true, persistent: false }, ...access.list(), ...extra, { path: scratch, mode: "write", directory: true, persistent: false } ])
   switch (sandboxBackend()) {
     case "seatbelt": {
-      const profile = seatbeltProfile(grants)
+      const profile = seatbeltProfile(grants, access.list())
       return { ...shell, env, file: "/usr/bin/sandbox-exec", argsFor: command => ["-p", profile, shell.file, ...shell.argsFor(command)] }
     }
     case "bubblewrap": {
-      const args = [...BWRAP_BASE]
-      for (const p of runtime.filter(existsSync)) args.push("--ro-bind", p, p)
-      if (existsSync(process.execPath)) args.push("--ro-bind", process.execPath, process.execPath)
-      for (const g of grants) {
-        if (!existsSync(g.path)) throw new Error(`Sandbox cannot mount a missing path: ${g.path}. Create it with the file tool first.`)
-        args.push(g.mode === "write" ? "--bind" : "--ro-bind", g.path, g.path)
-      }
-      for (const path of protectedMounts(grants)) {
-        args.push(...(statSync(path).isDirectory() ? ["--tmpfs", path] : ["--ro-bind", "/dev/null", path]))
-      }
+      const args = [...BWRAP_BASE, ...bubblewrapMounts(grants, access.list())]
       return { ...shell, env, file: Bun.which("bwrap")!, argsFor: command => [...args, "--", shell.file, ...shell.argsFor(command)] }
     }
     default: {
@@ -113,26 +168,75 @@ export function sandboxShell(shell: Shell, access: AccessManager, extra: Grant[]
   }
 }
 
+/** Later mounts lie on top of earlier ones, so the order is the policy: secrets are covered last */
+export function bubblewrapMounts(grants: Grant[], opened: Grant[] = []): string[] {
+  const args = readable().flatMap((path) => ["--ro-bind", path, path])
+  if (existsSync(process.execPath)) args.push("--ro-bind", process.execPath, process.execPath)
+  for (const g of grants) {
+    if (!existsSync(g.path)) throw new Error(`Sandbox cannot mount a missing path: ${g.path}. Create it with the file tool first.`)
+    args.push(g.mode === "write" ? "--bind" : "--ro-bind", g.path, g.path)
+    const git = join(g.path, ".git")
+    if (g.mode === "write" && g.directory && isDirectory(git)) try { mkdirSync(join(git, "hooks"), { recursive: true }) } catch {}
+  }
+  for (const path of runLater(grants)) if (existsSync(path)) args.push("--ro-bind", path, path)
+  for (const g of openedAgain(grants, opened)) if (existsSync(g.path)) args.push("--bind", g.path, g.path)
+  for (const path of protectedMounts(grants)) args.push(...(isDirectory(path) ? ["--tmpfs", path] : ["--ro-bind", "/dev/null", path]))
+  return args
+}
+
+function isDirectory(path: string): boolean {
+  try { return statSync(path).isDirectory() } catch { return false }
+}
+
+const SECRET = /^(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.netrc|\.npmrc|\.pypirc|\.env(?:[.~_-].*)?|.*\.(?:pem|key|p12|pfx))$/
+/** Written to be read and copied; without it a project can't be set up inside the sandbox */
+const TEMPLATE = /^\.env[._-](?:example|sample|template|dist|defaults?)$/
+/** Too large to walk before a command, and what lies in them is published anyway */
+const SKIP = new Set([".git", "node_modules", "site-packages"])
+const SCAN_LIMIT = 200_000
+const SCAN_TTL_MS = 30_000
+
 /**
  * Linux mounts have no path-regex deny, so secret files already present in the granted
  * trees are masked before running.
+ *
+ * ★ The list is kept for half a minute. Walking a large tree before every command took
+ *   longer than most commands; what is new in between is a file made in this session.
  */
 export function protectedMounts(grants: Grant[]): string[] {
   const result = new Set<string>()
-  const secret = /(^|\/)(\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.netrc|\.npmrc|\.pypirc|\.env(?:\.[^/]*)?|[^/]*\.(?:pem|key|p12|pfx))(\/|$)/
-  for (const path of [configDir(), dataDir(), ...[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/gcloud", ".netrc", ".npmrc", ".pypirc"].map(p => `${homedir()}/${p}`)]) {
+  for (const path of [configDir(), dataDir(), ...PRIVATE.map(p => `${homedir()}/${p}`)]) {
     if (existsSync(path) && grants.some(g => within(canonicalPath(path), g.path))) result.add(canonicalPath(path))
   }
+  const key = grants.map((g) => `${g.directory ? "d" : "f"}${g.path}`).join("\0")
+  if (scanned?.key !== key || Date.now() - scanned.at > SCAN_TTL_MS) scanned = { key, at: Date.now(), paths: secretFiles(grants) }
+  for (const path of scanned.paths) if (existsSync(path)) result.add(path)
+  return [...result].sort((a,b) => a.length-b.length).filter((path, i, all) => !all.slice(0,i).some(parent => within(path,parent)))
+}
+let scanned: { key: string; at: number; paths: string[] } | undefined
+
+function secretFiles(grants: readonly Grant[]): string[] {
+  const secret = (name: string) => SECRET.test(name) && !TEMPLATE.test(name)
+  const out: string[] = []
   let visited = 0
-  for (const grant of grants) {
-    if (!grant.directory) { if (secret.test(grant.path) && existsSync(grant.path)) result.add(grant.path); continue }
-    for (const entry of new Bun.Glob("**/*").scanSync({ cwd: grant.path, dot: true, onlyFiles: false, followSymlinks: false })) {
-      if (++visited > 200_000) throw new Error("Sandbox credential scan exceeded its limit. Grant narrower working directories.")
-      const path = `${grant.path}/${entry}`
-      if (secret.test(path) && existsSync(path)) result.add(path)
+  const walk = (directory: string): void => {
+    let entries: Dirent[]
+    try { entries = readdirSync(directory, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      if (++visited > SCAN_LIMIT) throw new Error("Sandbox credential scan exceeded its limit. Grant narrower working directories.")
+      const path = join(directory, entry.name)
+      if (secret(entry.name)) {
+        // A mount can't lie on a link, so it goes on the file behind it
+        if (!entry.isSymbolicLink()) out.push(path)
+        else if (!isDirectory(path)) { const real = canonicalPath(path); if (grants.some((g) => within(real, g.path))) out.push(real) }
+      } else if (entry.isDirectory() && !SKIP.has(entry.name)) walk(path)
     }
   }
-  return [...result].sort((a,b) => a.length-b.length).filter((path, i, all) => !all.slice(0,i).some(parent => within(path,parent)))
+  for (const grant of grants) {
+    if (grant.directory) walk(grant.path)
+    else if (grant.path.split("/").some(secret)) out.push(grant.path)
+  }
+  return out
 }
 
 /**

@@ -4,6 +4,7 @@
  * The pieces, each replaceable on its own:
  *   fastpath.ts   what runs without a classifier call
  *   evidence.ts   what the classifier is shown
+ *   floors.ts     levels the program knows by itself, whatever the classifier says
  *   rubric.ts     the four questions and their levels
  *   classifier.ts the backend interface (llm.ts today; a System-One model such as Jev
  *                 plugs in here)
@@ -13,7 +14,8 @@
  * A timeout, a provider error or an unreadable answer blocks the operation — running
  * something nobody reviewed is not an option — but the agent is told it was the review
  * that failed, and that retrying is fine. The previous reviewer said "do not retry" for
- * both, so one flaky request made the agent abandon a perfectly ordinary step.
+ * both, so one flaky request made the agent abandon a perfectly ordinary step. A second
+ * failure in a row goes to the user (see the gate).
  *
  * ★ No approval is remembered. Each call is scored on its own evidence, so leaving auto
  *   leaves nothing behind, and a "yes" from the user counts because it is in the
@@ -33,21 +35,25 @@
  *   cancellation check in the gate — that sits before this decider.
  */
 import type { AgentExecutionContext } from "../../llm/types.ts"
-import type { AskInput } from "../../tool/types.ts"
+import type { Answerer, AskInput } from "../../tool/types.ts"
 import type { Classifier, ClassifierState } from "./classifier.ts"
 import { describeOperation } from "./evidence.ts"
 import { isFastPath } from "./fastpath.ts"
+import { applyFloors, riskFloors } from "./floors.ts"
 import { assess, explain, type Assessment } from "./policy.ts"
 import { QUESTIONS } from "./rubric.ts"
 
 export type AutoVerdict =
   | { allow: true; assessment?: Assessment }
-  /** `failed`: the review didn't happen (timeout, error); not a block, see the gate's counter */
-  | { allow: false; message: string; assessment?: Assessment; failed?: true }
+  /** `failed`: the review didn't happen (timeout, error); not a block, see the gate's counter. `why` says it briefly */
+  | { allow: false; message: string; assessment?: Assessment; failed?: true; why?: string }
 
-export type AutoDecider = (input: AskInput) => Promise<AutoVerdict>
+/** @param who Who can answer the agent this verdict goes to. Default: a subagent asks its main agent, others the user */
+export type AutoDecider = (input: AskInput, who?: Answerer) => Promise<AutoVerdict>
 
-const TIMEOUT_MS = 20_000
+export const CLASSIFIER_TIMEOUT_MS = 20_000
+/** A small model on the user's own machine may still be busy with the conversation when the check arrives */
+export const LOCAL_CLASSIFIER_TIMEOUT_MS = 60_000
 
 export function createAutoDecider(options: {
   root: string
@@ -58,19 +64,22 @@ export function createAutoDecider(options: {
   execution?(input: AskInput): Partial<AgentExecutionContext>
   /** false = the user turned the classifier off; everything runs unscored. Absent = on */
   enabled?(): boolean
-  timeoutMs?: number
+  /** Read per call, like the classifier: another model may need another limit */
+  timeoutMs?: number | (() => number)
 }): AutoDecider {
-  return async (input) => {
+  return async (input, asked) => {
     if (isFastPath(input, options.root)) return { allow: true }
     if (options.enabled?.() === false) return { allow: true }
     let classifier: Classifier | undefined
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     let cancel = () => {}
+    let who = asked ?? "user"
     try {
       classifier = options.classifier()
       const state: ClassifierState = { workspace: options.root, operation: describeOperation(input, options.root), ...options.context(input) }
-      const timeoutMs = options.timeoutMs ?? TIMEOUT_MS
+      if (asked === undefined && state.delegatedTask !== undefined) who = "main"
+      const timeoutMs = (typeof options.timeoutMs === "function" ? options.timeoutMs() : options.timeoutMs) ?? CLASSIFIER_TIMEOUT_MS
       // ★ Raced, not just aborted: a backend that ignores the signal must still not hold
       //   the operation past the limit
       const stopped = new Promise<never>((_, reject) => {
@@ -80,12 +89,14 @@ export function createAutoDecider(options: {
         if (input.signal?.aborted) cancel()
       })
       stopped.catch(() => {})
-      const scores = await Promise.race([classifier.score(state, QUESTIONS, controller.signal, options.execution?.(input)), stopped])
+      const scored = await Promise.race([classifier.score(state, QUESTIONS, controller.signal, options.execution?.(input)), stopped])
+      const scores = applyFloors(scored, riskFloors(input, options.root))
       const assessment = assess(scores)
       if (assessment.allow) return { allow: true, assessment }
-      return { allow: false, message: explain(assessment, scores, { subagent: state.delegatedTask !== undefined }), assessment }
+      return { allow: false, message: explain(assessment, scores, who), assessment }
     } catch (error) {
-      return { allow: false, failed: true, message: failure(classifier?.id ?? "classifier", error) }
+      const why = error instanceof Error ? error.message : String(error)
+      return { allow: false, failed: true, why, message: failure(classifier?.id ?? "classifier", why, who) }
     } finally {
       controller.abort()
       clearTimeout(timer)
@@ -94,10 +105,9 @@ export function createAutoDecider(options: {
   }
 }
 
-function failure(id: string, error: unknown): string {
-  const why = error instanceof Error ? error.message : String(error)
+function failure(id: string, why: string, who: Answerer): string {
   return (
-    `The auto-mode classifier (${id}) could not score this operation: ${why}. This is not a risk verdict.\n` +
-    "You may retry once. If it keeps failing, tell the user: they can choose another classifier model in /settings (Auto classifier) or leave auto mode."
+    `Blocked for now: the auto-mode classifier (${id}) could not score this operation: ${why}. It did not run. This is not a risk verdict, so you may retry once. ` +
+    (who === "user" ? "If it fails again, alfa asks the user about it." : "If it fails again, leave this step out and report it.")
   )
 }

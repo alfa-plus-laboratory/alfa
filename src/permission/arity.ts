@@ -43,6 +43,7 @@ const ARITY: Record<string, number> = {
   bazel: 2,
   brew: 2,
   bun: 2,
+  bunx: 2,
   "bun run": 3,
   "bun x": 3,
   cargo: 2,
@@ -106,6 +107,8 @@ const ARITY: Record<string, number> = {
   "npm view": 3,
   nvm: 2,
   nx: 2,
+  node: 2,
+  npx: 2,
   openssl: 2,
   "openssl req": 3,
   "openssl x509": 3,
@@ -115,6 +118,8 @@ const ARITY: Record<string, number> = {
   "pnpm dlx": 3,
   "pnpm exec": 3,
   "pnpm run": 3,
+  perl: 2,
+  php: 2,
   poetry: 2,
   podman: 2,
   "podman container": 3,
@@ -124,9 +129,11 @@ const ARITY: Record<string, number> = {
   "pulumi stack": 3,
   pyenv: 2,
   python: 2,
+  python3: 2,
   rake: 2,
   rbenv: 2,
   "redis-cli": 2,
+  ruby: 2,
   rustup: 2,
   serverless: 2,
   sfdx: 3,
@@ -162,7 +169,19 @@ export function prefix(tokens: string[]): string[] {
   return tokens.slice(0, 1)
 }
 
-/** Build the pattern used for always, e.g. `git commit *`. */
+/**
+ * Build the pattern used for always, e.g. `git commit *`.
+ *
+ * ⚠ Two cases where the prefix would say yes to far more than was shown. `FOO=1 npm test`
+ *   became `FOO=1 *`, which is every command there is; assignments now stay in front of the
+ *   prefix. And `python -c …` became `python -c *`, any program at all; with an option where
+ *   the subcommand should be, the pattern is the command itself.
+ */
 export function alwaysPattern(tokens: string[]): string {
-  return prefix(tokens).join(" ") + " *"
+  const program = tokens.findIndex((token) => !ASSIGNMENT.test(token))
+  const command = program < 0 ? [] : tokens.slice(program), short = prefix(command)
+  if (short.length === 0 || short.some((token) => token.startsWith("-")) || tokens.slice(0, Math.max(0, program)).some((token) => /["'\\$`]/.test(token))) return tokens.join(" ")
+  return [...tokens.slice(0, program), ...short].join(" ") + " *"
 }
+
+const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/

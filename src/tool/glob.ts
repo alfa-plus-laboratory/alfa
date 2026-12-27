@@ -42,9 +42,9 @@ export const GlobTool: ToolDef<Args> = {
 
   async execute(args, ctx) {
     if (!args.pattern) throw new Error("pattern is required")
-    await ctx.ask({ permission: "glob", patterns: [args.pattern] })
-
     const folder = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
+    await ctx.ask({ permission: "glob", patterns: [args.pattern], metadata: { path: folder } })
+
     let isFolder = false
     try { isFolder = statSync(folder).isDirectory() } catch { /* not there */ }
     if (!isFolder) throw new Error(`${args.path ?? folder} is not a folder. Leave path out to search the whole workspace.`)

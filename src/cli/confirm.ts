@@ -75,7 +75,7 @@ export interface ConfirmDeps {
 }
 
 function approvalUnavailable(request: Pick<PromptRequest, "permission" | "patterns">): PermissionDeniedError {
-  return new PermissionDeniedError(request.permission, request.patterns[0] ?? "", `Approval unavailable for ${request.permission}: no interactive input is available in this run. The operation was not executed. This is not a user rejection. Do not retry unchanged or bypass the permission gate; report that approval requires an interactive run.`)
+  return new PermissionDeniedError(request.permission, request.patterns[0] ?? "", undefined, { who: "nobody" })
 }
 
 /** Returns an approval decision; throws PermissionDeniedError when input is unavailable. */
@@ -187,7 +187,8 @@ async function confirmCard(request: PromptRequest, deps: ConfirmDeps): Promise<A
       const job = askingJob(request)
       const header = "  " + theme.yellow(theme.bold(label("⚠ Approve", "⚠ 需要确认", "⚠ 承認が必要")) + ` · ${request.permission}${job ? ` · ${terminalText(job)}` : ""}`)
       const metadata = request.metadata ?? {}
-      const command = typeof metadata["command"] === "string" ? metadata["command"] : request.patterns.join("\n")
+      const text = metadata["command"] ?? metadata["plan"]
+      const command = typeof text === "string" ? text : request.patterns.join("\n")
       const workdir = metadata["workdir"] ?? metadata["workdirLabel"]
       const boundary = approvalBoundary(request)
       // "confirm mode asks about everything" is not a finding about this command; only a
@@ -275,10 +276,16 @@ export function approvalReason(request: PromptRequest): string {
     "auto 已暂停：分类器接连拦截操作，这一步交给你决定。批准后 auto 继续。",
     "auto 一時停止：分類器が続けてブロックしたため、この操作はあなたが判断します。承認すると auto を再開します。",
   ) + (request.reasons?.length ? " " + request.reasons.join("; ") : "")
+  if (request.cause === "auto-failed") return uiText(
+    "auto: the check gave no answer twice in a row, so this one is yours to decide.",
+    "auto：风险检查连续两次没有给出结果，这一步由你决定。",
+    "auto：リスク判定が 2 回続けて結果を返さなかったため、この操作はあなたが判断します。",
+  ) + (request.reasons?.length ? " " + request.reasons.join("; ") : "")
+  if (request.cause === "plan") return uiText("Approving ends plan mode, and the work starts.", "批准后退出 plan 模式，开始执行。", "承認すると plan モードを終了し、作業を始めます。")
   if (request.cause === "mode") return uiText("confirm mode: every gated operation needs approval; this is not a risk finding.", "confirm 模式：每次操作都要确认，并非判定这条命令危险。", "confirm モード：各操作を確認します。危険と判定されたわけではありません。")
-  if (request.cause === "structure") return uiText("default mode: shell syntax requires confirmation.", "default 模式：命令结构触发确认。", "default モード：コマンド構造により確認が必要です。") + (request.reasons?.length ? " " + request.reasons.join("; ") : "")
+  if (request.cause === "structure") return uiText("The structure of this command requires confirmation.", "命令结构触发确认。", "コマンドの構造により確認が必要です。") + (request.reasons?.length ? " " + request.reasons.join("; ") : "")
   if (request.reasons?.length) return request.reasons.join("; ")
-  return uiText("default mode: this operation has no automatic approval.", "default 模式：此操作未被规则自动放行。", "default モード：この操作は自動許可されていません。")
+  return uiText("No rule and no mode allows this operation by itself.", "当前模式和规则不会自动放行此操作。", "現在のモードとルールでは自動許可されません。")
 }
 
 function approvalBoundary(request: PromptRequest): string | undefined {
@@ -352,6 +359,8 @@ export function requestLines(request: PromptRequest): string[] {
       lines.push(theme.dim(`runs ${segments.length} commands:`))
       for (const segment of segments) lines.push("  " + theme.cyan("• " + String(segment)))
     }
+  } else if (typeof metadata["plan"] === "string") {
+    lines.push(...metadata["plan"].split("\n").map((line) => "  " + line))
   } else {
     for (const pattern of request.patterns) lines.push("  " + theme.bold(pattern))
   }

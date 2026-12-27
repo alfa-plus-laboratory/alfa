@@ -14,6 +14,7 @@ import { FLOW_WINDOW, FLOW_WINDOW_MAX, FLOW_WINDOW_MIN, MAX_AGENT_JOBS } from ".
 import { uiText as tr } from "../i18n/index.ts"
 import { choose, type Choice, type Form } from "./form.ts"
 import { addProviderModels, manageProviders } from "./providers.ts"
+import { modeInfo } from "../permission/mode.ts"
 import { InputCancelled } from "./secret-input.ts"
 import type { ThemeName } from "./theme.ts"
 
@@ -153,7 +154,7 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
           sandbox: { title: tr("OS sandbox (experimental)", "沙盒（功能不完整）", "OS サンドボックス（実験的機能）"), items: onOff(), current: s.sandbox ? "on" : "off", command: "/sandbox" },
           thinking: { title: tr("Thinking", "扩展思考", "思考"), items: onOff(), current: s.thinking ? "on" : "off", command: "/think" },
           effort: { title: tr("Reasoning effort", "推理强度", "推論の深さ"), items: [entry("default", tr("Provider default", "厂商默认", "プロバイダー既定"), tr("Send nothing; each model uses its provider's default.", "不发送，各模型使用厂商默认值。", "何も送らず、各モデルはプロバイダーの既定値を使います。")), ...["none", "low", "medium", "high", "xhigh", "max"].map(level => entry(level, level))], current: s.effort ?? "default", command: "/effort" },
-          permission: { title: tr("Permissions", "权限模式", "権限"), items: [entry("confirm", "confirm", tr("Ask before each operation", "每次操作都询问", "操作ごとに確認")), entry("default", "default", tr("Follow the permission rules", "遵循权限规则", "権限ルールに従う")), entry("auto", "auto", tr("Work automatically; major risks are blocked", "自动工作；重大风险会被拦截", "自動で作業し、重大リスクはブロック"))], current: s.permission, command: "/permission" },
+          permission: { title: tr("Permissions", "权限模式", "権限"), items: [entry("confirm", "confirm", tr("Ask before each operation", "每次操作都询问", "操作ごとに確認")), entry("default", "default", tr("Follow the permission rules", "遵循权限规则", "権限ルールに従う")), entry("acceptEdits", "acceptEdits", modeInfo("acceptEdits").hint), entry("plan", "plan", modeInfo("plan").hint), entry("auto", "auto", tr("Work automatically; major risks are blocked", "自动工作；重大风险会被拦截", "自動で作業し、重大リスクはブロック")), entry("bypass", "bypass", modeInfo("bypass").hint)], current: s.permission, command: "/permission" },
           trust: { title: tr("Project trust", "项目信任", "プロジェクトの信頼"), items: [...onOff(), entry("check", tr("Review project instructions", "审查项目说明", "プロジェクト指示を確認"))], current: s.trust === "trusted" ? "on" : "off", command: "/trust" },
           check: { title: tr("Checks", "收口检查", "チェック"), items: [...onOff(), entry("run", tr("Run now", "立即运行", "今すぐ実行"))], current: s.check ? "on" : "off", command: "/check" },
           agentflow: { title: tr("Agentflow concurrency", "Agentflow 同时运行数量", "Agentflow 同時実行数"), items: [entry("off", enabled(false), tr(`Use subagents as needed, up to ${MAX_AGENT_JOBS} running at once.`, `按需使用子代理，最多同时运行 ${MAX_AGENT_JOBS} 个。`, `必要に応じて最大 ${MAX_AGENT_JOBS} 件を同時実行します。`)), ...[...new Set([FLOW_WINDOW_MIN, 4, FLOW_WINDOW, 8, FLOW_WINDOW_MAX])].sort((a, b) => a - b).map(n => entry(String(n), n === FLOW_WINDOW ? tr(`${n} (default)`, `${n}（默认）`, `${n}（既定）`) : String(n))), entry("custom", tr("Custom…", "自定义…", "カスタム…"))], current: s.agentflow === false ? "off" : String(s.agentflow), command: "/agentflow" },

@@ -485,16 +485,22 @@ describe("permission confirmation", () => {
     expect(renderRequest(request({ alwaysPatterns: ["src/*"] }))).toContain("(src/*)")
   })
 
+  test("a plan is shown whole, and a check that failed says so", () => {
+    const plan = renderRequest(request({ permission: "exit_plan", cause: "plan", patterns: ["# Goal"], forbidAlways: true, metadata: { plan: "# Goal\n1. src/a.ts\n2. test" } }))
+    for (const line of ["# Goal", "1. src/a.ts", "2. test"]) expect(plan).toContain(line)
+    expect(renderRequest(request({ cause: "auto-failed", reasons: ["timed out after 20s"] }))).toMatch(/twice in a row.*timed out after 20s/s)
+  })
+
   test("★ non-TTY blocks execution without attributing a rejection to the user", async () => {
     const out = sink()
     const { keyboard } = fakeKeyboard({ isTTY: false })
-    await expect(confirm(request(), { keyboard, output: out.stream })).rejects.toThrow("Approval unavailable")
+    await expect(confirm(request(), { keyboard, output: out.stream })).rejects.toThrow("nobody can give it in this run")
     expect(out.text()).toContain("operation not executed")
   })
 
   test("★ no keyboard in -p mode reports unavailable approval", async () => {
     const out = sink()
-    await expect(confirm(request(), { output: out.stream })).rejects.toThrow("no interactive input")
+    await expect(confirm(request(), { output: out.stream })).rejects.toThrow("This is not a user rejection")
   })
 
   test("★ returns reject immediately when aborted", async () => {
@@ -553,7 +559,7 @@ describe("permission confirmation", () => {
   test("reports unavailable when raw mode fails instead of degrading to line reads", async () => {
     const out = sink()
     const { keyboard } = fakeKeyboard({ rawFails: true })
-    await expect(confirm(request(), { keyboard, output: out.stream })).rejects.toThrow("Approval unavailable")
+    await expect(confirm(request(), { keyboard, output: out.stream })).rejects.toThrow("nobody can give it in this run")
     expect(out.text()).toContain("cannot read a key")
   })
 
@@ -561,7 +567,7 @@ describe("permission confirmation", () => {
     const out = sink()
     const calls: string[] = []
     const region = { suspend: () => calls.push("suspend"), resume: () => calls.push("resume") }
-    await expect(confirm(request(), { output: out.stream, region })).rejects.toThrow("Approval unavailable")
+    await expect(confirm(request(), { output: out.stream, region })).rejects.toThrow("nobody can give it in this run")
     expect(calls).toEqual(["suspend", "resume"])
   })
 })

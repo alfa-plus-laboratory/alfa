@@ -426,6 +426,7 @@ export class Shell {
     const bits: string[] = []
     const mode = this.deps.mode?.()
     if (mode === "auto" && this.deps.unreviewed?.()) bits.push(theme.red(t.modeAutoUnreviewed))
+    else if (mode === "bypass") bits.push(theme.red(modeInfo(mode).label))
     else if (mode && mode !== "default") bits.push(theme.dim(modeInfo(mode).label))
     if (this.queued.length > 0) bits.push(theme.dim(t.queuedStatus(this.queued.length)))
     if (!this.busy) bits.push(theme.dim(t.plainExitHint))

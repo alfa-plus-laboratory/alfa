@@ -43,7 +43,7 @@ test("which tools a small model has in its list", () => {
   expect(at(128_000)).toEqual(["ask", "bash", "edit", "glob", "grep", "job", "message", "read", "recall", "skill", "task", "todo", "webfetch", "websearch", "write"])
   // The others need a line of their own, or be few enough to be named
   const silent = tools.filter((tool) => tool.compactFrom !== 32_000 && tool.catalog === undefined).map((tool) => tool.id)
-  expect(silent).toEqual(["apply_patch", "context", "environment", "memory", "message", "ssh"])
+  expect(silent).toEqual(["apply_patch", "context", "environment", "exit_plan", "memory", "message", "ssh"])
 })
 
 describe("texts that depend on the session", () => {

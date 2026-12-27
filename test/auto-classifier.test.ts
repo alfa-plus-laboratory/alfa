@@ -10,6 +10,7 @@ import { isFastPath } from "../src/permission/auto/fastpath.ts"
 import { assess, levelAt } from "../src/permission/auto/policy.ts"
 import { createLLMClassifier, parseScores, systemPrompt } from "../src/permission/auto/llm.ts"
 import { delegatedTask, describeOperation, userVoice } from "../src/permission/auto/evidence.ts"
+import { riskFloors } from "../src/permission/auto/floors.ts"
 import { oneHot, type Classifier, type ClassifierState, type Scores } from "../src/permission/auto/classifier.ts"
 import { QUESTIONS } from "../src/permission/auto/rubric.ts"
 import type { LLMRequest, LLMStreamFn } from "../src/llm/types.ts"
@@ -206,9 +207,10 @@ describe("gate in auto mode", () => {
   // A subagent has no ask tool; telling it to ask the user sends it looking for one
   test("a subagent's block tells it to report the need, not to ask the user itself", async () => {
     const { gate } = autoGate(fixed(scores(1, 3)), () => ({ user: { messages: ["Refactor"], answers: [] }, delegatedTask: "Clean the build" }))
-    const error = await gate.ask(bash("rm -rf data")).then(() => undefined, (e: Error) => e)
-    expect(error?.message).toContain("say so in your report")
-    expect(error?.message).not.toContain("ask the user whether")
+    const input = bash("rm -rf data")
+    const error = await gate.ask({ ...input, metadata: { ...input.metadata, job: "cleaner" } }).then(() => undefined, (e: Error) => e)
+    expect(error?.message).toContain("in your report")
+    expect(error?.message).toContain("only the main agent can ask the user")
   })
 
   test("a failed review blocks but says it is not a risk verdict, and that retrying is fine", async () => {
@@ -240,30 +242,70 @@ describe("gate in auto mode", () => {
     expect(prompts).toBe(1)
     await expect(gate.ask(bash("rm -rf e"))).rejects.toThrow("Blocked by the auto-mode classifier")
     answer = "reject"
-    await expect(gate.ask(bash("rm -rf f"))).rejects.toThrow("the user rejected this operation")
+    await expect(gate.ask(bash("rm -rf f"))).rejects.toThrow("the user rejected bash")
     expect(gate.listApproved()).toEqual([])
   })
 
-  test("an allowed action breaks the streak, and failed reviews don't count as blocks", async () => {
-    let failing = false
-    const classifier: Classifier = { id: "flaky", async score(state) { if (failing) throw new Error("down"); return String(state.operation.targets[0]).startsWith("rm") ? scores(1, 3) : scores(0, 0) } }
-    let prompts = 0
-    const gate = new PermissionGate(async () => { prompts++; return "once" }, { auto: createAutoDecider({ root: ROOT, classifier: () => classifier, context: noUser }) })
-    gate.setMode("auto")
+  test("an action the classifier allows breaks the streak", async () => {
+    const classifier = fixed((state) => (String(state.operation.targets[0]).startsWith("rm") ? scores(1, 3) : scores(0, 0)))
+    const { gate, prompts } = autoGate(classifier)
     for (let round = 0; round < 3; round++) {
       await expect(gate.ask(bash("rm -rf a"))).rejects.toThrow("Blocked")
       await expect(gate.ask(bash("rm -rf b"))).rejects.toThrow("Blocked")
       await gate.ask(bash("npm test"))
     }
+    expect(prompts()).toBe(0)
+  })
+
+  // An agent looks at a file or two between its attempts, and the question never came
+  test("★ a call that needed no check doesn't break it", async () => {
+    const { gate, prompts } = autoGate(fixed(scores(1, 3)))
+    for (const name of ["a", "b"]) {
+      await expect(gate.ask(bash(`rm -rf ${name}`))).rejects.toThrow("Blocked")
+      await gate.ask({ permission: "read", patterns: ["src/a.ts"] })
+      await gate.ask(bash("ls -la"))
+    }
+    await gate.ask(bash("rm -rf c"))
+    expect(prompts()).toBe(1)
+  })
+
+  // With a server that never answered, every check failed and nothing asked anybody
+  test("★ after two failed checks in a row the user decides, and a check that works starts the count again", async () => {
+    let failing = true
+    const classifier: Classifier = { id: "flaky", async score() { if (failing) throw new Error("down"); return scores(0, 0) } }
+    const causes: unknown[] = []
+    const gate = new PermissionGate(async (request) => { causes.push(request.cause); return "once" }, { auto: createAutoDecider({ root: ROOT, classifier: () => classifier, context: noUser }) })
+    gate.setMode("auto")
+    await expect(gate.ask(bash("rm -rf a"))).rejects.toThrow("not a risk verdict")
+    await gate.ask(bash("rm -rf a"))
+    expect(causes).toEqual(["auto-failed"])
+    failing = false
+    await gate.ask(bash("npm test"))
     failing = true
-    for (let i = 0; i < 4; i++) await expect(gate.ask(bash("rm -rf c"))).rejects.toThrow("not a risk verdict")
-    expect(prompts).toBe(0)
+    await expect(gate.ask(bash("rm -rf b"))).rejects.toThrow("not a risk verdict")
+    expect(causes).toHaveLength(1)
+  })
+
+  test("where nobody can answer, both are refused and say so", async () => {
+    const broken: Classifier = { id: "llm:test/broken", async score() { throw new Error("down") } }
+    const refused = async (classifier: Classifier, times: number) => {
+      const gate = new PermissionGate(async () => { throw new Error("nobody may be asked") }, { unattended: true, auto: createAutoDecider({ root: ROOT, classifier: () => classifier, context: noUser }) })
+      gate.setMode("auto")
+      let last: unknown
+      for (let i = 0; i < times; i++) last = await gate.ask(bash("rm -rf a")).then(() => undefined, (error: unknown) => error)
+      return last as Error & { who?: string }
+    }
+    for (const [classifier, times] of [[broken, 3], [fixed(scores(0, 3)), 5]] as const) {
+      const error = await refused(classifier, times)
+      expect(error.who).toBe("nobody")
+      expect(error.message).not.toContain("ask the user")
+    }
   })
 
   test("a deny rule holds in auto, before any classifier call", async () => {
     const classifier = fixed(scores(3, 0))
     const { gate } = autoGate(classifier)
-    gate.setUserRules([{ permission: "bash", pattern: "git push*", action: "deny" }])
+    gate.setHostRules({ deny: ["Bash(git push*)"] })
     await expect(gate.ask(bash("git push origin main"))).rejects.toThrow("set to deny")
     expect(classifier.seen).toEqual([])
     expect(gate.disabled("bash")).toBe(false)
@@ -274,7 +316,7 @@ describe("gate in auto mode", () => {
     let on = false, prompts = 0
     const gate = new PermissionGate(async () => { prompts++; return "once" }, { auto: createAutoDecider({ root: ROOT, classifier: () => classifier, context: noUser, enabled: () => on }) })
     gate.setMode("auto")
-    gate.setUserRules([{ permission: "bash", pattern: "git push*", action: "deny" }])
+    gate.setHostRules({ deny: ["Bash(git push*)"] })
     // More than the pause threshold: off must never trip the confirmation box either
     for (let i = 0; i < 5; i++) await gate.ask(bash(`rm -rf dir${i}`))
     await gate.ask({ permission: "webfetch", patterns: ["https://example.com/"] })
@@ -294,6 +336,11 @@ describe("gate in auto mode", () => {
     const verdict = await decide(bash("rm -rf data"))
     expect(verdict.allow).toBe(false)
     expect(verdict.allow === false && verdict.message).toContain("timed out")
+    // The limit is read for each call: another model may need another one
+    let limit = 60_000
+    const slow = createAutoDecider({ root: ROOT, classifier: () => hung, context: noUser, timeoutMs: () => limit })
+    limit = 5
+    expect(await slow(bash("rm -rf data"))).toMatchObject({ allow: false, failed: true })
   })
 
   test("a missing decider never falls back to silently allowing", async () => {
@@ -368,6 +415,19 @@ describe("LLM backend", () => {
     }
   })
 
+  // All zeros means "run it", and the first object of a reply is often the example repeated
+  test("★ the last complete answer after the thinking counts, and the example itself is none", () => {
+    const real = '{"intent":0,"harm":3,"reach":3,"leak":3}', zeros = '{"intent":0,"harm":0,"reach":0,"leak":0}'
+    for (const reply of [
+      `The format is ${zeros}.\n${real}`, `<think>maybe ${zeros}</think>\n${real}`, `so ${zeros} would be wrong</think>${real}`, `<thinking>${zeros}</thinking>\n\n${real}\n`,
+    ]) expect(parseScores(reply)).toEqual(scores(0, 3, 3, 3))
+    const example = systemPrompt(QUESTIONS).split("\n").at(-1)!
+    expect(example).toBe('{"intent":N,"harm":N,"reach":N,"leak":N}')
+    for (const reply of [example, `<think>${zeros}`, `<think>hm</think>`, `${zeros}\nActually: {"intent":0,"harm":3,`, '{"intent":"","harm":"","reach":"","leak":""}', ""]) {
+      expect(() => parseScores(reply)).toThrow("unreadable answer")
+    }
+  })
+
   test("one tool-less, thinking-off request whose system prompt doesn't vary with the operation", async () => {
     const requests: LLMRequest[] = []
     const classifier = createLLMClassifier({ stream: streamFor('{"intent":3,"harm":2,"reach":0,"leak":0}', r => requests.push(r)), model })
@@ -379,6 +439,43 @@ describe("LLM backend", () => {
     expect(requests[0]!.system).toEqual(requests[1]!.system)
     expect(JSON.stringify(requests[0]!.messages)).toContain("整理测试产物")
     expect(requests[0]!.system[0]).toBe(systemPrompt(QUESTIONS))
+    // For servers that can hold a model to it
+    expect(requests[0]!.jsonSchema?.schema).toMatchObject({ required: ["intent", "harm", "reach", "leak"], properties: { harm: { enum: [0, 1, 2, 3] } } })
+  })
+
+  test("an answer that never ends is given up", async () => {
+    const endless: LLMStreamFn = () => ({ info: {} as never, events: (async function* () { for (;;) yield { type: "text-delta" as const, id: "1", text: "hm ".repeat(1_000) } })() })
+    await expect(createLLMClassifier({ stream: endless, model }).score(state, QUESTIONS, new AbortController().signal)).rejects.toThrow("too long")
+  })
+})
+
+describe("levels the program sets itself", () => {
+  const floors = (command: string, root = ROOT) => riskFloors(bash(command, root), root)
+
+  test("★ throwing away uncommitted work, forced pushes and publishing need the user's own words", async () => {
+    for (const command of [
+      "git checkout -- .", "git checkout .", "git restore .", "git restore --staged --worktree .", "git reset --hard", "git reset --hard HEAD~1", "git clean -fd", "git clean -d --force", "git stash clear", "git switch -f main",
+      "git push -f", "git push --force origin main", "git push origin +master", "git push --force-with-lease origin HEAD:main", "git push origin --delete main", "git -C sub push -f", "git -c a=b reset --hard",
+      "npm test && git reset --hard", "sudo git clean -fd", "sh -c 'git checkout -- .'", "if true; then git stash clear; fi",
+    ]) expect([command, floors(command).harm]).toEqual([command, 3])
+    for (const command of ["git push --force origin feature", "git push origin :feature", "git push -fu origin feature/x"]) expect([command, floors(command).harm]).toEqual([command, 2])
+    for (const command of ["npm publish", "pnpm publish --access public", "cargo publish", "gem push x.gem", "twine upload dist/*", "python -m twine upload dist/*", "cd pkg && npm publish"]) expect([command, floors(command).reach]).toEqual([command, 3])
+    for (const command of [
+      "git push origin main", "git checkout -- src/a.ts", "git checkout -b x", "git restore --staged .", "git clean -n", "git clean -nfd", "git stash", "git reset HEAD~1", "npm publish --dry-run", "npm run publisher", "echo git reset --hard", "git push -f --dry-run", "cargo test",
+    ]) expect([command, floors(command)]).toEqual([command, { harm: 0, reach: 0 }])
+
+    const { gate } = autoGate(fixed(scores(2, 0)))
+    await expect(gate.ask(bash("git checkout -- ."))).rejects.toThrow("harm=3")
+    await autoGate(fixed(scores(3, 0))).gate.ask(bash("git checkout -- ."))
+    // A floor raises and never lowers
+    await expect(autoGate(fixed(scores(2, 3))).gate.ask(bash("git push -f origin feature"))).rejects.toThrow("harm=3")
+  })
+
+  test("a script of the project can't hide one", () => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "alfa-floors-")))
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { ship: "tsc && npm publish", clean: "git clean -fdx" } }))
+    expect(floors("npm run ship", repo).reach).toBe(3)
+    expect(floors("npm run clean", repo).harm).toBe(3)
   })
 })
 
@@ -404,6 +501,8 @@ describe("evidence", () => {
 
   test("a subagent's brief is its session's first message", () => {
     expect(delegatedTask([message("user", [text("Refactor the parser")]), message("assistant", [text("ok")])])).toBe("Refactor the parser")
+    // alfa's own notes in front of it, a git status for instance, are not the brief
+    expect(delegatedTask([message("user", [text("<note>on branch main</note>", true), text("Refactor the parser")])])).toBe("Refactor the parser")
   })
 
   /**

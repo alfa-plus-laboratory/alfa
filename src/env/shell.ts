@@ -89,7 +89,7 @@ export function resolveShell(options: ResolveOptions = {}): Shell {
   const exists = options.exists ?? defaultExists
   const which = options.which ?? defaultWhich
 
-  const resolved = platform === "win32" ? windowsShell(env, exists, which) : posixShell(env["SHELL"] || "/bin/bash")
+  const resolved = platform === "win32" ? windowsShell(env, exists, which) : posixShell(commandShell(env["SHELL"], exists))
   if (!fresh) cached = resolved
   return resolved
 }
@@ -97,6 +97,18 @@ export function resolveShell(options: ResolveOptions = {}): Shell {
 /** For tests: clear the cache */
 export function resetShellCache(): void {
   cached = undefined
+}
+
+/**
+ * The user's own shell only if it is bash or zsh. The model writes for bash, and the reader of
+ * the permission gate reads it that way: in fish, or with `$'…'` in dash, a text can mean one
+ * thing to the reader and another to the shell. And `nologin` runs nothing at all.
+ */
+function commandShell(own: string | undefined, exists: (path: string) => boolean): string {
+  const name = own ? baseName(own) : "bash"
+  if (own && (name === "bash" || name === "zsh")) return own
+  if (!own || exists("/bin/bash")) return "/bin/bash"
+  return /^(?:da|a|k|mk)?sh$/.test(name) ? own : "/bin/sh"
 }
 
 function posixShell(file: string): Shell {

@@ -9,7 +9,9 @@ import { mkdirSync, symlinkSync, utimesSync } from "node:fs"
 import { join } from "node:path"
 import { contextLimits } from "../src/agent/limits.ts"
 import { __resetRipgrepCacheForTest, grep as search, grepFallback } from "../src/fs/ripgrep.ts"
-import { isSecretName } from "../src/fs/secret-files.ts"
+import { hasSecretName } from "../src/permission/auto/secrets.ts"
+import { PermissionGate } from "../src/permission/gate.ts"
+import type { PermissionRules } from "../src/permission/user-rules.ts"
 import { isIgnored, parseIgnore, walk } from "../src/fs/walk.ts"
 import { GlobTool } from "../src/tool/glob.ts"
 import { GrepTool } from "../src/tool/grep.ts"
@@ -37,7 +39,7 @@ beforeAll(() => {
 })
 afterAll(() => space.dispose())
 
-const SKIPPED = "(not searched, because they may hold secrets: .env, certs/server.pem; read on one of them asks the user)"
+const SKIPPED = "(not searched, because they may hold secrets or a rule closes them: .env, certs/server.pem; if you need one, call read on it)"
 const small = { limits: contextLimits({ context: 32_000, output: 8_000 }) }
 const grep = async (args: { pattern: string; path?: string; include?: string }, over = {}) => (await GrepTool.execute(args, space.ctx(over))).output
 
@@ -69,12 +71,25 @@ for (const engine of ["ripgrep", "fallback"] as const) {
     // Naming a file only when it matches would tell, one search at a time, what is in it
     test("★ they are named whether or not they contain the pattern", async () => {
       expect(await grep({ pattern: "nowhere-in-here" })).toContain(SKIPPED)
-      expect(await grep({ pattern: "synthetic", path: ".env" })).toBe("(not searched, because they may hold secrets: .env; read on one of them asks the user)")
+      expect(await grep({ pattern: "synthetic", path: ".env" })).toBe("(not searched, because they may hold secrets or a rule closes them: .env; if you need one, call read on it)")
       expect(await grep({ pattern: "nope", path: ".env" })).toBe(await grep({ pattern: "synthetic", path: ".env" }))
     })
 
     test("a rule that forbids reading a file also keeps it out of a search", async () => {
-      expect(await grep({ pattern: "TODO", include: "*.yml" }, { mayRead: (path: string) => !path.endsWith("ci.yml") })).toContain("may hold secrets: .github/ci.yml")
+      expect(await grep({ pattern: "TODO", include: "*.yml" }, { mayRead: (path: string) => !path.endsWith("ci.yml") })).toContain("a rule closes them: .github/ci.yml")
+    })
+
+    test("★ the user's rules about reading hold for a search, in both directions", async () => {
+      const search = async (rules: PermissionRules, args: { pattern: string; path?: string }) => {
+        const gate = new PermissionGate(async () => { throw new Error("asked") }, { root: space.root, rules: [rules] })
+        return (await GrepTool.execute(args, space.ctx({ ask: (input) => gate.ask(input), mayRead: (path) => gate.mayRead(path) }))).output
+      }
+      const closed = await search({ deny: ["Read(src/**)"] }, { pattern: "TODO" })
+      expect(closed).toContain("a rule closes them: .env, certs/server.pem, src/app.ts")
+      expect(closed).not.toContain("export const y")
+      expect(await failure(search({ deny: ["Read(src/**)"] }, { pattern: "TODO", path: "src" }))).toContain("is set to deny")
+      expect(await failure(GlobTool.execute({ pattern: "*.ts", path: "src" }, space.ctx({ ask: (input) => new PermissionGate(async () => "once", { root: space.root, rules: [{ deny: ["Read(src/**)"] }] }).ask(input) })))).toContain("is set to deny")
+      expect(await search({ allow: ["Read(.env)"] }, { pattern: "synthetic" })).toContain(".env:\n1: KEY=synthetic TODO")
     })
 
     test("(?i), a POSIX class, and what the pattern doesn't say", async () => {
@@ -203,7 +218,7 @@ describe("walk", () => {
   })
 })
 
-test("isSecretName: the names read asks about, in any case, and account files", () => {
-  for (const path of [".env", "a/.env.local", ".ENV", "certs/server.pem", "id_rsa", "config/credentials.json", "/home/someone/.ssh/config", "/home/someone/.aws/credentials"]) expect([path, isSecretName(path)]).toEqual([path, true])
-  for (const path of ["src/env.ts", ".env.example", "README.md", "src/keyboard.ts"]) expect([path, isSecretName(path)]).toEqual([path, false])
+test("hasSecretName: the names read asks about, in any case, and account files", () => {
+  for (const path of [".env", "a/.env.local", ".ENV", "certs/server.pem", "id_rsa", "config/credentials.json", "/home/someone/.ssh/config", "/home/someone/.aws/credentials"]) expect([path, hasSecretName(path)]).toEqual([path, true])
+  for (const path of ["src/env.ts", ".env.example", "README.md", "src/keyboard.ts"]) expect([path, hasSecretName(path)]).toEqual([path, false])
 })

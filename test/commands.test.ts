@@ -88,7 +88,7 @@ describe("completing command names", () => {
   test("★ a fully typed command that takes arguments goes on to suggest them", () => {
     expect(values("/permission")).toEqual(["/permission"])
     // The first one is "add nothing" (empty value), see the group below
-    expect(values("/permission ")).toEqual(["", "confirm", "default", "auto", "forget"])
+    expect(values("/permission ")).toEqual(["", "confirm", "default", "acceptEdits", "plan", "auto", "forget"])
   })
 
   test("★ /upgrade lists only force — check is accepted but not listed, since it equals no argument", () => {

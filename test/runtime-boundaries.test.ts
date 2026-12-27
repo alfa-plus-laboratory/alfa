@@ -23,7 +23,7 @@ test("shell approval distinguishes operation consent from path grants in every a
     expect(text).not.toContain("flagged:")
   }
   expect(approvalReason(request("mode"))).toContain("not a risk finding")
-  expect(approvalReason(request("structure"))).toContain("shell syntax")
+  expect(approvalReason(request("structure"))).toContain("structure of this command")
 })
 
 test("runtime guidance refreshes facts and does not diagnose sandbox failure from errno alone", () => {

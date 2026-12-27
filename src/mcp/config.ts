@@ -28,6 +28,7 @@
  * layer that can see the user, and once the origin is lost here it can never be recovered
  * later.
  */
+import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -64,6 +65,14 @@ export interface McpServerEntry extends McpServerConfig {
   origin: "global" | "project" | "library"
   /** The file holding the definition; errors must be able to say which one */
   source: string
+  /**
+   * Hash of the definition as it stands in the file. An approval belongs to it and not to the
+   * name: a later pull may put another command under the same name.
+   *
+   * ★ Taken before `${NAME}` is filled in, so no secret gets into the hash and a changed key
+   *   doesn't ask again
+   */
+  fingerprint?: string
 }
 
 /**
@@ -142,7 +151,7 @@ export function loadMcpConfig(input: {
         problems.push({ name, source, why: expanded })
         continue
       }
-      byName.set(name, { ...expanded, name, origin, source })
+      byName.set(name, { ...expanded, name, origin, source, fingerprint: fingerprint(checked) })
     }
   }
 
@@ -280,6 +289,15 @@ function validate(name: string, raw: unknown, source: string): McpServerConfig |
     ...(typeof cwd === "string" ? { cwd } : {}),
     ...(typeof enabled === "boolean" ? { enabled } : {}),
   }
+}
+
+/** Everything but whether it is switched on, which of its tools are offered and how long a call may take */
+function fingerprint(config: McpServerConfig): string {
+  const runs: Record<string, unknown> = { ...config }
+  for (const key of ["enabled", "tools", "timeout"]) delete runs[key]
+  const sorted = (value: unknown): unknown =>
+    value === null || typeof value !== "object" || Array.isArray(value) ? value : Object.fromEntries(Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : 1)).map(([key, one]) => [key, sorted(one)]))
+  return createHash("sha256").update(JSON.stringify(sorted(runs))).digest("hex")
 }
 
 const PLACEHOLDER = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g

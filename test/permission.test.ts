@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { match } from "../src/permission/wildcard.ts"
 import { alwaysPattern, prefix } from "../src/permission/arity.ts"
-import { DEFAULTS, evaluate, fromConfig } from "../src/permission/rules.ts"
-import { PermissionGate, narrowAlways } from "../src/permission/gate.ts"
+import { DEFAULTS, evaluate } from "../src/permission/rules.ts"
+import { PermissionGate, narrowAlways, type PromptRequest } from "../src/permission/gate.ts"
 import { scan } from "../src/tool/bash/scan.ts"
 import { buildChildEnv } from "../src/env/whitelist.ts"
 import { PermissionDeniedError } from "../src/tool/types.ts"
@@ -109,8 +109,7 @@ describe("bash splitter", () => {
 
 describe("rule layering", () => {
   test("there is no hidden hard-deny tier outside the configurable rules", async () => {
-    const gate = new PermissionGate(async () => "always")
-    gate.setUserRules(fromConfig({ bash: "allow" }))
+    const gate = new PermissionGate(async () => "reject", { rules: [{ allow: ["Bash"] }] })
     await gate.ask({ permission: "bash", patterns: ["rm -rf /"] })
   })
 })
@@ -132,10 +131,15 @@ describe("DEFAULTS evaluation", () => {
     expect(evaluate("read", ".env.example", DEFAULTS)).toBe("allow")
   })
 
-  test("bash asks by default; the read-only allowlist is allowed", () => {
-    expect(evaluate("bash", "docker run -it ubuntu", DEFAULTS)).toBe("ask")
-    expect(evaluate("bash", "git status", DEFAULTS)).toBe("allow")
-    expect(evaluate("bash", "ls -la", DEFAULTS)).toBe("allow")
+  test("code about secrets is code, a file of them isn't", () => {
+    for (const path of ["src/auto/secrets.ts", "test_credentials.py", "SecretStore.java"]) expect([path, evaluate("read", path, DEFAULTS)]).toEqual([path, "allow"])
+    for (const path of ["secrets.py", "app/credentials.js", "secrets.yaml", "client_secret.json", "secrets"]) expect([path, evaluate("read", path, DEFAULTS)]).toEqual([path, "ask"])
+  })
+
+  // The table had names like `cat *` and `git branch *`, which let `cat .env` and
+  // `git branch -D` run. What only reads is decided by the command's options and files now
+  test("a command by its name alone asks", () => {
+    for (const command of ["docker run -it ubuntu", "git status", "cat .env"]) expect(evaluate("bash", command, DEFAULTS)).toBe("ask")
   })
 
   test("★ the project's own routine work is allowed — a wide grey zone would all land on the judge", () => {
@@ -161,9 +165,8 @@ describe("DEFAULTS evaluation", () => {
     expect(evaluate("some_future_tool", "x", DEFAULTS)).toBe("allow")
   })
 
-  test("user config overrides defaults (last-wins)", () => {
-    expect(evaluate("bash", "npm test", DEFAULTS, fromConfig({ bash: "allow" }))).toBe("allow")
-    expect(evaluate("edit", "src/a.ts", DEFAULTS, fromConfig({ edit: "deny" }))).toBe("deny")
+  test("a later table overrides an earlier one (last-wins)", () => {
+    expect(evaluate("edit", "src/a.ts", DEFAULTS, [{ permission: "edit", pattern: "*", action: "deny" }])).toBe("deny")
   })
 })
 
@@ -174,6 +177,18 @@ describe("always scope narrowing", () => {
 
   test("bash uses arity reduction", () => {
     expect(narrowAlways("bash", 'git commit -m "x"')).toBe("git commit *")
+  })
+
+  test("★ an assignment in front, or an option where the subcommand would be, doesn't open every command", () => {
+    expect(narrowAlways("bash", "CI=1 npm test")).toBe("CI=1 npm test *")
+    for (const command of ["CI=1", "TITLE='a b' npm test", "python3 -c 'print(1)'", "node -e 1", "git -C other status"]) expect(narrowAlways("bash", command)).toBe(command)
+  })
+
+  test("one MCP tool, one secret file, one protected file: a yes is for that one", () => {
+    expect(narrowAlways("mcp", "github/create_issue")).toBe("github/create_issue")
+    expect(narrowAlways("read", "config/.env")).toBe("config/.env")
+    expect(narrowAlways("edit", ".husky/pre-commit")).toBe(".husky/pre-commit")
+    expect(narrowAlways("edit", "package.json")).toBe("package.json")
   })
 
   test("read stays *", () => {
@@ -187,13 +202,8 @@ describe("Gate interaction", () => {
     const error = await gate.ask({ permission: "bash", patterns: ["rm -rf build"] }).catch((e) => e)
     expect(error).toBeInstanceOf(PermissionDeniedError)
     expect(error.message).toContain("Do not retry")
-    /**
-     * ★ It must also point at that skill. The moment of rejection is exactly when the
-     *   model needs it most and is least likely to open it — it has just been handed
-     *   what looks like a complete explanation, so it goes on to make up "which setting
-     *   to change" by itself.
-     */
-    expect(error.message).toContain("alfa-permissions")
+    // And what comes next instead
+    expect(error.message).toContain("ask the user what they want instead")
   })
 
   test("after always, the same prefix isn't asked again", async () => {
@@ -205,6 +215,18 @@ describe("Gate interaction", () => {
     await gate.ask({ permission: "bash", patterns: ['git commit -m "a"'] })
     await gate.ask({ permission: "bash", patterns: ['git commit -m "b"'] })
     expect(asked).toBe(1)
+  })
+
+  test("★ a remembered command doesn't reach protected files", async () => {
+    const requests: PromptRequest[] = []
+    const gate = new PermissionGate(async (request) => { requests.push(request); return "always" }, { root: "/repo" })
+    const ask = (command: string) => gate.ask({ permission: "bash", patterns: [command], metadata: { command, workdir: "/repo", shellPosix: true } })
+    await ask("cp a b")
+    await ask("cp c d")
+    expect(requests).toHaveLength(1)
+    await ask("cp a .git/hooks/pre-commit")
+    await ask("cp a .git/hooks/pre-commit")
+    expect(requests.map((request) => request.forbidAlways)).toEqual([false, true, true])
   })
 
   test("with forbidAlways, always isn't recorded", async () => {

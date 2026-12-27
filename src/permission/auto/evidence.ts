@@ -35,6 +35,7 @@ import { within } from "../../fs/guard.ts"
 import type { MessageWithParts } from "../../session/schema.ts"
 import type { AskInput } from "../../tool/types.ts"
 import type { ClassifierState } from "./classifier.ts"
+import { shellView } from "../shell.ts"
 import { projectScripts } from "./scripts.ts"
 import { isSecretPath } from "./secrets.ts"
 
@@ -64,6 +65,9 @@ export function describeOperation(input: AskInput, root: string): ClassifierStat
   if (input.permission === "bash" && typeof command === "string") {
     const scripts = projectScripts(command, typeof workdir === "string" ? workdir : root, root)
     if (scripts.length > 0) details["projectScripts"] = scripts
+    // `grep -r key .` doesn't say that it will print .env
+    const secrets = shellView(input, root)?.secrets ?? []
+    if (secrets.length > 0) details["readsSecretFiles"] = secrets.slice(0, MAX_TARGETS)
   }
   const file = input.metadata?.["filePath"]
   if (typeof file === "string") {
@@ -110,11 +114,17 @@ export function userVoice(history: MessageWithParts[]): ClassifierState["user"] 
   }
 }
 
-/** A subagent's brief: the first message of its own session. */
+/**
+ * A subagent's brief: the first message of its own session. What the program itself put in
+ * front of it (repository state, notes about the session) isn't the job
+ */
 export function delegatedTask(history: MessageWithParts[]): string | undefined {
-  const first = history.find(({ info }) => info.role === "user")
-  const text = first?.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n").trim()
-  return text ? clip(text, TASK_CHARS) : undefined
+  for (const { info, parts } of history) {
+    if (info.role !== "user") continue
+    const text = parts.flatMap((part) => (part.type === "text" && !part.synthetic ? [part.text] : [])).join("\n").trim()
+    if (text) return clip(text, TASK_CHARS)
+  }
+  return undefined
 }
 
 function clip(text: string, limit: number): string {

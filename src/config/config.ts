@@ -16,7 +16,8 @@ import { ensureDirSync } from "../fs/dir.ts"
 import { dirname, join } from "node:path"
 import { FLOW_WINDOW, FLOW_WINDOW_MAX, FLOW_WINDOW_MIN, isFlowWindow } from "../agent/flow.ts"
 import { isLanguageChoice, LANGUAGE_CHOICES, type LanguageChoice } from "../i18n/index.ts"
-import { MODES, normalizeMode, type PermissionMode } from "../permission/mode.ts"
+import { ALL_MODES, normalizeMode, UNKNOWN_MODE, type PermissionMode } from "../permission/mode.ts"
+import { checkRules, type PermissionRules } from "../permission/user-rules.ts"
 import { configDir } from "../util/xdg.ts"
 import { isReasoningEffort, REASONING_EFFORTS, type ModelProfile, type ReasoningEffort, type Sampling } from "../llm/types.ts"
 
@@ -236,7 +237,12 @@ export interface Config {
    * `enabled: false` = the user turned it off (Settings → Auto classifier → Off, after a
    * warning): auto then runs everything unscored. Absent = on; true is never written.
    */
-  classifier?: { model?: string; enabled?: boolean }
+  classifier?: {
+    model?: string
+    enabled?: boolean
+    /** Seconds to wait for one check. Unset = 20, and 60 for a local model */
+    timeout?: number
+  }
   providers?: Record<string, ProviderConfig>
   /**
    * Per-folder settings, keyed by the **absolute path of the workspace root**.
@@ -317,6 +323,8 @@ export interface Config {
    *   mode **must be spelled out** on the startup banner together with how to change it.
    */
   permission?: PermissionMode
+  /** `{ "allow": [], "ask": [], "deny": [] }`, in force in every permission mode. See permission/user-rules.ts */
+  permissions?: PermissionRules
   /**
    * The automatic check before wrapping up (see agent/check.ts).
    *
@@ -365,9 +373,11 @@ export function loadConfig(path = configPath()): Config {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path}: "classifier" must be an object like { "model": "provider/model" }.`)
     if (value.model !== undefined && (typeof value.model !== "string" || !value.model.includes("/"))) throw new Error(`${path}: "classifier.model" must be a string like "anthropic/claude-haiku-4-5".`)
     if (value.enabled !== undefined && typeof value.enabled !== "boolean") throw new Error(`${path}: "classifier.enabled" must be true or false.`)
+    if (value.timeout !== undefined && (typeof value.timeout !== "number" || !(value.timeout >= 1 && value.timeout <= 600))) throw new Error(`${path}: "classifier.timeout" must be a number of seconds from 1 to 600.`)
     config.classifier = {
       ...(value.model === undefined ? {} : { model: value.model as string }),
       ...(value.enabled === false ? { enabled: false } : {}),
+      ...(value.timeout === undefined ? {} : { timeout: value.timeout as number }),
     }
   }
 
@@ -480,14 +490,17 @@ export function loadConfig(path = configPath()): Config {
 
   if (source["permission"] !== undefined) {
     const mode = source["permission"]
-    // ★ Unknown old names in a string are all migrated to auto. The permission modes
-    //   were renamed, and an old config must not stop the program from starting because
-    //   of that; auto is the main path of this product line. A non-string is still
-    //   broken.
+    // An unknown name doesn't stop the program, and doesn't loosen anything either: see
+    // UNKNOWN_MODE. A non-string is still broken.
     if (typeof mode !== "string") {
-      throw new Error(`${path}: "permission" must be one of ${MODES.map((m) => `"${m}"`).join(" | ")}.`)
+      throw new Error(`${path}: "permission" must be one of ${ALL_MODES.map((m) => `"${m}"`).join(" | ")}.`)
     }
-    config.permission = normalizeMode(mode) ?? "auto"
+    config.permission = normalizeMode(mode) ?? UNKNOWN_MODE
+  }
+  if (source["permissions"] !== undefined) {
+    const rules = checkRules(source["permissions"])
+    if (typeof rules === "string") throw new Error(`${path}: "permissions" ${rules}.`)
+    config.permissions = rules
   }
 
   if (source["check"] !== undefined) {

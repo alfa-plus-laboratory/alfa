@@ -51,12 +51,13 @@ import { stream } from "../llm/stream.ts"
 import { NoCredentialsError, UnknownModelError, type LLMRequest, type ModelInfo, type ModelRef, type ReasoningEffort } from "../llm/types.ts"
 import { observeUsage, type UsageRecord } from "../llm/usage.ts"
 import { loadMcpConfig, type McpServerConfig } from "../mcp/config.ts"
-import { McpManager, MCP_SERVER_PERMISSION } from "../mcp/manager.ts"
+import { McpManager, MCP_SERVER_PERMISSION, serverApproval } from "../mcp/manager.ts"
 import { loadApprovals, rememberApprovals, toRuleset } from "../permission/approvals.ts"
 import { delegatedTask, userVoice } from "../permission/auto/evidence.ts"
-import { createAutoDecider } from "../permission/auto/index.ts"
+import { CLASSIFIER_TIMEOUT_MS, createAutoDecider, LOCAL_CLASSIFIER_TIMEOUT_MS } from "../permission/auto/index.ts"
 import { createLLMClassifier } from "../permission/auto/llm.ts"
 import { PermissionGate, type PromptFn } from "../permission/gate.ts"
+import { runsFreely } from "../permission/mode.ts"
 import { builtinSkills } from "../prompt/builtin-skills.ts"
 import { gitContextBlock } from "../prompt/git.ts"
 import { discoverMemories, renderMemories } from "../prompt/memory.ts"
@@ -264,10 +265,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // with the user's current turn
     return view.permission(request, request.signal ?? turnSignal)
   }
-  const access = new AccessManager(root, request => askPermission(request), join(configDir(), `access-${createHash("sha256").update(root).digest("hex")}.json`), () => gate.permissionMode === "auto", {
+  const access = new AccessManager(root, request => gate.put(request), join(configDir(), `access-${createHash("sha256").update(root).digest("hex")}.json`), () => runsFreely(gate.permissionMode), {
     allowed: () => { try { return (persist ? loadConfig() : config).autoOutsideReads === true } catch { return false } },
     remember: () => { try { save(rememberAutoOutsideReads) } catch { /* not saved: the next session asks again */ } },
-  })
+  }, (path, mode, owner) => gate.checkFile(path, mode, owner), { persist, bypass: () => gate.permissionMode === "bypass" })
   access.sandboxEnabled = config.sandbox === true
   const sshAccess = new SshHostAccess()
   /**
@@ -287,6 +288,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       root,
       classifier: () => llmClassifier,
       enabled: () => classifierOn,
+      timeoutMs: () => {
+        if (config.classifier?.timeout !== undefined) return config.classifier.timeout * 1000
+        const info = classifierSpec ? registry.resolve(classifierSpec).info : model.info
+        return info.profile === "compact" ? LOCAL_CLASSIFIER_TIMEOUT_MS : CLASSIFIER_TIMEOUT_MS
+      },
       execution: input => {
         const sessionId = input.sessionID ?? session.id
         const parent = typeof input.metadata?.job === "string" ? subagents.parentOf(input.metadata.job) : undefined
@@ -306,12 +312,18 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       }),
     }),
     root,
-    remember: (rules) => rememberApprovals(root, rules),
+    rules: [config.permissions, options.permissions].filter((rules) => rules !== undefined),
+    unattended: options.unattended === true,
+    outsideReads: {
+      open: (path) => access.readable(path),
+      ask: async (path, input) => { await access.authorize(path, cwd, "read", input.signal, typeof input.metadata?.["job"] === "string" ? input.metadata["job"] : undefined) },
+    },
+    remember: (rules) => save(() => rememberApprovals(root, rules)),
   })
   // auto is the product's main path. That is decided here, in the assembly, so constructing
   // the bare PermissionGate doesn't also grant full host permission: tests and standalone
   // callers that don't choose stay at its safe default.
-  gate.setMode(options.mode ?? config.permission ?? "auto")
+  gate.setMode(options.mode ?? config.permission ?? "auto", { dontAsk: options.dontAsk === true })
   // The "always" answers given in this workspace last time. Keyed by root, not cwd: paths
   // in the rules are relative to the workspace, and starting from a subdirectory must see
   // the same set
@@ -340,15 +352,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     globalSource: configPath(),
     root,
   })
-  const mcpTrusted = new Set(
-    loadApprovals(root)
-      .filter((one) => one.permission === MCP_SERVER_PERMISSION)
-      .map((one) => one.pattern),
-  )
+  const mcpTrusted = new Set(remembered.filter((one) => one.permission === MCP_SERVER_PERMISSION).map((one) => one.pattern))
   const mcp = new McpManager({
     root,
     entries: mcpConfig.servers,
-    isTrusted: (entry) => mcpTrusted.has(entry.name),
+    isTrusted: (entry) => mcpTrusted.has(serverApproval(entry)),
   })
   mcp.start()
 
@@ -447,7 +455,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     buildSystem({
       template: target.info.promptTemplate,
       profile: target.info.promptProfile,
-      runtime: runtimeSnapshot(access, gate.permissionMode, sshAccess.list(), classifierOn),
+      runtime: runtimeSnapshot(access, gate.dontAsk ? "dontAsk" : gate.permissionMode, sshAccess.list(), classifierOn),
       cwd,
       root,
       model: target.spec,
@@ -488,7 +496,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   //   (today the same one), and the workers are the ones who must keep write/edit/bash.
   //   Wire up the wrong layer and any future limit on the foreman (see activeTools) lands
   //   on them too — in flow mode nobody at all could edit files
-  const subagentTools = (info?: ModelInfo) => enabledTools(info).filter((tool) => tool.id !== "task" && tool.id !== "ask")
+  const subagentTools = (info?: ModelInfo) => enabledTools(info).filter((tool) => tool.id !== "task" && tool.id !== "ask" && tool.id !== "exit_plan")
   /**
    * The subagent's system: the same one, plus a trailing "you were dispatched" section.
    * See prompt/subagent.ts
@@ -638,10 +646,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     createToolContext(
       {
         access,
-        runtime: () => runtimeSnapshot(access, gate.permissionMode, sshAccess.list(), classifierOn),
+        runtime: () => runtimeSnapshot(access, gate.dontAsk ? "dontAsk" : gate.permissionMode, sshAccess.list(), classifierOn),
         ssh: async (input, signal, onProgress) => {
-          if (gate.permissionMode === "auto") await gate.ask({ permission: "ssh", patterns: [input.host], metadata: { ...input, workdir: cwd, ...(options.subagent ? { job: options.subagent } : {}) }, signal, callID: call.callID, sessionID })
-          return runSsh(input, { access: sshAccess, auto: () => gate.permissionMode === "auto", prompt: request => askPermission({ ...request, callID: call.callID }), signal, cwd, onProgress, ...(options.subagent ? { owner: options.subagent } : {}) })
+          // In every mode: rules and plan mode are settled there. Outside auto and bypass the
+          // host itself is asked about after it, see SshHostAccess
+          await gate.ask({ permission: "ssh", patterns: [input.host], metadata: { ...input, workdir: cwd, ...(options.subagent ? { job: options.subagent } : {}) }, signal, callID: call.callID, sessionID })
+          return runSsh(input, { access: sshAccess, auto: () => runsFreely(gate.permissionMode), prompt: request => gate.put({ ...request, callID: call.callID }), signal, cwd, onProgress, ...(options.subagent ? { owner: options.subagent } : {}) })
         },
         cwd,
         root,
@@ -663,7 +673,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           ),
         ...(options.subagent
           ? { owner: options.subagent, messenger: childMessenger(options.subagent) }
-          : { inquire: (question: Question) => view.ask(question, turnSignal), agents: subagents, messenger: mainMessenger, nudge: (id: string) => planNudge.after(id) }),
+          : {
+              inquire: async (question: Question) => gate.canAsk ? view.ask(question, turnSignal) : { kind: "unavailable" as const },
+              exitPlan: (plan: string, callID: string) => gate.exitPlan(plan, { callID, signal: call.abortSignal }),
+              agents: subagents, messenger: mainMessenger, nudge: (id: string) => planNudge.after(id) }),
         onProgress: options.subagent
           ? () => {}
           : (callID, text) => view.progress?.(callID, toolNames.get(callID) ?? "running", text),
@@ -673,6 +686,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         history: () => store.listAll(sessionID),
         // The same object as the catalogue in system; see the star above
         skills: () => visibleSkills(),
+        mayRead: (path) => gate.mayRead(path),
         // The tool the model uses to look at its own context (see tool/context-window.ts).
         // Computed live — it's asked **in the middle** of a turn, and that turn has already
         // stuffed quite a lot into the window.
@@ -1578,8 +1592,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     extensions,
     access,
     gate,
-    setMode: async (mode) => {
-      if (gate.permissionMode === "auto" && mode !== "auto") {
+    setPermissions: (rules) => gate.setHostRules(rules),
+    setMode: async (mode, options = {}) => {
+      // What runs now was started with the host's environment and without a question
+      if (runsFreely(gate.permissionMode) && !runsFreely(mode)) {
         compaction?.abort(); manualCheck?.abort()
         await runner.cancelAll()
         await subagents.killAll()
@@ -1591,8 +1607,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           "タスクを停止中のため、権限モードは変更されませんでした。停止後に再試行してください。",
         ))
       }
-      save(() => rememberPermission(mode))
-      gate.setMode(mode)
+      // A plan is about one task; the next session is a new one
+      if (mode !== "plan") save(() => rememberPermission(mode))
+      gate.setMode(mode, options)
     },
     thinking: () => thinking === true,
     setThinking: (value) => {
@@ -1782,10 +1799,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       },
     },
     mcpApprove: (name) => {
-      if (!mcp.approve(name)) return false
+      const entry = mcpConfig.servers.find((one) => one.name === name)
+      if (!entry || !mcp.approve(name)) return false
       // ★ Persisting is this layer's job (src/mcp shouldn't know which file permissions
       //   live in). It goes the "don't ask again" way: separated per workspace, allow only
-      rememberApprovals(root, [{ permission: MCP_SERVER_PERMISSION, pattern: name, action: "allow" }])
+      mcpTrusted.add(serverApproval(entry))
+      save(() => rememberApprovals(root, [{ permission: MCP_SERVER_PERMISSION, pattern: serverApproval(entry), action: "allow" }]))
       return true
     },
     ...(continued ? { continued } : {}),

@@ -71,7 +71,7 @@ export const MemoryTool: ToolDef<Args> = {
     // It only touches that one directory in the workspace, and names go through
     // normalization — path separators in the argument can't get out. So what is asked
     // here is whether "memory" as such is allowed, not whether some path is allowed
-    await ctx.ask({ permission: "memory", patterns: ["*"] })
+    await ctx.ask({ permission: "memory", patterns: ["*"], metadata: { action: args.action } })
 
     const dir = join(ctx.root, MEMORY_DIR)
 

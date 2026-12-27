@@ -41,9 +41,9 @@ test("noninteractive approval failure reaches the model as unavailable without r
     expect(existsSync(join(root, "marker"))).toBe(false)
     expect(bodies).toHaveLength(2)
     const result = bodies[1].messages.find((message: any) => message.role === "tool").content
-    expect(result).toContain("Approval unavailable for bash")
-    expect(result).toContain("no interactive input")
+    expect(result).toContain("Permission denied: bash on")
+    expect(result).toContain("nobody can give it in this run")
     expect(result).toContain("This is not a user rejection")
-    expect(result).not.toContain("The user rejected this action")
+    expect(result).not.toContain("the user rejected")
   } finally { await server.stop(true); rmSync(dir, { recursive: true, force: true }) }
 }, 20_000)

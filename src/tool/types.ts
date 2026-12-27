@@ -165,6 +165,13 @@ export type Answer =
    */
   | { kind: "back" }
 
+export type PlanDecision =
+  /** Plan mode isn't on */
+  | { kind: "off" }
+  /** Plan mode is over; `mode` is the one that holds now */
+  | { kind: "approved"; mode: string }
+  | { kind: "rejected"; comment?: string }
+
 export interface ToolContext {
   runtime?(): import("../security/runtime.ts").RuntimeSnapshot
   ssh?(input: import("../security/ssh.ts").SshRequest, signal: AbortSignal, onProgress: (text: string) => void): Promise<import("../security/ssh.ts").SshResult>
@@ -237,6 +244,18 @@ export interface ToolContext {
    */
   history?(): import("../session/schema.ts").MessageWithParts[]
   /**
+   * Show the user a plan and ask to begin (see tool/exit-plan.ts). Not wired = there is nobody
+   * who could approve one on this path.
+   */
+  exitPlan?(plan: string): Promise<PlanDecision>
+  /**
+   * May this file (absolute path) be read without a question? False when a rule forbids it or
+   * it may hold secrets. For tools that go through many files, which skip such a file and name
+   * it: one `.env` used to be enough to refuse a whole search. Not wired = only the built-in
+   * list of secret names decides.
+   */
+  mayRead?(path: string): boolean
+  /**
    * To be called with the absolute path right before a tool changes a file, so the change can
    * be undone (see session/checkpoint.ts). Not wired = nothing keeps copies on this path.
    */
@@ -248,12 +267,6 @@ export interface ToolContext {
    * Absent = every tool is in the list. Texts that name a tool go through callHint
    */
   declares?(id: string): boolean
-  /**
-   * Whether the rules let this file (absolute path) be read without a question. For tools
-   * that look at many files: they leave the others out instead of asking for each one.
-   * Absent = only the built-in list of secret names decides
-   */
-  mayRead?(path: string): boolean
   /** ToolResult.images reach the model on this path. Absent = it gets the text only */
   images?: boolean
   /** Push intermediate progress to the UI (never enters the model's context). */
@@ -393,29 +406,51 @@ export interface ToolDef<Args = unknown> {
   execute(args: Args, ctx: ToolContext): Promise<ToolResult>
 }
 
+/** Who can answer a question in this run: the user, only the agent that sent this one, or nobody */
+export type Answerer = "user" | "main" | "nobody"
+
 /**
  * Thrown when permission is denied, so the layer above can tell "the user rejected it"
  * from "the tool itself failed".
  *
- * ★ The pointer in the last sentence is **deliberate**: this moment is exactly when the
- *   model most needs alfa-permissions — it has hit a wall, and the user's next question is
- *   most likely "why did it ask me" or "how do I make it stop asking". And this is
- *   precisely when it is least likely to open that skill: it has just been handed an
- *   explanation that looks complete. A sentence saying "the part you think you know is
- *   elsewhere" is worth these dozen-odd tokens, and it only shows up on a denial.
+ * ⚠ The message reaches the model and starts with "Permission denied" or "Blocked": hosts
+ *   sort tool errors by these words. What to do next depends on who can answer. A subagent
+ *   told to ask the user looks for a tool it doesn't have.
  */
 export class PermissionDeniedError extends Error {
   readonly permission: string
   readonly pattern: string
-  constructor(permission: string, pattern: string, reason?: string) {
-    super(
-      reason ??
-        `Permission denied: ${permission} on "${pattern}". The user rejected this action. Do not retry the same action; ask the user what to do instead. If they want to change what gets asked, open the \`alfa-permissions\` skill rather than guessing at the settings.`,
-    )
+  readonly who: Answerer
+  /** What the user said along with the no. A front end throws the error itself to hand it over */
+  readonly comment?: string
+  constructor(permission: string, pattern: string, reason?: string, options: { who?: Answerer; comment?: string } = {}) {
+    const who = options.who ?? "user"
+    super(reason ?? (who === "nobody" ? unanswered(permission, pattern) : rejected(permission, pattern, who, options.comment)))
     this.name = "PermissionDeniedError"
     this.permission = permission
     this.pattern = pattern
+    this.who = who
+    if (options.comment) this.comment = options.comment
   }
+}
+
+/** The model wrote it and still has it; a command can be a whole file */
+export function brief(target: string): string {
+  const line = target.split("\n")[0]!
+  return line.length > 200 || line !== target ? `${line.slice(0, 200)}…` : line
+}
+
+function rejected(permission: string, pattern: string, who: Answerer, comment: string | undefined): string {
+  return `Permission denied: the user rejected ${permission} on "${brief(pattern)}". It did not run. ` +
+    (comment ? `The user says: ${comment} ` : "") +
+    "Do not retry it or get the same effect another way. Go on with what does not need it, " +
+    (who === "main" ? "and say in your report what is missing." : "or ask the user what they want instead.")
+}
+
+/** @param why One more sentence, after "It did not run." */
+export function unanswered(permission: string, pattern: string, why?: string): string {
+  return `Permission denied: ${permission} on "${brief(pattern)}" needs approval, and nobody can give it in this run. It did not run${why ? `. ${why} Every` : ", and every"} other way to the same effect is denied too. ` +
+    "This is not a user rejection. Finish what does not need it, and say in your answer what you left out and why."
 }
 
 /**

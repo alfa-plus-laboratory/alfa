@@ -10,7 +10,7 @@ import { statSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import { authorizePath, within } from "../fs/guard.ts"
 import { escapePattern, grep, skippedFolders } from "../fs/ripgrep.ts"
-import { isSecretName } from "../fs/secret-files.ts"
+import { hasSecretName } from "../permission/auto/secrets.ts"
 import { workspacePattern } from "../permission/pattern.ts"
 import { resultTokens } from "./fit.ts"
 import { limitsOf } from "./present.ts"
@@ -49,9 +49,9 @@ export const GrepTool: ToolDef<Args> = {
 
   async execute(args, ctx) {
     if (!args.pattern) throw new Error("pattern is required")
-    await ctx.ask({ permission: "grep", patterns: [args.pattern] })
-
     const target = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
+    await ctx.ask({ permission: "grep", patterns: [args.pattern], metadata: { path: target } })
+
     let folder = target, file: string | undefined
     try {
       if (!statSync(target).isDirectory()) [folder, file] = [dirname(target), basename(target)]
@@ -63,7 +63,7 @@ export const GrepTool: ToolDef<Args> = {
     const show = (path: string) => displayed(join(folder, path), ctx)
     const skip = (path: string) => {
       const absolute = join(folder, path)
-      return isSecretName(file ? workspacePattern(absolute, ctx.root) : path) || ctx.mayRead?.(absolute) === false
+      return ctx.mayRead ? !ctx.mayRead(absolute) : hasSecretName(file ? workspacePattern(absolute, ctx.root) : path)
     }
     const result = file && skip(file)
       ? { matches: [], truncated: false, skipped: [file], skippedCount: 1, engine: "ripgrep" as const }
@@ -99,7 +99,7 @@ export const GrepTool: ToolDef<Args> = {
     if (truncated) notes.push(`(first ${shown} matches, there are more: narrow the pattern, path or include)`)
     if (result.skippedCount > 0) {
       const more = result.skippedCount - result.skipped.length
-      notes.push(`(not searched, because they may hold secrets: ${result.skipped.map(show).join(", ")}${more > 0 ? ` and ${more} more` : ""}; read on one of them asks the user)`)
+      notes.push(`(not searched, because they may hold secrets or a rule closes them: ${result.skipped.map(show).join(", ")}${more > 0 ? ` and ${more} more` : ""}; if you need one, call read on it)`)
     }
     if (result.incomplete) notes.push(`(the search is not complete: ${result.incomplete})`)
     const folders = shown === 0 && !file ? skippedFolders(folder) : []
