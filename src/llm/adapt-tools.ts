@@ -85,8 +85,12 @@ export function adaptTools(options: AdaptOptions): ToolSet {
       }
       return [def.id, tool({
         description,
-        // MCP schemas bypass the lossy zod round trip; see rawSchema in tool/types.ts.
-        inputSchema: def.rawSchema !== undefined ? (jsonSchema(def.rawSchema as never) as never) : (def.parameters as never),
+        // MCP schemas bypass the lossy zod round trip, and our own go out trimmed
+        // (tool/schema.ts). Either way `parameters` is what the arguments are checked with.
+        inputSchema: def.rawSchema === undefined ? (def.parameters as never) : (jsonSchema(def.rawSchema as never, { validate: (value) => {
+          const parsed = def.parameters.safeParse(value)
+          return parsed.success ? { success: true, value: parsed.data } : { success: false, error: parsed.error }
+        } }) as never),
         execute,
       })] as const
     })

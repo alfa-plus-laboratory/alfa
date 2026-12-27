@@ -269,7 +269,11 @@ function assistantContent(parts: Part[], keepReasoning: boolean, keepResponses: 
         // provider. Call and result must be dropped **together**; the tools filter above is
         // kept in sync with this.
         if (part.state.status === "pending") break
-        content.push({ type: "tool-call", callID: part.callID, tool: part.tool, input: part.state.input })
+        content.push({
+          type: "tool-call", callID: part.callID,
+          // As the model wrote it: the name in `tool` isn't declared in this request
+          ...(part.via ? { tool: part.via, input: { name: part.tool, arguments: part.state.input } } : { tool: part.tool, input: part.state.input }),
+        })
         break
       default:
         // step-start / step-finish / file don't go into the model's context
@@ -280,7 +284,7 @@ function assistantContent(parts: Part[], keepReasoning: boolean, keepResponses: 
 }
 
 function toolResult(part: ToolPart): LLMToolResult {
-  const base = { callID: part.callID, tool: part.tool }
+  const base = { callID: part.callID, tool: part.via ?? part.tool }
   switch (part.state.status) {
     case "completed":
       return { ...base, output: part.state.output }

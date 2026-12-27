@@ -85,6 +85,10 @@ export interface ModelInfo {
    * all of it, for models trained to have it. Absent = "loop".
    */
   keepReasoning?: "loop" | "all"
+  /** Runs on the user's own hardware */
+  local?: boolean
+  /** Requests the server works on at once. Absent = it didn't say */
+  slots?: number
 }
 
 /**
@@ -218,6 +222,11 @@ export interface LLMRequest {
   thinking?: boolean
   /** Unset = send nothing, the provider's default applies. See ReasoningEffort */
   effort?: ReasoningEffort
+  /**
+   * Asked when the model calls a tool this request doesn't declare. Returns the declared call
+   * that means the same, e.g. the one tool that runs all the deferred ones.
+   */
+  redirectTool?(call: { tool: string; input: unknown }): { tool: string; input: unknown } | undefined
   abortSignal: AbortSignal
 }
 

@@ -108,6 +108,11 @@ export const ToolPartSchema = z.object({
   /** The provider's toolCallId; used to pair up tool_result when replaying. */
   callID: z.string(),
   tool: z.string(),
+  /**
+   * The tool the model really named, when `tool` was run through it (tool/more_tools.ts).
+   * Everybody who shows or judges the call sees `tool`; only the replay needs this.
+   */
+  via: z.string().optional(),
   state: ToolStateSchema,
 })
 
