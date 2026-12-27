@@ -6,11 +6,12 @@ import { z } from "zod"
 import type { ToolDef } from "./types.ts"
 export const EnvironmentTool: ToolDef<Record<string, never>> = {
   id: "environment",
-  description: "Report this run's actual sandbox backend, permission mode, authorized paths, writable temporary directory, SSH capability and supported configuration controls. Call before answering questions about current runtime permissions or diagnosing a local execution restriction; grants can change during the session. Tool approval does not grant filesystem paths or disable the OS sandbox. This does not probe network connectivity or expose credentials.",
+  description: "Shows what this alfa process may do right now: permission mode, sandbox, folders open to you, temporary directory, SSH access, config file paths, and the commands with which the user changes them. Call it before you answer a question about any of these or blame one of them for a failure: they can change during the session, and other agents work differently. It does not test the network.",
+  compact: { description: "Shows the permission mode, sandbox, open folders, temporary directory and config paths of this run. Call it before you answer a question about them." },
   parameters: z.object({}),
   async execute(_args, ctx) {
     await ctx.ask({ permission: "environment", patterns: ["*"] })
     const state = ctx.runtime?.()
-    return { output: state ? JSON.stringify(state, null, 2) : "Runtime reporting is unavailable in this host. Do not guess settings or sandbox controls.", metadata: { truncated: false, available: !!state } }
+    return { output: state ? JSON.stringify(state, null, 2) : "This run does not report its settings. Say that you cannot see them; do not guess.", metadata: { truncated: false, available: !!state } }
   },
 }

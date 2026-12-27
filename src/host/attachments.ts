@@ -50,6 +50,9 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { homedir, tmpdir } from "node:os"
 import { basename, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { imageType as sniff } from "../fs/binary.ts"
+
+export { sniff }
 
 /** One attached image, ready to be stored as a file part */
 export interface ImageFile {
@@ -204,16 +207,6 @@ function resolvePath(raw: string, cwd: string, home: string): string | undefined
   }
   if (raw === "~" || raw.startsWith("~/")) return join(home, raw.slice(2))
   return isAbsolute(raw) ? raw : resolve(cwd, raw)
-}
-
-/** Media type from the first bytes. undefined = not one of the four the providers take */
-export function sniff(bytes: Uint8Array): string | undefined {
-  const ascii = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to))
-  if (bytes[0] === 0x89 && ascii(1, 4) === "PNG") return "image/png"
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg"
-  if (ascii(0, 4) === "GIF8") return "image/gif"
-  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp"
-  return undefined
 }
 
 /** macOS only. `-Z` keeps the aspect ratio and never enlarges */

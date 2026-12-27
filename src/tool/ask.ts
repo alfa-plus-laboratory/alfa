@@ -63,62 +63,61 @@ const Parameters = z.object({
   questions: z
     .array(
       z.object({
-        question: z
-          .string()
-          .describe('The question, as one sentence. e.g. "Which database should the new service use?"'),
+        question: z.string().describe("The question in one sentence"),
         options: z
           .array(
             z.object({
-              label: z.string().describe("The answer itself, a few words. This is what comes back to you."),
-              description: z
-                .string()
-                .optional()
-                .describe("One line: what picking this means, or what it costs. Omit it rather than padding."),
-              recommended: z
-                .boolean()
-                .optional()
-                .describe("True on the one option you would pick yourself. At most one; it is shown first, marked, and Enter picks it."),
+              label: z.string().describe("The answer in a few words. This text comes back to you."),
+              description: z.string().optional().describe("One line: what choosing it means or costs"),
+              recommended: z.boolean().optional().describe("true for the one you would choose; say why in its description"),
             }),
           )
-          .describe(`Between 2 and ${MAX_OPTIONS} options, best first.`),
-        multiple: z
-          .boolean()
-          .optional()
-          .describe("True if the user may pick several. Default false (exactly one)."),
+          .describe(`2 to ${MAX_OPTIONS} answers, best first`),
+        multiple: z.boolean().optional().describe("true if several answers may be chosen"),
       }),
     )
-    .describe(
-      `1 to ${MAX_QUESTIONS} questions, asked one after another in a single interruption. ` +
-        `Only batch questions that are independent of each other.`,
-    ),
+    .describe(`1 to ${MAX_QUESTIONS} questions that do not depend on each other`),
+})
+
+const CompactParameters = z.object({
+  questions: z.array(
+    z.object({
+      question: z.string().describe("One sentence"),
+      options: z
+        .array(
+          z.object({
+            label: z.string().describe("The answer in a few words"),
+            description: z.string().optional().describe("What it means or costs"),
+            recommended: z.boolean().optional().describe("true for your own choice"),
+          }),
+        )
+        .describe(`2 to ${MAX_OPTIONS} real answers, best first`),
+      multiple: z.boolean().optional().describe("true if several may be chosen"),
+    }),
+  ),
 })
 
 type Args = z.infer<typeof Parameters>
 
 const DESCRIPTION = `Asks the user up to ${MAX_QUESTIONS} multiple-choice questions and waits for the answers.
 
-Use it when you are at a fork you cannot resolve from the code or the request, and picking wrong would waste real work: which of two designs to follow, which of three files they meant, whether to include something with a cost. The user answers with one keypress each, and you keep going in the same turn.
+Use it when the answer changes the result and neither the code nor the conversation gives it: which of two designs, which of three files, whether to add something that costs money. Use it also when a blocked or irreversible step is really needed: say what it does and what could go wrong.
+Do not use it for what you can look up, for "shall I continue?", or to get approval for a call that was not blocked.
 
-Ask everything you need in ONE call. Each separate call is another round trip that resends the whole conversation, so three calls cost three times the history for three keypresses.
-
-Do NOT use it for:
-- Anything you can answer yourself by reading the repository. Go read it.
-- Permission to do something. That has its own path; just do the thing and the user will be asked if it needs approving.
-- "Shall I continue?" / "Does this look right?" — say what you did and continue.
-- A question with no real options, or where every option is the same to the user.
-
-Usage rules:
-- Batch only questions that are INDEPENDENT. If the answer to one decides whether another matters — or changes its options — ask that one alone and come back with the rest. Answering a question that turned out to be moot is worse than a second call.
-- Order them the way you would say them out loud: the most consequential first.
-- ${MAX_OPTIONS} options per question at most, and each must be a real answer, not a placeholder like "other" — the user always has a free-text choice of their own.
-- If you would pick one yourself, mark it \`recommended\` and say why in its description: a person deciding fast wants your call, not only the menu. Skip it when you honestly have no preference.
-- The user may type something else entirely, or dismiss a question. Both come back to you as such: a typed answer outranks the options you offered, and a dismissed question means move on with your best judgement, not ask again.
-- In a non-interactive run (piped input, -p) there is nobody to answer. You will be told so; decide yourself and state the assumption you made.`
+- Put independent questions into one call, the most important first. If one answer decides whether another question matters, ask that one alone.
+- Give each question 2 to ${MAX_OPTIONS} real answers. The user can always type something else, so "other" is not an option.
+- What the user types counts more than your options. If they dismiss a question, use your best judgement, say what you chose, and do not ask it again; a dismissed question is not a yes.`
 
 export const AskTool: ToolDef<Args> = {
   id: "ask",
   description: DESCRIPTION,
   parameters: Parameters,
+  compact: {
+    description: `Asks the user up to ${MAX_QUESTIONS} multiple-choice questions and waits. Use it when the answer changes the result and neither the code nor the request gives it, or when a blocked step is really needed. Do not ask for approval of a call that was not blocked.`,
+    parameters: CompactParameters,
+  },
+  catalog: "ask(questions): ask the user",
+  compactFrom: 64_000,
 
   async execute(args, ctx) {
     const asked = (args.questions ?? []).slice(0, MAX_QUESTIONS).map((raw) => ({
@@ -205,17 +204,17 @@ export const AskTool: ToolDef<Args> = {
 
     return {
       output: [
-        answers.length === 1 ? "The user answered:" : `The user answered ${answers.length} questions:`,
+        "The user answered:",
         "",
         ...answers.map((each) => renderAnswer(each.question, each.answer, each.index + 1, asked.length)),
         ...(answers.some((each) => each.answer.kind === "typed")
-          ? ["", "An answer in their own words is an instruction: it replaces the options you offered for that question."]
+          ? ["", "What the user typed is an instruction: it replaces the options you offered."]
           : []),
         ...(answers.some((each) => each.answer.kind === "cancelled")
           ? [
               "",
-              "A dismissed question means: do not ask it again. Continue with the most reasonable option and " +
-                "say which one you took and why.",
+              "Do not ask a dismissed question again. Take the most reasonable option and say which one you took. " +
+                "For a denied or blocked step, a dismissed question is not a yes.",
             ]
           : []),
       ].join("\n"),
@@ -265,10 +264,13 @@ function unavailable(questions: string[]): {
   metadata: { truncated: boolean; answered: boolean; unavailable: boolean }
 } {
   return {
-    output:
-      `There is nobody to answer this run (non-interactive: piped input, -p, or no terminal).\n` +
-      `Decide it yourself, do the work, and state plainly which way you went and what you assumed.\n` +
-      `Unanswered:\n${questions.map((question) => `- ${question}`).join("\n")}`,
+    output: [
+      "Nobody can answer in this run, and no answer is not a yes.",
+      "- A question about how to do the work: choose the most reasonable option and name it in your final answer.",
+      "- A question about a denied or blocked call, or about a step that cannot be undone: leave that step out, finish the rest, and say what you left out.",
+      "Not answered:",
+      ...questions.map((question) => `- ${question}`),
+    ].join("\n"),
     title: "nobody to ask",
     metadata: { truncated: false, answered: false, unavailable: true },
   }

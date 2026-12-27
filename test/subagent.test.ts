@@ -799,8 +799,7 @@ describe("job tool manages both processes and subagents", () => {
     expect(Date.now() - started).toBeLessThan(1_000)
     // and it must be told the wait didn't happen — otherwise it thinks it waited, and so
     // waits again
-    expect(result.output).toContain("wait does not apply to a subagent")
-    expect(result.output).toMatch(/delivered to you/i)
+    expect(result.output).toContain("wait works only for commands. The subagent's report comes to you as a message")
     await h.agents.killAll()
   })
 
@@ -811,14 +810,14 @@ describe("job tool manages both processes and subagents", () => {
     // in the change above
     await expect(
       JobTool.execute({ action: "output", id: "dev", wait: 1 }, context(h.agents)),
-    ).rejects.toThrow(/No background job named/)
+    ).rejects.toThrow(/There is no job "dev"/)
     expect(Date.now() - started).toBeLessThan(1_000)
   })
 
   test("a name nobody knows gets an actionable message", async () => {
     const h = harness()
     await expect(JobTool.execute({ action: "output", id: "ghost" }, context(h.agents))).rejects.toThrow(
-      /No background job named/,
+      /There is no job "ghost"\. You have: none\./,
     )
   })
 
@@ -866,8 +865,8 @@ describe("task tool", () => {
    */
   test("the description carries its own guidance instead of sending the model to a skill", () => {
     expect(TaskTool.description).not.toContain("alfa-subagents")
-    // where a chained answer goes is the one thing the after parameter can't say
-    expect(TaskTool.description).toContain("delivers its answer to that one, not to you")
+    // Now said where it is needed, on the parameter itself
+    expect((TaskTool.parameters as unknown as { shape: { after: { description?: string } } }).shape.after.description).toContain("delivers its answer to that one, not to you")
   })
 
   /**
@@ -877,7 +876,7 @@ describe("task tool", () => {
    *   the instruction and the absence of the cost line.
    */
   test("following up is presented as the ordinary way to continue, with no cost warning", () => {
-    expect(TaskTool.description).toContain("when the user wants to continue with one, message it.")
+    expect(TaskTool.description).toContain("To continue with a finished subagent, send it a `message`: it still knows everything it did.")
     expect(TaskTool.description).not.toMatch(/re-sends?/)
   })
 
@@ -902,8 +901,7 @@ describe("task tool", () => {
       context(h.agents),
     )
     expect(result.output).toContain("is working on")
-    expect(result.output).toMatch(/delivered to you/i)
-    expect(result.output).toMatch(/do not poll/i)
+    expect(result.output).toContain("Its report arrives as a message; do not poll for it.")
     expect(result.metadata["started"]).toBe(true)
     await h.agents.killAll()
   })
@@ -933,7 +931,7 @@ describe("task tool", () => {
       context(h.agents),
     )
     expect(result.metadata["queued"]).toBe(true)
-    expect(result.output).toContain("waiting for scout")
+    expect(result.output).toContain("when scout has finished, with its report in its brief")
     // ★ This sentence must be there: without it, the model sees the job sitting still and
     //   goes `job output` fishing on a job that hasn't done anything yet, or just does the
     //   work over again itself
@@ -945,7 +943,7 @@ describe("task tool", () => {
   //   the model choose between them
   test("task only starts: there is no resume parameter any more", () => {
     expect(Object.keys((TaskTool.parameters as unknown as { shape: object }).shape)).not.toContain("resume")
-    expect(TaskTool.description).toContain("`message` to it wakes it")
+    expect(TaskTool.description).toContain("send it a `message`")
   })
 
   test("a host that can't start subagents says so, so the model does the work itself", async () => {

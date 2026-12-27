@@ -443,17 +443,6 @@ describe("tool calls", () => {
     await reply([call("far_away", { x: 1 }), finish("tool_calls")], { redirectTool })
     expect(ran).toEqual([{ text: 'far_away {"x":1}' }])
   })
-
-  test("the compact profile shows the short text and parameters, the full one the long", async () => {
-    const shown = async (profile: "full" | "compact") => {
-      const { url, bodies } = serve({})
-      await drain(stream(registryFor({ url }, { models: { m: { profile } } }), withNote()))
-      const { description, parameters } = bodies[0].tools[0].function
-      return [description, Object.keys(parameters.properties)]
-    }
-    expect(await shown("compact")).toEqual(["Short.", ["text"]])
-    expect(await shown("full")).toEqual(["The long description.", ["text", "times"]])
-  })
 })
 
 describe("history on the wire", () => {

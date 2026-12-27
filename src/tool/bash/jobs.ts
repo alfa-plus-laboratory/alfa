@@ -44,7 +44,7 @@ import {
   type JobReader,
   type JobSnapshot,
 } from "../background.ts"
-import { killGroup, type KillOutcome } from "./kill.ts"
+import { groupAlive, killGroup, type KillOutcome } from "./kill.ts"
 import { OutputCollector } from "./output.ts"
 
 export type { JobSnapshot }
@@ -64,6 +64,10 @@ const SETTLE_MS = 500
  * decides whether that sentence is accurate
  */
 const KILL_SETTLE_MS = 1_000
+/** How long the output may still arrive after the shell has ended */
+const DRAIN_MS = 300
+/** How often to look whether processes without a shell are still there; nothing reports their end */
+const WATCH_MS = 500
 /** Max chars kept in memory per job. The collector still spills the full output to disk */
 const MAX_KEEP_CHARS = 200_000
 
@@ -73,6 +77,12 @@ interface Job {
   workdir: string
   owner?: string
   proc: ChildProcess
+  /**
+   * The shell has ended and what it started has not. Its end then has to be looked for, and
+   * killing goes to the group (see kill.ts)
+   */
+  left: boolean
+  watch?: ReturnType<typeof setInterval>
   collector: OutputCollector
   /** All output produced so far (bounded by the collector's ring buffer cap) */
   seen: string
@@ -109,18 +119,16 @@ export function setJobObserver(fn: JobObserver | undefined): void {
 }
 
 export class TooManyJobsError extends Error {
-  constructor() {
-    super(
-      `Too many background jobs already running (${MAX_JOBS}). ` +
-        `Stop one with the job tool (action "kill") before starting another.`,
-    )
+  /** @param hint how the model reaches the job tool (see tool/hint.ts) */
+  constructor(names: string[], hint = "`job`") {
+    super(`Not started: ${MAX_JOBS} background commands are running, and that is the limit: ${names.join(", ")}. Stop one first with ${hint}, action kill.`)
     this.name = "TooManyJobsError"
   }
 }
 
 export class UnknownJobError extends Error {
-  constructor(id: string) {
-    super(`No background job named "${id}". Use the job tool with action "list" to see the names.`)
+  constructor(id: string, known: string[] = [...jobs.keys()]) {
+    super(`There is no job "${id}". You have: ${known.length > 0 ? known.join(", ") : "none"}.`)
     this.name = "UnknownJobError"
   }
 }
@@ -130,8 +138,12 @@ export interface StartInput {
   workdir: string
   /** The same shell the foreground path resolved (see env/shell.ts) */
   shell: Shell
+  /** What bash gives a command in the foreground. Two sets of variables would make a server fail that works in front */
+  env?: Record<string, string>
   /** Which subagent started it. Omitted if the main agent did; see JobSnapshot.owner */
   owner?: string
+  /** See TooManyJobsError */
+  hint?: string
 }
 
 export type StartResult =
@@ -149,10 +161,9 @@ export type StartResult =
   | { kind: "exited"; job: JobSnapshot; output: string }
 
 export async function start(input: StartInput): Promise<StartResult> {
-  if (running().length >= MAX_JOBS) throw new TooManyJobsError()
+  if (running().length >= MAX_JOBS) throw new TooManyJobsError(running().map((job) => job.id), input.hint)
 
-  const id = nameFor(input.command)
-  const { env } = buildChildEnv()
+  const env = input.env ?? buildChildEnv().env
   const proc = spawn(input.shell.file, input.shell.argsFor(input.command), {
     cwd: input.workdir,
     env: { ...env, ...input.shell.env },
@@ -165,54 +176,29 @@ export async function start(input: StartInput): Promise<StartResult> {
     windowsHide: true,
   })
 
-  const job: Job = {
-    id,
-    command: input.command,
-    workdir: input.workdir,
-    ...(input.owner ? { owner: input.owner } : {}),
-    proc,
-    collector: new OutputCollector(`job_${id}`),
-    seen: "",
-    cursor: 0,
-    userCursor: 0,
-    status: "running",
-    startedAt: Date.now(),
-    waiters: [],
-    exitWaiters: [],
-  }
-  jobs.set(id, job)
-
+  const job = enter(input, proc)
   // ★ One decoder per stream; see util/decode.ts for why
-  const pump = (decode: (chunk: Buffer | string) => string) => (chunk: Buffer) => {
-    const text = decode(chunk)
-    job.collector.push(text)
-    job.seen += text
-    // The memory cap is on the same order as the collector's ring buffer. Past it, cut
-    // from the front and move the cursor along — otherwise the cut part would count as
-    // "already read", when in fact nobody ever saw it
-    if (job.seen.length > MAX_KEEP_CHARS) {
-      const over = job.seen.length - MAX_KEEP_CHARS
-      job.seen = job.seen.slice(over)
-      job.cursor = Math.max(0, job.cursor - over)
-      job.userCursor = Math.max(0, job.userCursor - over)
-    }
-    wake(job)
-  }
-  proc.stdout?.on("data", pump(streamDecoder()))
-  proc.stderr?.on("data", pump(streamDecoder()))
+  proc.stdout?.on("data", pump(job, streamDecoder()))
+  proc.stderr?.on("data", pump(job, streamDecoder()))
 
-  const settle = (code: number | null, signal: NodeJS.Signals | null) => {
-    if (job.status === "exited") return
-    job.status = "exited"
-    job.endedAt = Date.now()
-    job.exit = code
-    if (signal) job.signal = signal
-    wake(job)
-    observer?.({ kind: "exited", job: snapshot(job) })
-  }
-  proc.once("close", settle)
-  // spawn itself failed (shell missing): treat it as an exit; stderr carries the error out
-  proc.once("error", () => settle(null, null))
+  // ⚠ Not "close": that waits for everybody who holds the output, and `server &` in a
+  //   background command holds it for as long as it runs. Its job said "running" and could
+  //   not be stopped
+  const closed = new Promise<false>((resolve) => proc.once("close", () => resolve(false)))
+  proc.once("exit", (code, signal) => {
+    void Promise.race([closed, delay(DRAIN_MS).then(() => true)]).then((held) => {
+      // How the ones left behind end is for nobody to see, so the shell's 0 isn't their result
+      if (input.shell.detached && groupAlive(proc.pid!)) watchLeft(job, () => settle(job, code || undefined, signal))
+      // Without process groups (Windows) an open output is the only sign that something runs
+      else if (held && !input.shell.detached) void closed.then(() => settle(job, code, signal))
+      else settle(job, code, signal)
+    })
+  })
+  // spawn itself failed (shell missing): treat it as an exit, and say why
+  proc.once("error", (error) => {
+    receive(job, `Could not start: ${error.message}\n`)
+    settle(job, null, null)
+  })
 
   // ── Wait a moment before replying ──
   await Promise.race([exited(job), delay(SETTLE_MS)])
@@ -222,6 +208,21 @@ export async function start(input: StartInput): Promise<StartResult> {
 
   observer?.({ kind: "started", job: snapshot(job) })
   return { kind: "started", job: snapshot(job), output }
+}
+
+/**
+ * Take over what a finished command left running, such as the server in `server & sleep 1`.
+ *
+ * Without this nobody could read or stop it, and it outlived alfa. There is no limit check:
+ * it runs already, whether it is on the list or not.
+ *
+ * @returns the job, and where the output that still arrives has to go
+ */
+export function adopt(input: { command: string; workdir: string; owner?: string; proc: ChildProcess }): { job: JobSnapshot; push(text: string): void } {
+  const job = enter(input, input.proc)
+  watchLeft(job, () => settle(job, undefined, null))
+  observer?.({ kind: "started", job: snapshot(job) })
+  return { job: snapshot(job), push: (text) => receive(job, text) }
 }
 
 /**
@@ -282,7 +283,7 @@ export async function kill(id: string, reader: JobReader = "model"): Promise<Rea
   const job = jobs.get(id)
   if (!job) throw new UnknownJobError(id)
   let outcome: KillOutcome = { stopped: true }
-  if (job.status === "running") outcome = await killGroup(job.proc)
+  if (job.status === "running") outcome = await stop(job)
   // When killGroup returns, the close event may not have been dispatched yet; wait a
   // moment for settle to finish.
   // ★ One second rather than two hundred ms: this number decides **whether the sentence
@@ -310,12 +311,13 @@ export async function killAll(owner?: string): Promise<number> {
   const alive = [...jobs.values()].filter(
     (job) => job.status === "running" && (owner === undefined || job.owner === owner),
   )
-  await Promise.all(alive.map((job) => killGroup(job.proc)))
+  await Promise.all(alive.map(stop))
   return alive.length
 }
 
 /** Tests only: clear this table (doesn't kill processes; that's up to the caller) */
 export function __resetForTest(): void {
+  for (const job of jobs.values()) clearInterval(job.watch)
   jobs.clear()
   __resetNamesForTest()
   observer = undefined
@@ -347,7 +349,8 @@ export function __resetForTest(): void {
  * are the same column of things, and their names can't be numbered separately.
  */
 export function nameFor(command: string): string {
-  return reserveName(slugName(pick(command)))
+  // `cd app && npm run dev` is about dev. Every call starts in the workspace, so this is common
+  return reserveName(slugName(pick(command.replace(/^\s*(?:(?:cd|pushd)\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+/, ""))))
 }
 
 /** These run other things — they aren't the point themselves; the word after them is */
@@ -397,6 +400,73 @@ function bare(token: string): string {
 
 // ─────────────────────────────────────────────── internals
 
+/** A record in the table, before any output */
+function enter(input: { command: string; workdir: string; owner?: string }, proc: ChildProcess): Job {
+  const id = nameFor(input.command)
+  const job: Job = {
+    id,
+    command: input.command,
+    workdir: input.workdir,
+    ...(input.owner ? { owner: input.owner } : {}),
+    proc,
+    left: false,
+    // A host shows the output while it runs, so the file is there from the start
+    collector: new OutputCollector(`job_${id}`, { follow: true }),
+    seen: "",
+    cursor: 0,
+    userCursor: 0,
+    status: "running",
+    startedAt: Date.now(),
+    waiters: [],
+    exitWaiters: [],
+  }
+  jobs.set(id, job)
+  return job
+}
+
+function pump(job: Job, decode: (chunk: Buffer | string) => string): (chunk: Buffer) => void {
+  return (chunk) => receive(job, decode(chunk))
+}
+
+function receive(job: Job, text: string): void {
+  job.collector.push(text)
+  job.seen += text
+  // Past the cap, cut from the front and move the cursors along — otherwise the cut part
+  // would count as "already read", when in fact nobody ever saw it
+  if (job.seen.length > MAX_KEEP_CHARS) {
+    const over = job.seen.length - MAX_KEEP_CHARS
+    job.seen = job.seen.slice(over)
+    job.cursor = Math.max(0, job.cursor - over)
+    job.userCursor = Math.max(0, job.userCursor - over)
+  }
+  wake(job)
+}
+
+async function stop(job: Job): Promise<KillOutcome> {
+  const outcome = await killGroup(job.proc, { left: job.left })
+  // Nothing reports this end, and the next look would be half a second away
+  if (job.left && outcome.stopped) settle(job, undefined, null)
+  return outcome
+}
+
+function watchLeft(job: Job, ended: () => void): void {
+  job.left = true
+  job.watch = setInterval(() => { if (!groupAlive(job.proc.pid!)) ended() }, WATCH_MS)
+  job.watch.unref?.()
+}
+
+function settle(job: Job, code: number | null | undefined, signal: NodeJS.Signals | null): void {
+  if (job.status === "exited") return
+  clearInterval(job.watch)
+  job.status = "exited"
+  job.endedAt = Date.now()
+  if (code !== undefined) job.exit = code
+  if (signal) job.signal = signal
+  void job.collector.finish()
+  wake(job)
+  observer?.({ kind: "exited", job: snapshot(job) })
+}
+
 function running(): Job[] {
   return [...jobs.values()].filter((job) => job.status === "running")
 }
@@ -413,6 +483,7 @@ function snapshot(job: Job): JobSnapshot {
     ...(job.endedAt !== undefined ? { endedAt: job.endedAt } : {}),
     ...(job.exit !== undefined ? { exit: job.exit } : {}),
     ...(job.signal !== undefined ? { signal: job.signal } : {}),
+    ...(job.collector.path !== undefined ? { outputPath: job.collector.path } : {}),
     pending: Math.max(0, job.seen.length - job.cursor),
   }
 }

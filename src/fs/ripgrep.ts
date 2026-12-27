@@ -1,19 +1,25 @@
 /**
- * Content search: spawn the system ripgrep if there is one, otherwise the pure-TS
- * fallback.
+ * Content search: the system's ripgrep if there is one, otherwise the same in TypeScript.
  *
- * Deliberately **not** doing opencode's "if it's missing, download and unpack it from
- * GitHub Releases": a local tool silently going online to fetch a binary on first run is
- * a poor trust posture. If the system has rg, use it (dozens of times faster); if not,
- * use the fallback (slower, but the same results).
+ * Deliberately **not** "if it's missing, download it": a local tool silently going online
+ * to fetch a program on its first run is a poor trust posture.
  *
- * Both paths must produce the same set of {path, line} — an invariant guarded by tests,
- * otherwise the user switches machines and sees the agent's behavior drift.
+ * ★ Both must give the same matches, or the agent behaves differently on another machine.
+ *   Hence the flags (no global ignore files, .gitignore also without a repository, `\r\n`
+ *   as a line end) and the translation of the pattern: ripgrep reads Rust expressions,
+ *   where `(?i)` and `[[:alpha:]]` are ordinary, and JavaScript rejects the one and
+ *   silently misreads the other.
+ *
+ * ★ Neither asks. A question per file that may hold a secret made every search in a
+ *   repository with a `.env` stop for an answer, and fail without one. Such files are left
+ *   out and named, whether or not they contain the pattern: naming only those that do
+ *   would tell, one search at a time, what is in them.
  */
 import { readEnv } from "../env/vars.ts"
 import { readFileSync, statSync } from "node:fs"
-import { isAbsolute, relative, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { isBinaryPath } from "./binary.ts"
+import { DEPENDENCY_DIRS, walk } from "./walk.ts"
 
 export interface Match {
   /** Path relative to cwd */
@@ -25,45 +31,57 @@ export interface Match {
 
 export interface GrepResult {
   matches: Match[]
+  /** There are more matches than `limit` */
   truncated: boolean
-  /** rg exit code 2: some files errored (permissions etc.); results so far remain valid */
-  partial: boolean
+  /** Left out because `skip` said so. At most MAX_NAMED of them; skippedCount counts all */
+  skipped: string[]
+  skippedCount: number
+  /** What else kept the search from being complete, in words for the model */
+  incomplete?: string
   engine: "ripgrep" | "fallback"
 }
 
 export interface GrepOptions {
-  authorizeFile?(path: string): Promise<boolean>
   cwd: string
+  /** Only this file, relative to cwd */
+  file?: string
   pattern: string
   include?: string
   limit: number
+  /** Characters shown of one line, taken around the match */
+  lineChars?: number
+  /** Whether a file (relative to cwd) is left out */
+  skip?(path: string): boolean
   signal?: AbortSignal
 }
 
-const MAX_LINE_TEXT = 2000
-const MAX_JSON_LINE_BYTES = 64 * 1024
-/** Size threshold above which the fallback path skips a file */
+const DEFAULT_LINE_CHARS = 2000
+/** A match event longer than this belongs to generated data; there is nothing to read in it */
+const MAX_EVENT_CHARS = 4 * 1024 * 1024
+/** The fallback reads a file whole, so it leaves larger ones to ripgrep */
 const FALLBACK_MAX_FILE_BYTES = 5 * 1024 * 1024
+const MAX_NAMED = 10
+/** Long enough for any project; what takes longer is a search of a whole disk */
+const TIME_LIMIT_MS = 30_000
 
 export class InvalidPatternError extends Error {
   constructor(pattern: string, detail: string) {
-    super(`Invalid regex pattern ${JSON.stringify(pattern)}: ${detail}`)
+    super(`The pattern ${pattern} is not a valid regular expression: ${detail}. To search for this exact text, use ${escapePattern(pattern)}`)
     this.name = "InvalidPatternError"
   }
 }
 
+export function escapePattern(text: string): string {
+  return text.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&")
+}
+
 /**
- * Unify the include semantics of the two engines.
- *
- * ripgrep's --glob=*.ts matches on basename at **any depth**; Bun.Glob's *.ts matches only
- * at the **top level**. The same argument meaning different things on the two paths = the
- * user switches machines and sees the agent's behavior drift. ripgrep's semantics win
- * (that's also what the model expects): any pattern without a "/" gets "**\/" prepended.
- * After that it's still correct for rg too — "**\/" matches zero or more directory
- * levels.
+ * ripgrep takes a name without a slash at any depth, Bun.Glob only at the top. ripgrep's
+ * way wins; it is also what the model expects.
  */
 export function normalizeIncludeGlob(include: string): string {
-  return include.includes("/") ? include : `**/${include}`
+  const pattern = include.replace(/^\.\//, "")
+  return pattern.includes("/") ? pattern : `**/${pattern}`
 }
 
 let rgPath: string | null | undefined
@@ -81,87 +99,124 @@ export function __resetRipgrepCacheForTest(): void {
 }
 
 export async function grep(options: GrepOptions): Promise<GrepResult> {
-  if (options.authorizeFile) return grepFallback(options)
   const rg = ripgrepPath()
-  return rg ? grepWithRipgrep(rg, options) : grepFallback(options)
+  return (rg ? await grepWithRipgrep(rg, options) : undefined) ?? grepFallback(options)
 }
 
-// ────────────────────────────────────────────── ripgrep path
+// ────────────────────────────────────────────── ripgrep
 
-async function grepWithRipgrep(rg: string, options: GrepOptions): Promise<GrepResult> {
-  const args = [
-    rg,
-    "--no-config", // ignore the user's RIPGREP_CONFIG_PATH, otherwise behavior is unpredictable
-    "--json",
-    "--hidden", // must be able to find .env / .github
-    "--no-messages",
+/** undefined = this ripgrep is too old for the flags, so the other way has to do */
+async function grepWithRipgrep(rg: string, options: GrepOptions): Promise<GrepResult | undefined> {
+  const common = [
+    "--no-config", // or RIPGREP_CONFIG_PATH of the user changes what is found
+    "--hidden", // .github and the like are part of a project
+    "--no-require-git", "--no-ignore-global", "--no-ignore-dot",
+    ...[".git", ...DEPENDENCY_DIRS].map((name) => `--glob=!${name}`),
   ]
-  if (options.include) args.push(`--glob=${normalizeIncludeGlob(options.include)}`)
-  args.push("--glob=!**/.git/**", "--", options.pattern, ".")
+  // ⚠ Not as --glob: a positive glob overrides .gitignore, and `*.log` would then search
+  //   every ignored log. A type narrows without overriding, but knows only file names, so
+  //   a pattern with a folder in it is checked on the results alone
+  const include = options.include === undefined ? undefined : new Bun.Glob(normalizeIncludeGlob(options.include))
+  const name = options.include?.replace(/^(?:\.\/)?\*\*\//, "")
+  if (name && !name.includes("/")) common.push(`--type-add=alfainclude:${name}`, "--type=alfainclude")
 
-  const proc = Bun.spawn(args, {
-    cwd: options.cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-    signal: options.signal,
+  const signal = AbortSignal.any([AbortSignal.timeout(TIME_LIMIT_MS), ...(options.signal ? [options.signal] : [])])
+  const target = options.file ? [`./${options.file}`] : ["."]
+  // Sorted, so that the same search gives the same lines when there are too many of them
+  const search = Bun.spawn([rg, ...common, "--json", "--crlf", "--no-messages", "--sort=path", "--engine=auto", "--", options.pattern, ...target], {
+    cwd: options.cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", signal,
   })
+  const stderr = new Response(search.stderr).text()
+  const leftOut = options.file ? Promise.resolve(emptySkips()) : ripgrepSkips(rg, common, include, options, signal)
 
   const matches: Match[] = []
-  let truncated = false
-
-  const decoder = new TextDecoder()
-  let buffer = ""
-  outer: for await (const chunk of proc.stdout) {
-    buffer += decoder.decode(chunk, { stream: true })
-    let index: number
-    while ((index = buffer.indexOf("\n")) !== -1) {
-      const raw = buffer.slice(0, index)
-      buffer = buffer.slice(index + 1)
-      if (raw.length > MAX_JSON_LINE_BYTES) continue // oversized line: skip rather than crash
-      const match = parseRipgrepLine(raw)
-      if (!match) continue
-      // Take one extra to tell whether the result was truncated
-      if (matches.length >= options.limit) {
-        truncated = true
-        proc.kill()
-        break outer
-      }
-      matches.push(match)
+  let truncated = false, tooLong = false
+  for await (const event of textLines(search.stdout)) {
+    if (event === undefined) { tooLong = true; continue }
+    const match = parseRipgrepLine(event, options.lineChars ?? DEFAULT_LINE_CHARS)
+    if (!match || options.skip?.(match.path) || (include && !options.file && !include.match(match.path))) continue
+    if (matches.length >= options.limit) {
+      truncated = true
+      search.kill()
+      break
     }
+    matches.push(match)
   }
-
-  if (truncated) return { matches, truncated, partial: false, engine: "ripgrep" }
-
-  const code = await proc.exited
-  if (code === 1) return { matches: [], truncated: false, partial: false, engine: "ripgrep" } // no matches
-  if (code === 0) return { matches, truncated: false, partial: false, engine: "ripgrep" }
-  if (code === 2) {
-    const stderr = await new Response(proc.stderr).text()
-    if (/regex parse error|error parsing regex/i.test(stderr)) {
-      throw new InvalidPatternError(options.pattern, stderr.trim().split("\n").at(-1) ?? stderr.trim())
+  const code = await search.exited
+  const skips = await leftOut
+  if (options.signal?.aborted) throw new Error("Search interrupted")
+  const timedOut = signal.aborted
+  // 0 = matches, 1 = none, 2 = an error, with or without matches from the other files
+  if (code === 2 && !truncated && !timedOut) {
+    const message = (await stderr).trim()
+    if (/regex parse error|error parsing regex|PCRE2: error compiling/i.test(message)) {
+      throw new InvalidPatternError(options.pattern, message.split("\n").at(-1)!.replace(/^error: /, ""))
     }
-    return { matches, truncated: false, partial: true, engine: "ripgrep" }
+    if (/unrecognized flag|unexpected argument|invalid value/i.test(message)) return undefined
   }
-  const stderr = await new Response(proc.stderr).text()
-  throw new Error(`ripgrep exited with code ${code}: ${stderr.trim()}`)
+  const incomplete = timedOut ? timeNote() : code === 2 ? "some files could not be read" : tooLong ? "some matches are in lines too long to show" : undefined
+  return { matches, truncated, ...skips, ...(incomplete ? { incomplete } : {}), engine: "ripgrep" }
 }
 
-function parseRipgrepLine(raw: string): Match | undefined {
-  let event: any
+type Skips = Pick<GrepResult, "skipped" | "skippedCount">
+const emptySkips = (): Skips => ({ skipped: [], skippedCount: 0 })
+
+function noteSkip(skips: Skips, path: string): void {
+  skips.skippedCount++
+  if (skips.skipped.length < MAX_NAMED) skips.skipped.push(path)
+}
+
+async function ripgrepSkips(rg: string, common: string[], include: Bun.Glob | undefined, options: GrepOptions, signal: AbortSignal): Promise<Skips> {
+  const skips = emptySkips()
+  if (!options.skip) return skips
+  const list = Bun.spawn([rg, ...common, "--files", "--no-messages", "--sort=path", "--", "."], { cwd: options.cwd, stdin: "ignore", stdout: "pipe", stderr: "ignore", signal })
+  for await (const line of textLines(list.stdout)) {
+    const path = normalizeRelative(line ?? "")
+    if (path && (!include || include.match(path)) && options.skip(path)) noteSkip(skips, path)
+  }
+  return skips
+}
+
+/** Lines of a stream. undefined = one that was too long to keep */
+async function* textLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string | undefined> {
+  const decoder = new TextDecoder()
+  let held: string[] = [], size = 0
+  const finish = (): string | undefined => {
+    const line = size > MAX_EVENT_CHARS ? undefined : held.join("")
+    held = []
+    size = 0
+    return line
+  }
+  const hold = (text: string) => {
+    size += text.length
+    if (size <= MAX_EVENT_CHARS) held.push(text)
+  }
   try {
-    event = JSON.parse(raw)
+    for await (const chunk of stream) {
+      const parts = decoder.decode(chunk, { stream: true }).split("\n")
+      for (const part of parts.slice(0, -1)) {
+        hold(part)
+        yield finish()
+      }
+      hold(parts.at(-1)!)
+    }
+  } catch (error) {
+    // Killed because of the time limit or esc; what was read counts
+    if (!(error instanceof Error) || error.name !== "AbortError") throw error
+  }
+  if (size > 0) yield finish()
+}
+
+function parseRipgrepLine(raw: string, lineChars: number): Match | undefined {
+  if (!raw.startsWith('{"type":"match"')) return undefined
+  try {
+    const { data } = JSON.parse(raw)
+    const path = normalizeRelative(data.path?.text ?? "")
+    if (!path) return undefined
+    const text = String(data.lines?.text ?? Buffer.from(data.lines?.bytes ?? "", "base64").toString("utf8")).replace(/\r?\n$/, "")
+    return { path, line: Number(data.line_number ?? 0), text: clipLine(text, () => Buffer.from(text).subarray(0, data.submatches?.[0]?.start ?? 0).toString("utf8").length, lineChars) }
   } catch {
     return undefined
-  }
-  if (event?.type !== "match") return undefined
-  const data = event.data
-  const path = normalizeRelative(String(data?.path?.text ?? ""))
-  if (!path) return undefined
-  const text = String(data?.lines?.text ?? "").replace(/\r?\n$/, "")
-  return {
-    path,
-    line: Number(data?.line_number ?? 0),
-    text: text.length > MAX_LINE_TEXT ? text.slice(0, MAX_LINE_TEXT) + "..." : text,
   }
 }
 
@@ -169,99 +224,90 @@ function normalizeRelative(path: string): string {
   return path.replaceAll("\\", "/").replace(/^\.\//, "").replace(/^\//, "")
 }
 
-// ────────────────────────────────────────────── pure-TS fallback
+/** The part of a long line around the match; its start alone may not even show why it matched */
+function clipLine(text: string, matchAt: () => number, max: number): string {
+  if (text.length <= max) return text
+  const at = matchAt(), from = at < max * 0.7 ? 0 : Math.min(at - Math.floor(max / 3), text.length - max)
+  return `${from > 0 ? "…" : ""}${text.slice(from, from + max)}${from + max < text.length ? "…" : ""}`
+}
 
-/** A small set of directories, matching ripgrep's default ignores. */
-const IGNORED_DIRS = ["node_modules", ".git", "dist", "build", ".next", ".venv", "__pycache__", "target"]
+function timeNote(): string {
+  return `it was stopped after ${TIME_LIMIT_MS / 1000} seconds`
+}
+
+// ────────────────────────────────────────────── the same in TypeScript
 
 export async function grepFallback(options: GrepOptions): Promise<GrepResult> {
-  let regex: RegExp
-  try {
-    regex = new RegExp(options.pattern)
-  } catch (error) {
-    throw new InvalidPatternError(options.pattern, error instanceof Error ? error.message : String(error))
-  }
-
-  const matches: Match[] = []
-  let truncated = false
-
-  for await (const file of walk(options.cwd, options.include)) {
-    if (options.signal?.aborted) break
+  const regex = toRegExp(options.pattern)
+  const include = options.include === undefined || options.file ? undefined : new Bun.Glob(normalizeIncludeGlob(options.include))
+  const matches: Match[] = [], skips = emptySkips(), started = performance.now()
+  let truncated = false, large = 0, slow = false
+  let paused = started
+  for await (const file of options.file ? [options.file] : walk(options.cwd, { signal: options.signal })) {
+    if (options.signal?.aborted) throw new Error("Search interrupted")
+    if (include && !include.match(file)) continue
+    if (options.skip?.(file)) { noteSkip(skips, file); continue }
+    // The rest of the walk only collects the names above
+    if (truncated || slow) continue
+    const now = performance.now()
+    if (now - started > TIME_LIMIT_MS) { slow = true; continue }
+    if (now - paused > 50) {
+      await new Promise((done) => setImmediate(done))
+      paused = performance.now()
+    }
     const absolute = resolve(options.cwd, file)
     if (isBinaryPath(absolute)) continue
-    if (options.authorizeFile && !await options.authorizeFile(absolute)) continue
-    try {
-      if (statSync(absolute).size > FALLBACK_MAX_FILE_BYTES) continue
-    } catch {
-      continue
-    }
-
     let content: string
     try {
+      if (statSync(absolute).size > FALLBACK_MAX_FILE_BYTES) { large++; continue }
       content = readFileSync(absolute, "utf8")
     } catch {
       continue
     }
     if (content.includes("\u0000")) continue // a binary file the extension check didn't catch
+    if (content.endsWith("\n")) content = content.slice(0, -1)
 
-    const fileLines = content.split("\n")
-    for (let i = 0; i < fileLines.length; i++) {
-      const text = fileLines[i]!.replace(/\r$/, "")
-      if (!regex.test(text)) continue
-      regex.lastIndex = 0 // guard against leftover state from a /g flag
-      if (matches.length >= options.limit) {
-        truncated = true
-        return { matches, truncated, partial: false, engine: "fallback" }
-      }
-      matches.push({
-        path: normalizeRelative(file),
-        line: i + 1,
-        text: text.length > MAX_LINE_TEXT ? text.slice(0, MAX_LINE_TEXT) + "..." : text,
-      })
+    let line = 0
+    for (const raw of content.split("\n")) {
+      line++
+      const text = raw.endsWith("\r") ? raw.slice(0, -1) : raw
+      const hit = regex.exec(text)
+      if (!hit) continue
+      if (matches.length >= options.limit) { truncated = true; break }
+      matches.push({ path: normalizeRelative(file), line, text: clipLine(text, () => hit.index, options.lineChars ?? DEFAULT_LINE_CHARS) })
     }
   }
-
-  return { matches, truncated, partial: false, engine: "fallback" }
+  const incomplete = slow ? timeNote() : large > 0 ? `${large} file${large === 1 ? " is" : "s are"} larger than ${FALLBACK_MAX_FILE_BYTES / 1024 / 1024} MB` : undefined
+  return { matches, truncated, ...skips, ...(incomplete ? { incomplete } : {}), engine: "fallback" }
 }
 
-/**
- * Walk the files under cwd, yielding relative paths.
- *
- * `include` goes through normalizeIncludeGlob (lined up with rg); when `rawPattern` is
- * true it's used as is — the glob tool's pattern is a glob the user/model gave
- * explicitly, and must keep its literal semantics.
- *
- * ★ "under cwd" is **enforced**, not just a description.
- *
- *   Bun.Glob dutifully expands `../` in the pattern: `{ pattern: "../../../../etc/host*" }`
- *   hands back /etc/hosts. On the caller's side searchDir went through the gatekeeper, but
- *   the pattern didn't — so the glob tool could list every repo in the home directory,
- *   and grep's fallback engine (machines without rg) could read the **contents** of files
- *   outside the workspace with `include: "../*.env"`. Both tools are allowed by default,
- *   no prompt at any point.
- *
- *   The test is applied to the **results**, not the pattern text: checking the text for
- *   ".." doesn't stop equivalent spellings. Skip silently rather than throw — results
- *   outside the boundary shouldn't exist in the first place, and aborting the whole
- *   search over them makes no sense; a pattern really aimed outside gets an empty result.
- */
-export async function* walk(cwd: string, include?: string, rawPattern = false): AsyncGenerator<string> {
-  const pattern = include ? (rawPattern ? include : normalizeIncludeGlob(include)) : "**/*"
-  const glob = new Bun.Glob(pattern)
-  const base = resolve(cwd)
-  for await (const entry of glob.scan({ cwd, onlyFiles: true, dot: true, followSymlinks: false })) {
-    const rel = relative(base, resolve(base, entry))
-    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) continue
-    const normalized = normalizeRelative(entry)
-    if (IGNORED_DIRS.some((dir) => normalized === dir || normalized.startsWith(dir + "/") || normalized.includes("/" + dir + "/"))) {
-      continue
-    }
-    yield normalized
+const POSIX_CLASSES: Record<string, string> = {
+  alnum: "a-zA-Z0-9", alpha: "a-zA-Z", ascii: "\\x00-\\x7f", blank: " \\t", cntrl: "\\x00-\\x1f\\x7f", digit: "0-9", graph: "!-~",
+  lower: "a-z", print: " -~", punct: "!-\\/:-@\\[-`{-~", space: "\\s", upper: "A-Z", word: "\\w", xdigit: "0-9a-fA-F",
+}
+
+/** What Rust expressions write differently: flags in front, POSIX classes, group names, anchors */
+export function toRegExp(pattern: string): RegExp {
+  let source = pattern, flags = ""
+  for (let hit = /^\(\?([a-zA-Z]+)\)/.exec(source); hit; hit = /^\(\?([a-zA-Z]+)\)/.exec(source)) {
+    if (!/^[imsu]+$/.test(hit[1]!)) throw new InvalidPatternError(pattern, `the flags (?${hit[1]}) are not supported`)
+    flags += hit[1]!.replaceAll("u", "")
+    source = source.slice(hit[0].length)
+  }
+  source = source
+    .replace(/\[:(\^?)([a-z]+):\]/g, (whole, not: string, name: string) => (not || !POSIX_CLASSES[name] ? whole : POSIX_CLASSES[name]!))
+    .replaceAll("(?P<", "(?<")
+    .replace(/\\(.)/gs, (whole, char: string) => (char === "A" ? "^" : char === "z" || char === "Z" ? "$" : char === "<" || char === ">" ? "\\b" : whole))
+  try {
+    return new RegExp(source, [...new Set(flags)].join(""))
+  } catch (error) {
+    throw new InvalidPatternError(pattern, (error instanceof Error ? error.message : String(error)).replace(/^Invalid regular expression: /, ""))
   }
 }
 
-/** Display path relative to root. */
-export function displayPath(absolute: string, root: string): string {
-  const rel = relative(root, absolute)
-  return rel === "" ? "." : rel
+/** Folders that are never searched and that a .gitignore may not mention, if they are here */
+export function skippedFolders(cwd: string): string[] {
+  return DEPENDENCY_DIRS.filter((name) => {
+    try { return statSync(join(cwd, name)).isDirectory() } catch { return false }
+  })
 }

@@ -76,10 +76,13 @@ export interface JobSnapshot {
   endedAt?: number
   /**
    * Exit code. null when killed by a signal; subagents use 0 = finished speaking,
-   * 1 = error/stopped
+   * 1 = error/stopped. Absent on a process that has ended = nobody could see how: one that
+   * a command left behind isn't our child
    */
   exit?: number | null
   signal?: string
+  /** The file its whole output goes to, from the start (processes only) */
+  outputPath?: string
   /** How many characters of output haven't been read yet */
   pending: number
   /**

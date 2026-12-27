@@ -7,9 +7,8 @@
  *    { ignoreBOM: true } is a must.
  * 2. Line endings — which line ending the model's oldString/newString use is out of our
  *    control. The strategy: normalize everything to LF for matching, and expand back to
- *    **the file's original style** when writing. One vote per file: a single CRLF anywhere
- *    and the whole file is treated as CRLF (a file with mixed endings ought to be unified
- *    anyway).
+ *    **the file's original style** when writing. In a file that mixes both, a changed part
+ *    leaves the other lines as they were (keepLineEndings); a file written whole gets one.
  * 3. **Non-UTF-8** — see decodeWithBomStrict. A caller that **changes one part and writes
  *    back the whole file** (edit) must use the strict one, otherwise every invalid byte in
  *    the file gets replaced with U+FFFD on the way back.
@@ -92,6 +91,26 @@ export type LineEnding = "\n" | "\r\n"
 /** One vote per file: any CRLF at all means CRLF. */
 export function detectLineEnding(content: string): LineEnding {
   return content.includes("\r\n") ? "\r\n" : "\n"
+}
+
+/**
+ * `next` (LF only) with the line endings of `original`: each line that stayed keeps its own,
+ * and new lines get that of the place they are in. One CRLF anywhere used to turn the whole
+ * file to CRLF, so a change of one word came out as a diff of every line.
+ */
+export function keepLineEndings(original: string, next: string): string {
+  const ending = detectLineEnding(original)
+  if (ending === "\n" || !/(?:^|[^\r])\n/.test(original)) return convertToLineEnding(next, ending)
+  const before = original.split("\n"), after = next.split("\n"), most = Math.min(before.length, after.length)
+  const plain = (line: string) => line.replace(/\r$/, "")
+  let head = 0, tail = 0
+  while (head < most && plain(before[head]!) === after[head]) head++
+  while (tail < most - head && plain(before.at(-1 - tail)!) === after.at(-1 - tail)) tail++
+  const own = (before[head] ?? before[head - 1])!.endsWith("\r") ? "\r" : ""
+  const lines = after.map((line, at) => at < head ? before[at]! : at >= after.length - tail ? before[at - after.length + before.length]! : line + own)
+  // Behind the last one there is no line break
+  lines.push(plain(lines.pop()!))
+  return lines.join("\n")
 }
 
 export function normalizeLineEndings(content: string): string {

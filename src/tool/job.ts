@@ -31,6 +31,9 @@
 import { z } from "zod"
 import type { AgentJobs, JobReadResult, JobSnapshot } from "./background.ts"
 import { kill, list, ownedBy, read, UnknownJobError } from "./bash/jobs.ts"
+import { cleanOutput, cutNote, lastPart } from "./bash/output.ts"
+import { saveOutput } from "./fit.ts"
+import { limitsOf } from "./present.ts"
 import type { ToolDef, ToolContext } from "./types.ts"
 
 /**
@@ -40,41 +43,38 @@ import type { ToolDef, ToolContext } from "./types.ts"
 const MAX_WAIT_SECONDS = 120
 
 const Parameters = z.object({
-  action: z.enum(["list", "output", "kill"]).describe("What to do"),
-  id: z.string().optional().describe('The job name, e.g. "dev". Required for "output" and "kill".'),
-  wait: z
-    .number()
-    .min(0)
-    .max(MAX_WAIT_SECONDS)
-    .optional()
-    .describe(
-      `Only for "output", and only for PROCESSES: if there is no new output yet, wait up to this many seconds ` +
-        `for some (or for the process to exit). Default 0 = return immediately. It is ignored for subagents — ` +
-        `their answers are delivered to you on their own, so there is never anything to wait for.`,
-    ),
+  action: z.enum(["list", "output", "kill"]),
+  id: z.string().optional().describe("The job's name from the list. Needed for output and kill."),
+  wait: z.number().min(0).max(MAX_WAIT_SECONDS).optional()
+    .describe(`Only for the output of a command: wait up to this many seconds for something new, at most ${MAX_WAIT_SECONDS}`),
 })
 
 type Args = z.infer<typeof Parameters>
 
-const DESCRIPTION = `Inspects and controls background work: processes started with the bash tool (background: true), and subagents started with the task tool.
+const DESCRIPTION = `Lists, reads or stops background work: commands started with \`background: true\`, and subagents.
 
-Actions:
-- list: everything this session started, running or finished. A running job shows how long it has been going and what it is doing right now.
-- output: what has been produced since you last read it, plus whether it is still alive. Output is incremental — each read gives you only what is new, so reading repeatedly is cheap and never repeats itself. For a PROCESS you may pass wait to block until there is something new: start a server, then read with wait: 10 until it prints that it is listening, instead of guessing with sleep.
-- kill: stop a job and collect whatever it produced last. A process is gone for good. A subagent only stops its current work: it keeps its whole conversation, and a \`message\` to it wakes it again. **Read what it tells you.** It confirms the process actually ended; when it could not, it says so and the job is still running. Never report something as stopped on the strength of having called kill — on Windows in particular, a tree can survive it and keep holding its port.
+- list: everything started in this session and what each is doing.
+- output: what a job printed since you last read it, and whether it still runs. After starting a server, pass \`wait\` to get its first output instead of using sleep.
+- kill: stops it. The result says whether the process is really gone; report it as stopped only then. A stopped subagent keeps its conversation, and a \`message\` wakes it.
 
-
-Jobs are named after what they are: "npm run dev" becomes "dev", "cargo watch -x run" becomes "watch", a subagent auditing the auth flow becomes "audit". Use that name as the id; names are never reused, even after a job finishes. A job that ended is still listed, with its exit code — "not found" and "failed" are different answers.
-
-Do NOT sit in a loop of reads waiting for a subagent to finish. Nothing in this tool blocks for a subagent, and its answer is delivered to you on its own the moment it is done. When the user asks what one is doing, "list" already answers it: read it once, say it in a line, and stop — every read is a step in which you are not talking to the user, who is still there and can send you something at any moment. Read a subagent's output only when the user asks how one is going, or to see whether one taking very long is still moving.
-
-Stop the jobs you started once you no longer need them. Everything left running is stopped when the session ends, but a forgotten dev server holds its port for the rest of the session.`
+A subagent's report reaches you on its own, so look at one only when the user asks how it is going. Stop a server you no longer need; it holds its port until the session ends.`
 
 export const JobTool: ToolDef<Args> = {
   id: "job",
   outputSource: "command",
+  keep: "end",
   description: DESCRIPTION,
   parameters: Parameters,
+  compact: {
+    description: "Lists, reads or stops background commands and subagents. Stop a server you no longer need. A subagent's report arrives on its own; read one only when the user asks how it is going.",
+    parameters: z.object({
+      action: z.enum(["list", "output", "kill"]).describe("output returns only what is new since your last read"),
+      id: z.string().optional().describe("The job's name, from list"),
+      wait: z.number().optional().describe(`With output, for a command: seconds to wait for something new, at most ${MAX_WAIT_SECONDS}`),
+    }),
+  },
+  catalog: "job(action, id): read or stop a background command",
+  compactFrom: 128_000,
 
   async execute(args, ctx) {
     // Permission: watching and stopping what it started itself doesn't ask again. The two
@@ -97,12 +97,12 @@ export const JobTool: ToolDef<Args> = {
     }
 
     const id = args.id?.trim()
-    if (!id) throw new Error(`id is required for action "${args.action}". Use action "list" to see the ids.`)
+    if (!id) throw new Error(`id is missing: action ${args.action} needs the name of the job. Action list shows the names.`)
     const agents = agentOwning(ctx, id)
     // A process it didn't start simply doesn't exist as far as it's concerned — report "no
     // such job" rather than "not allowed to touch it"; the latter only sets it looking for a
     // way around
-    if (!agents && !ownedBy(id, ctx.owner)) throw new UnknownJobError(id)
+    if (!agents && !ownedBy(id, ctx.owner)) throw new UnknownJobError(id, [...list(ctx.owner), ...(ctx.agents?.list() ?? [])].map((job) => job.id))
 
     // ── kill on a subagent stops its work, nothing more ──
     // There used to be suspend (stop, keep) and kill (stop, remove for good), the second
@@ -132,7 +132,7 @@ export const JobTool: ToolDef<Args> = {
         : `Could NOT stop ${id}${why ? ` — ${why}` : ""}. It is still running. Do not report it as stopped: ` +
           `find it yourself (by port or by name) and say plainly what you did.${gone}`
       return {
-        output: [head, tailBlock(result.output)].join("\n\n"),
+        output: [head, outputBlock(result, ctx) || "(no output)"].join("\n\n"),
         title: stopped ? `${id} stopped` : `${id} still running`,
         metadata: { truncated: false, job: id, killed: stopped, exit: result.job.exit ?? null },
       }
@@ -152,29 +152,19 @@ export const JobTool: ToolDef<Args> = {
     // message is pushed to the main agent (see v3 in tool/task.ts), so standing there
     // waiting is pure duplication. wait is kept for processes — "start a server, then wait
     // for it to say listening" can only be done this way.
-    const waitMs = agents ? 0 : Math.round((args.wait ?? 0) * 1000)
+    const waitMs = agents ? 0 : Math.round(Math.min(args.wait ?? 0, MAX_WAIT_SECONDS) * 1000)
     const ignoredWait = agents !== undefined && (args.wait ?? 0) > 0
     const result: JobReadResult = agents ? await agents.read(id, waitMs) : await read(id, waitMs)
     ctx.metadata({ job: id })
     const head = describe(result.job)
-    const body =
-      result.output.length > 0
-        ? tailBlock(result.output)
-        : result.job.status === "queued"
-          ? "(it has not started yet — nothing to read)"
-          : result.job.status === "running"
-            ? result.timedOut
-              ? `(nothing new in the last ${args.wait}s — it is still going)`
-              : "(nothing new since your last read — it is still going)"
-            : "(no further output)"
+    const body = outputBlock(result, ctx)
+      || (result.job.status === "queued" ? "(it has not started yet)" : result.job.status === "running" ? "(nothing new; still running)" : "(no further output)")
     // If it asked for a wait it must know that the wait **did not happen**: left unsaid, it
     // would think it had already waited, so "nothing came of the wait" turns into "it's
     // stuck", and then it waits again
-    const note =
-      ignoredWait && result.job.status !== "exited"
-        ? `\n\n(wait does not apply to a subagent — nothing was waited for. Its answer will be delivered to you ` +
-          `as a message when it is ready. Say one short line to the user and stop; you will be woken up.)`
-        : ""
+    const note = ignoredWait && result.job.status !== "exited"
+      ? "\n\n(wait works only for commands. The subagent's report comes to you as a message; if nothing else is left to do, end your turn.)"
+      : ""
     return {
       output: [head, body].join("\n\n") + note,
       title: `${id} · ${result.output.length > 0 ? "new output" : result.job.status}`,
@@ -232,7 +222,7 @@ function describe(job: JobSnapshot): string {
     const doing = job.activity ? `, now: ${job.activity}` : ""
     return `${job.id}  running ${ran}${pending}${doing}  ${what}`
   }
-  const how = job.signal ? `stopped by ${job.signal}` : `exit ${job.exit ?? "?"}`
+  const how = job.signal ? `stopped by ${job.signal}` : job.exit === undefined ? "exit code unknown" : `exit ${job.exit ?? "?"}`
   // A finished subagent is not gone: say so where the model looks, or "finished" reads as
   // "used up" and it dispatches a blank one to redo the background it already has
   if (job.kind === "agent") return `${job.id}  finished after ${ran} (${how}, ${job.steps ?? 0} steps; a message to "${job.id}" wakes it with its memory)  ${what}`
@@ -252,7 +242,11 @@ function elapsed(ms: number): string {
   return `${minutes}m${Math.round((ms % 60_000) / 1000)}s`
 }
 
-function tailBlock(text: string): string {
-  const trimmed = text.trim()
-  return trimmed.length > 0 ? trimmed : "(no output)"
+/** The new output, cut like that of a command in the foreground. "" = nothing to show */
+function outputBlock(result: JobReadResult, ctx: ToolContext): string {
+  const text = cleanOutput(result.output).trim(), { lines, bytes } = limitsOf(ctx).bash
+  const shown = lastPart(text, lines, bytes)
+  if (!shown.cut) return text
+  const file = result.job.outputPath ?? saveOutput(`job_${result.job.id}`, text)
+  return `${cutNote(shown.text, text.split("\n").length, file)}\n${shown.text}`
 }

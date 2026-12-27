@@ -54,7 +54,7 @@ test("unread and stale existing files cannot be updated or deleted", async () =>
   await expect(call({ type: "update_file", path: "a", diff: "@@\n-old\n+new" })).rejects.toThrow("have not read")
   await ReadTool.execute({ filePath: "a" }, context())
   writeFileSync(join(root, "a"), "new user work\n")
-  await expect(call({ type: "delete_file", path: "a" })).rejects.toThrow("changed on disk")
+  await expect(call({ type: "delete_file", path: "a" })).rejects.toThrow("is different on disk")
   expect(readFileSync(join(root, "a"), "utf8")).toBe("new user work\n")
 })
 
