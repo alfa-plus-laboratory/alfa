@@ -137,20 +137,26 @@ export function handBack(taskID: string, report: string): string {
 // ─────────────────────────────────────────────── Errors
 
 /** Names a host knows, and three of the kind only a local server has */
-export type ErrorKind =
-  | "authentication_failed" | "billing_error" | "model_not_found" | "rate_limit" | "overloaded" | "server_error"
-  | "invalid_request" | "max_output_tokens" | "unknown" | "endpoint_unreachable" | "model_loading" | "context_overflow"
+const KINDS = [
+  "authentication_failed", "billing_error", "model_not_found", "rate_limit", "overloaded", "server_error",
+  "invalid_request", "max_output_tokens", "unknown", "endpoint_unreachable", "model_loading", "context_overflow",
+] as const
+export type ErrorKind = (typeof KINDS)[number]
 
-export function errorKind(error: { name?: string; message: string; statusCode?: unknown }): ErrorKind {
+/** @param error.kind what the layer that saw the failure says it was; the text is the second choice */
+export function errorKind(error: { name?: string; message: string; statusCode?: unknown; kind?: string }): ErrorKind {
   const { message } = error
+  const known = (KINDS as readonly string[]).includes(error.kind ?? "") ? error.kind as ErrorKind : undefined
+  if (known && known !== "unknown") return known
   const status = typeof error.statusCode === "number" ? error.statusCode : Number(/\b(?:HTTP|status(?: code)?|error)[ :]*([45]\d\d)\b/i.exec(message)?.[1] ?? 0)
   const says = (pattern: RegExp) => pattern.test(message)
   if (error.name === "ContextOverflowError" || says(/context (?:length|window|size)|maximum context|exceeds? the (?:available )?context|too many tokens|prompt is too long/i)) return "context_overflow"
-  if (says(/loading model|model is (?:still |currently )?loading/i)) return "model_loading"
+  if (says(/loading (?:the )?model|model is (?:still |currently )?loading|正在加载模型|仍在加载模型|モデルを読み込/i)) return "model_loading"
   if (says(/insufficient (?:quota|balance|credit|funds)|billing|payment required|exceeded your current quota/i) || status === 402) return "billing_error"
   if (status === 401 || status === 403 || error.name === "NoCredentialsError" || says(/unauthori[sz]ed|invalid (?:api|x-api|authentication)[ -]?key|authentication|incorrect api key|no credentials/i)) return "authentication_failed"
   if (error.name === "UnknownModelError" || says(/model\b.{0,120}\b(?:not (?:found|exist|available|supported)|does not exist|unknown)|(?:no such|unknown|invalid) model/i)) return "model_not_found"
   if (status === 429 || says(/rate[ _-]?limit|too many requests/i)) return "rate_limit"
+  if (error.name === "EndpointUnreachableError" || says(/nothing answers at|can't be reached|没有响应|无法连接|応答がありません|接続できません/i)) return "endpoint_unreachable"
   if (says(/ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|EAI_AGAIN|ConnectionRefused|unable to connect|cannot connect|fetch failed|connection (?:refused|closed|error)|socket|certificate|getaddrinfo|typo in the url/i)) return "endpoint_unreachable"
   if (status === 529 || status === 503 || says(/overloaded|service unavailable/i)) return "overloaded"
   if (status >= 500 || says(/internal server error|bad gateway/i)) return "server_error"

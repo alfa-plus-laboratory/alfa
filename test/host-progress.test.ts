@@ -118,7 +118,7 @@ describe("trouble with the server", () => {
 test("a subagent stopped with the turn, spared, or woken by a message", async () => {
   const { bench } = scripted((body): StubReply => {
     const text = JSON.stringify(body.messages), last = lastText(body)
-    if (text.includes("Your assigned job ID")) {
+    if (!text.includes("send slow")) {
       if (last.includes("one more thing")) return { text: "Second report." }
       return text.includes("quick job") ? { text: "First report.", delayMs: 700 } : { text: "Never.", delayMs: 20_000 }
     }

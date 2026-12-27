@@ -138,7 +138,10 @@ test.each([
   ["Error", "This model's maximum context length is 4096 tokens", 400, "context_overflow"],
   ["Error", "Unable to connect. Is the computer able to access the url?", undefined, "endpoint_unreachable"],
   ["Error", "connect ECONNREFUSED 127.0.0.1:8080", undefined, "endpoint_unreachable"],
+  ["EndpointUnreachableError", "Rien ne répond", undefined, "endpoint_unreachable"],
+  ["Error", "Nothing answers at http://127.0.0.1:9/v1. Is the server running?", undefined, "endpoint_unreachable"],
   ["Error", "Loading model", 503, "model_loading"],
+  ["LLMError", "The server is still loading the model.", 503, "model_loading"],
   ["Error", "Service Unavailable", 503, "overloaded"],
   ["Error", "Too Many Requests", 429, "rate_limit"],
   ["Error", "You exceeded your current quota, please check your plan and billing details", 429, "billing_error"],
@@ -149,6 +152,12 @@ test.each([
   ["Error", "what?", undefined, "unknown"],
 ])("%s %s (%p) is %s", (name, message, statusCode, kind) => {
   expect(errorKind({ name, message, statusCode }) as string).toBe(kind)
+})
+
+test("the kind an error came with beats its wording", () => {
+  expect(errorKind({ message: "HTTP 500", kind: "model_loading" })).toBe("model_loading")
+  // Not one that hosts know
+  expect(errorKind({ message: "HTTP 500", kind: "timeout" })).toBe("server_error")
 })
 
 test("a line stays under what a host reads, and still parses", () => {

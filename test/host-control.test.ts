@@ -137,7 +137,7 @@ describe("work beside the turn", () => {
   test("a subagent: task, its own steps under the call, its report as a turn of its own", async () => {
     const { bench } = scripted((body): StubReply => {
       const text = JSON.stringify(body.messages)
-      if (text.includes("Your assigned job ID")) {
+      if (!text.includes("who calls foo?")) {
         return body.messages.at(-1).role === "tool" ? { text: "Found 2 callers.", promptTokens: 70 } : { text: "Looking.", tools: [{ name: "read", args: { filePath: "a.txt" } }], delayMs: 700 }
       }
       if (text.includes("has finished")) return { text: "There are 2 callers." }
@@ -235,6 +235,7 @@ test("a session given an endpoint uses that one alone, and its key is nowhere to
   const other = scripted(() => ({ text: "wrong server" }), AUTO), headers: string[] = []
   const server = Bun.serve({ port: 0, async fetch(request) {
     headers.push(request.headers.get("authorization") ?? "")
+    if (request.method !== "POST") return new Response("{}", { status: 404 })
     const body: any = await request.json(), last = body.messages.at(-1)
     const chunk = (delta: object, finish: string | null) => `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 1, model: "q", choices: [{ index: 0, delta, finish_reason: finish }], ...(finish ? { usage: { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 } } : {}) })}\n\n`
     const text = body.tools?.length && last.role === "user"

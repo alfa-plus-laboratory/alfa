@@ -103,14 +103,15 @@ export interface Provider {
 
 export class LLMRegistry {
   private providers = new Map<string, Provider>()
-  private view: ((info: ModelInfo) => ModelInfo) | undefined
 
-  /** The same models as this one, each described as `view` sees it, e.g. with less room */
+  /** This registry, with every model described as `view` sees it, e.g. with less room */
   seenAs(view: (info: ModelInfo) => ModelInfo): LLMRegistry {
-    const registry = new LLMRegistry()
-    registry.providers = this.providers
-    registry.view = view
-    return registry
+    const seen = Object.create(this) as LLMRegistry
+    seen.resolve = (spec, options) => {
+      const resolved = this.resolve(spec, options)
+      return { ...resolved, info: view(resolved.info) }
+    }
+    return seen
   }
 
   register(provider: Provider): this {
@@ -148,8 +149,7 @@ export class LLMRegistry {
     const missing = provider.missingCredentials()
     if (missing) throw new NoCredentialsError(provider.id, missing)
 
-    const resolved = provider.resolve(ref.modelID, options)
-    return this.view ? { ...resolved, info: this.view(resolved.info) } : resolved
+    return provider.resolve(ref.modelID, options)
   }
 }
 
