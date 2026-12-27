@@ -766,6 +766,13 @@ export class Driver {
           this.turn.text = [event.message.error.message]
         } else if (event.message.finish === "tool-calls") this.interject()
         break
+      case "retry":
+        // A server that is off is tried for minutes. The outcome comes as a line of its own
+        this.send({
+          type: "system", subtype: "api_retry", attempt: event.attempt, max_retries: event.maxAttempts - 1, retry_delay_ms: Math.round(event.delayMs),
+          error_status: null, error: errorKind({ message: event.message }),
+        })
+        break
       case "compaction.start":
         this.send({ type: "system", subtype: "status", status: "compacting", written_at: new Date().toISOString() })
         break
