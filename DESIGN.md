@@ -3062,6 +3062,7 @@ bun run build        # build the single-file binary bin/alfa-bin
 
 ```
 src/cli         rendering and interaction — the sole owner of stdout and stdin
+src/host        a session without a terminal: assembly, turn queue, clear/resume/fork/compact
 src/agent       main loop, processor, runner, subagents, summaries — doesn't know the AI SDK
 src/llm         provider integration — the only place that knows the AI SDK
 src/tool        tool implementations — knows neither the AI SDK nor the loop
@@ -3084,7 +3085,11 @@ piece you're in:
 
 | File | Responsibility |
 |---|---|
-| `cli/main.ts` | Entry point: wires the parts together. `-p`, interactive TTY and interactive pipe share one assembly; the modal queue (`modal`) lives here |
+| `cli/main.ts` | Entry point: flags, onboarding, the terminal's view of a session (`HostView`), slash commands. The modal queue (`modal`) lives here |
+| `host/types.ts` | What a front end and a session say to each other: `HostOptions`, `HostView`, `HostSession`, `TurnOutcome` |
+| `host/session.ts` | `openSession`: wires the parts together, the same for `-p`, terminal, pipe and a host program. Draws nothing |
+| `host/queue.ts` | When the next turn starts, and what is steered into the running one |
+| `host/actions.ts` | Clear, resume, fork, compact: everything that has to change together, without output |
 | `cli/keyboard.ts` | **The sole owner of stdin**. Raw mode, bracketed paste, the handler stack |
 | `cli/keys.ts` | Bytes → keys. Incremental decoding; one sequence may span two chunks |
 | `cli/editor.ts` | Line editor (a pure state machine) + drawing the box |
@@ -3102,17 +3107,19 @@ piece you're in:
 | `cli/highlight.ts` | Syntax highlighting. Line by line, stateful, **emits only SGR, never changes width** |
 | `cli/commands.ts` | The slash command table and completion. Pure functions, knows nothing of the terminal (the candidates for `@` are injected by the caller) |
 | `cli/mentions.ts` | The file index for `@`. Scans once and keeps it all; **queries must be synchronous** — completion asks every frame |
-| `cli/attachments.ts` | Images the user attaches: `@image`, a dragged path, ctrl-v. **Unlike a text mention, the mention itself attaches** — no tool can show the model pixels. Type by magic bytes, not extension |
+| `host/attachments.ts` | Images the user attaches: `@image`, a dragged path, ctrl-v. **Unlike a text mention, the mention itself attaches** — no tool can show the model pixels. Type by magic bytes, not extension |
+| `agent/plan.ts` | The checklist the model is currently sent, read back from the history |
 | `cli/plan.ts` | Renders the plan checklist as rows, printed in full after each `todo` result. State is told by **shape** (`✓ ▸ ○`), not by color |
 | `cli/sessions.ts` | The **content** of the session picker: what a row looks like, what the keys mean. `--resume` and `/resume` share it |
 | `cli/picker.ts` | The session picker's host, drawn in the live area — no alternate screen. Without a TTY it returns "nothing picked" at once |
 | `cli/form.ts` | The step-by-step form (choices, step headings, text entry) drawn in the live area. **Shared by first launch and `/setting`** — never again two setup entry points that behave differently |
 | `cli/settings.ts` | `/setting` (also `/settings`, `/config`): the list, its submenus, what changing each item does. Values are read fresh each time; anything with a slash command is changed **by running that command**, so the menu and the command line can't grow two truths |
 | `cli/providers.ts` | Adding and editing a provider. One draft, committed only after a real request succeeds; the key is asked once, hidden |
-| `cli/trust.ts` | The first-visit folder question (the cursor starts on "review first") and the folder review agent. **Only a `clean` verdict** makes a folder trusted |
+| `cli/trust.ts` | The first-visit folder question (the cursor starts on "review first") |
+| `host/trust.ts` | The folder review agent. **Only a `clean` verdict** makes a folder trusted |
 | `cli/confirm.ts` | The approval card. **No answer means reject**; a y typed into the draft is never taken as consent — Tab switches to the card |
 | `cli/replay.ts` | Turns the stored history back into **the original stream of events** and hands it to the same renderer |
-| `permission/mode.ts` | The three modes and the cycling order |
+| `permission/mode.ts` | The modes, the cycling order, and the names a host program uses for them |
 | `permission/auto/` | auto mode's decision: fast path for basic work, then a classifier scores intent / harm / reach / leak and `policy.ts` decides in code. A block returns the scores; the agent changes approach or asks the user. The backend (`llm.ts` today) is swappable |
 | `permission/gate.ts` | The gatekeeper itself: the mode, the always / this-session approvals in effect, and one queue that **re-evaluates** each ask in turn, so one approval clears the duplicates behind it |
 | `permission/approvals.ts` | Persisting "don't ask again". Kept separate per workspace, **stores only allow** |
@@ -3128,6 +3135,7 @@ piece you're in:
 | `tool/web/html.ts` | HTML → body text. Hidden content **stays out of the body and is handed to the scan separately** |
 | `tool/web/search.ts` | Four search backends. When results can't be parsed, **never reports "nothing found"** |
 | `prompt/untrusted.ts` | The second criterion handed to the model: who said this sentence. Paired with safety.ts |
+| `agent/limits.ts` | **The one place that turns a context window into numbers**: when to compact, how long a reply, a read or a grep may be |
 | `agent/summarize.ts` | The session-summary agent. No tools, no retries, **if it can't write one, keeps the previous version** |
 | `session/store.ts` | Session persistence + the "which sessions can be resumed" query. Empty-shell sessions don't count |
 | `i18n/en.ts` | The **source of truth** for UI strings. zh/ja implement the same type; a missing translation = a compile error |
@@ -3198,11 +3206,17 @@ piece of content it will wreck the screen:
 or "after the red ends" and "never colored" counted as two states and its per-cell diff
 saw a change every frame. It went with `src/tui/`.)
 
-Two of the boundaries are held by this check; all three checks run in CI
+Two of the boundaries are held by this check; all the checks run in CI
 (`.github/workflows/ci.yml`) and should come up empty:
 
 ```bash
-grep -rnE 'from "(ai|@ai-sdk/)' src/tool src/agent src/prompt src/cli
+grep -rnE 'from "(ai|@ai-sdk/)' src/tool src/agent src/prompt src/cli src/host
+```
+
+Only `src/cli` may import from `src/cli`:
+
+```bash
+grep -rnE '(from|import\() ?"[^"]*/cli/' src/host src/agent src/tool src/llm src/prompt src/session src/permission
 ```
 
 `picocolors` may only be imported by `src/cli/theme.ts` (mentioning it in a comment doesn't
