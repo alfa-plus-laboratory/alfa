@@ -86,7 +86,7 @@ describe("start", () => {
 
   test("too many jobs are refused — a model starting jobs in a loop could bring the machine down", async () => {
     for (let i = 0; i < MAX_JOBS; i++) await run("sleep 30")
-    expect(run("sleep 30")).rejects.toThrow(/Too many background jobs/)
+    await expect(run("sleep 30")).rejects.toThrow(/Too many background jobs/)
   })
 })
 
@@ -161,7 +161,7 @@ describe("read", () => {
   })
 
   test("an unknown id gets a clear error", async () => {
-    expect(read("nope")).rejects.toThrow(/No background job named/)
+    await expect(read("nope")).rejects.toThrow(/No background job named/)
   })
 })
 

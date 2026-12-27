@@ -170,7 +170,7 @@ describe("memory tool", () => {
     await run({ action: "save", name: "gone", content: "x" })
     await run({ action: "delete", name: "gone" })
     expect(existsSync(join(dir, MEMORY_DIR, "gone.md"))).toBe(false)
-    expect(run({ action: "delete", name: "gone" })).rejects.toThrow(/No note named/)
+    await expect(run({ action: "delete", name: "gone" })).rejects.toThrow(/No note named/)
   })
 
   test("list reports the notes left out — exactly the part the model can't see in context", async () => {
@@ -202,7 +202,7 @@ describe("memory tool", () => {
   })
 
   test("★ an oversized note is rejected at write time, not truncated later at read time", async () => {
-    expect(run({ action: "save", name: "huge", content: "x".repeat(MAX_MEMO_BYTES + 1) })).rejects.toThrow(
+    await expect(run({ action: "save", name: "huge", content: "x".repeat(MAX_MEMO_BYTES + 1) })).rejects.toThrow(
       /limit is/,
     )
     expect(existsSync(join(dir, MEMORY_DIR, "huge.md"))).toBe(false)
@@ -210,15 +210,15 @@ describe("memory tool", () => {
 
   test("★ at the count limit only new notes are blocked; existing ones stay editable", async () => {
     for (let i = 0; i < MAX_MEMOS; i++) memo(`n-${String(i).padStart(3, "0")}.md`, `note ${i}`)
-    expect(run({ action: "save", name: "one-more", content: "x" })).rejects.toThrow(/is the limit/)
+    await expect(run({ action: "save", name: "one-more", content: "x" })).rejects.toThrow(/is the limit/)
     // an existing note must stay editable — if the limit blocks corrections, memory only
     // gets more and more wrong
     await run({ action: "save", name: "n-000", content: "corrected" })
     expect(readFileSync(join(dir, MEMORY_DIR, "n-000.md"), "utf8")).toContain("corrected")
   })
 
-  test("save without content errors", () => {
-    expect(run({ action: "save", name: "x" })).rejects.toThrow(/content is required/)
+  test("save without content errors", async () => {
+    await expect(run({ action: "save", name: "x" })).rejects.toThrow(/content is required/)
   })
 
   test("goes through the permission gate under the memory permission", async () => {
