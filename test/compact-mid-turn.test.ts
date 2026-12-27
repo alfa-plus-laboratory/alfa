@@ -15,6 +15,7 @@ import { hostBench } from "./helpers/host.ts"
 
 const ASK = "Read every file, one after the other."
 const DONE = "ALL FILES READ"
+const SEND = "Send a scout."
 
 interface Run {
   server: StubServer
@@ -62,11 +63,11 @@ function reader(options: { context: number; files?: number; usage?: boolean; sum
     }
     // The session's title
     if (!body.tools?.length) return { text: "Reading files", promptTokens }
-    const main = body.tools.some((tool: any) => tool.function.name === "task")
-    if (options.delegate && main) {
+    if (options.delegate && JSON.stringify(body.messages).includes(SEND)) {
       if (sent) return { text: next >= files ? "THE SCOUT IS BACK" : "waiting for the scout", promptTokens }
       sent = true
-      return { tools: [{ name: "task", args: { name: "scout", prompt: ASK } }], promptTokens }
+      const args = { name: "scout", prompt: ASK }
+      return { tools: [body.tools.some((tool: any) => tool.function.name === "task") ? { name: "task", args } : { name: "more_tools", args: { name: "task", arguments: args } }], promptTokens }
     }
     run.prompts.push(body.messages)
     run.sizes.push(tokens)
@@ -80,12 +81,13 @@ function write(root: string, files: number, tokens: number): void {
   for (let i = 0; i < files; i++) writeFileSync(join(root, `f${i}.txt`), `file ${i} `.padEnd(60, "x").concat("\n").repeat(Math.ceil((tokens * 3.4) / 66)))
 }
 
-const limit = (context: number, output = 8_192) => ({ limit: { context, output } })
+/** The profile such a window gets by itself */
+const limit = (context: number, output = 8_192, profile = context < 40_000 ? "compact" : "full") => ({ limit: { context, output }, profile })
 let clean: Array<() => unknown> = []
 afterEach(async () => { for (const each of clean.reverse()) await each(); clean = [] })
 
-function cli(run: Run, context: number, tokens: number, files = 14, output?: number): Workspace {
-  const space = workspace(run.server, { classifier: { enabled: false } }, limit(context, output))
+function cli(run: Run, context: number, tokens: number, files = 14, output?: number, profile?: string): Workspace {
+  const space = workspace(run.server, { classifier: { enabled: false } }, limit(context, output, profile))
   clean.push(() => space.remove(), () => run.server.stop())
   write(space.root, files, tokens)
   return space
@@ -104,11 +106,13 @@ function finished(run: Run, output: string, files = 14): void {
   }
 }
 
-test("★ -p finishes fourteen files in a 32k window", async () => {
-  const run = reader({ context: 32_768 }), space = cli(run, 32_768, 2_800)
+// With the long texts the instructions alone take half of it, and only a summary makes room
+test.each(["compact", "full"])("★ -p finishes fourteen files in a 32k window, with the %s texts", async (profile) => {
+  const run = reader({ context: 32_768 }), space = cli(run, 32_768, 2_800, 14, 8_192, profile)
   const { exit, stdout } = await space.run(["-p", ASK], { timeoutMs: 25_000 })
   finished(run, stdout)
   expect(exit).toBe(0)
+  expect(run.summaries > 0).toBe(profile === "full")
 }, 30_000)
 
 test("★ piped input does", async () => {
@@ -149,7 +153,7 @@ test("★ a session driven by a host program does", async () => {
 
 test("★ a subagent does", async () => {
   const run = reader({ context: 32_768, delegate: true }), space = cli(run, 32_768, 2_800)
-  const { stdout, exit } = await space.run(["-p", "Send a scout."], { timeoutMs: 25_000 })
+  const { stdout, exit } = await space.run(["-p", SEND], { timeoutMs: 25_000 })
   finished(run, DONE)
   expect(stdout).toContain("THE SCOUT IS BACK")
   expect(exit).toBe(0)
@@ -188,7 +192,7 @@ test("a window too small for it to help isn't compacted before every round", asy
 test("★ killed while the summary is being written, the session goes on from where it was", async () => {
   let reached = false
   const run = reader({ context: 32_768, summary: (index) => { reached = true; return index === 0 ? { delayMs: 60_000, text: "never" } : { text: "GOAL: read the files" } } })
-  const space = cli(run, 32_768, 2_800)
+  const space = cli(run, 32_768, 2_800, 14, 8_192, "full")
   const child = space.spawn(["-p", ASK])
   for (let i = 0; i < 400 && !reached; i++) await Bun.sleep(25)
   expect(reached).toBe(true)
