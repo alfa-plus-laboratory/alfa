@@ -2,74 +2,92 @@
  * glob tool: find paths by file-name pattern, newest modification first (recently changed
  * files tend to be more relevant).
  *
- * Dedicated path search keeps the model from falling back to find/ls in bash,
- * where filesystem access is harder to govern.
+ * What .gitignore excludes is left out at first: build output is always the newest, and
+ * would fill the list before any source file. If nothing else matches, it is looked at
+ * after all, and said so. A model that asks for `dist/index.js` wants that file, and "No
+ * file" would be false.
  */
 import { z } from "zod"
 import { statSync } from "node:fs"
-import { resolve } from "node:path"
+import { isAbsolute, join, relative } from "node:path"
 import { authorizePath } from "../fs/guard.ts"
-import { walk } from "../fs/ripgrep.ts"
+import { DEPENDENCY_DIRS, walk } from "../fs/walk.ts"
+import { resultTokens } from "./fit.ts"
+import { displayed } from "./grep.ts"
+import { limitsOf } from "./present.ts"
 import type { ToolDef } from "./types.ts"
 
-const RESULT_LIMIT = 100
-
 const Parameters = z.object({
-  pattern: z.string().describe('Glob pattern to match file paths against, e.g. "**/*.ts" or "src/**/test_*.py"'),
-  path: z.string().optional().describe("Directory to search in. Defaults to the workspace root."),
+  pattern: z.string().describe("The glob, for example **/*.ts or src/**/test_*.py"),
+  path: z.string().optional().describe("Folder to search. Default: the workspace."),
 })
 
 type Args = z.infer<typeof Parameters>
 
-const DESCRIPTION = `Finds files by name pattern. Results are sorted by modification time, most recent first.
-
-Usage rules:
-- pattern is a glob, not a regex: "**/*.ts", "src/**/*.test.*".
-- To search file *contents* instead of names, use grep.
-- Results are capped at ${RESULT_LIMIT} files. If truncated, narrow the pattern.`
+/** For the lines behind the list */
+const NOTES_TOKENS = 100
 
 export const GlobTool: ToolDef<Args> = {
   id: "glob",
-  description: DESCRIPTION,
+  description: (setup) => `Finds files by name, newest change first. It takes a glob such as \`src/**/*.test.ts\`, not a regular expression; to search inside files use grep. At most ${limitsOf(setup ?? {}).globFiles} files come back.`,
   parameters: Parameters,
+  compact: {
+    description: (setup) => `Finds files by name, newest first, at most ${limitsOf(setup ?? {}).globFiles}.`,
+    parameters: z.object({
+      pattern: z.string().describe("For example **/test_*.py"),
+      path: z.string().optional().describe("Folder to search"),
+    }),
+  },
+  compactFrom: 32_000,
 
   async execute(args, ctx) {
     if (!args.pattern) throw new Error("pattern is required")
     await ctx.ask({ permission: "glob", patterns: [args.pattern] })
 
-    const searchDir = args.path
-      ? await authorizePath(args.path, ctx, "read")
-      : ctx.cwd
+    const folder = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
+    let isFolder = false
+    try { isFolder = statSync(folder).isDirectory() } catch { /* not there */ }
+    if (!isFolder) throw new Error(`${args.path ?? folder} is not a folder. Leave path out to search the whole workspace.`)
 
-    const found: Array<{ path: string; mtime: number }> = []
-    // rawPattern: the glob tool's pattern is an explicit glob, so keep its literal semantics
-    // (unlike grep's include — that one has to line up with ripgrep's basename semantics)
-    for await (const rel of walk(searchDir, args.pattern, true)) {
-      if (ctx.abortSignal.aborted) break
-      const absolute = resolve(searchDir, rel)
-      let mtime = 0
-      try {
-        mtime = statSync(absolute).mtimeMs
-      } catch {
-        continue
+    // An absolute pattern inside the folder means the same as a relative one
+    const pattern = (isAbsolute(args.pattern) ? relative(folder, args.pattern) : args.pattern).replaceAll("\\", "/").replace(/^\.\//, "")
+    const glob = new Bun.Glob(pattern)
+    const enter = DEPENDENCY_DIRS.filter((name) => pattern.includes(name))
+    const find = async (ignored: boolean) => {
+      const found: Array<{ path: string; mtime: number }> = []
+      for await (const path of walk(folder, { ignored, enter, signal: ctx.abortSignal })) {
+        if (!glob.match(path)) continue
+        try { found.push({ path, mtime: statSync(join(folder, path)).mtimeMs }) } catch { /* gone in the meantime */ }
       }
-      found.push({ path: absolute, mtime })
+      return found
     }
+    let found = await find(false)
+    const excluded = found.length === 0
+    if (excluded) found = await find(true)
+    if (ctx.abortSignal.aborted) throw new Error("Search interrupted")
 
-    found.sort((a, b) => b.mtime - a.mtime)
-    const truncated = found.length > RESULT_LIMIT
-    const shown = truncated ? found.slice(0, RESULT_LIMIT) : found
-
-    if (shown.length === 0) {
+    if (found.length === 0) {
+      const deeper = pattern.startsWith("**/") ? "" : " A name in any folder needs **/ in front."
       return {
-        output: "No files found",
+        output: `No file matches ${args.pattern} under ${args.path ?? "the workspace"}.${deeper}`,
         title: args.pattern,
         metadata: { truncated: false, files: 0 },
       }
     }
 
-    const out = shown.map((f) => f.path)
-    if (truncated) out.push("", `(Showing ${RESULT_LIMIT} of ${found.length} files. Narrow the pattern to see the rest.)`)
+    // Files of one checkout have the same time; by name, two runs give the same list
+    found.sort((a, b) => b.mtime - a.mtime || (a.path < b.path ? -1 : 1))
+    const limits = limitsOf(ctx), out: string[] = []
+    let left = limits.toolResultTokens - NOTES_TOKENS
+    for (const file of found.slice(0, limits.globFiles)) {
+      const path = displayed(join(folder, file.path), ctx)
+      left -= resultTokens(path) + 1
+      if (left < 0) break
+      out.push(path)
+    }
+    const shown = out.length, truncated = shown < found.length
+    if (truncated) out.push(`(the newest ${shown} of ${found.length}: narrow the pattern to see others)`)
+    if (excluded) out.push("(.gitignore excludes these)")
 
     return {
       output: out.join("\n"),

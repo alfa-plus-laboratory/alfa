@@ -23,7 +23,7 @@ import { canonicalPath, within } from "../../fs/guard.ts"
 import { configDir, dataDir } from "../../util/xdg.ts"
 import { DEFAULTS, evaluate } from "../rules.ts"
 
-const ACCOUNT_SECRETS =
+export const ACCOUNT_SECRETS =
   /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.azure|\.config\/gcloud)(?:\/|$)|(?:^|\/)(?:\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.config\/gh\/hosts\.yml|\.docker\/config\.json|\.kube\/config)$/
 
 /**
