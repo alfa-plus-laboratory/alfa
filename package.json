@@ -17,7 +17,7 @@
   "scripts": {
     "dev": "bun run bin/alfa",
     "typecheck": "tsc --noEmit",
-    "build": "bun build --compile --outfile bin/alfa-bin src/cli/main.ts",
+    "build": "bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --outfile bin/alfa-bin src/cli/main.ts",
     "test": "bun test",
     "start": "bun run bin/alfa"
   },

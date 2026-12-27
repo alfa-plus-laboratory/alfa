@@ -26,7 +26,8 @@
  * unaffected, but running the new one takes a restart. Saying so is the displaying
  * side's job (only it knows whether the user is in a terminal or in a session).
  */
-import { chmodSync, copyFileSync, createWriteStream, renameSync, rmSync, statSync, unlinkSync } from "node:fs"
+import { chmodSync, copyFileSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs"
+import { open } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { assetName, assetURL, currentPlatform, latestRelease, VERSION, isNewer } from "./release.ts"
 
@@ -205,7 +206,10 @@ async function download(
   let lastReport = 0
 
   const hasher = new Bun.CryptoHasher("sha256")
-  const file = createWriteStream(target)
+  // ⚠ Not createWriteStream: its failures (a folder we can't write to, a full disk) arrive as
+  //   an "error" event. Nothing listened, so Bun 1.3 waited for a "drain" that never came and
+  //   newer ones took the whole session down. A handle's write rejects right here instead
+  const file = await open(target, "w")
   try {
     for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
       hasher.update(chunk)
@@ -215,13 +219,13 @@ async function download(
         lastReport = now
         say(total !== undefined && Number.isFinite(total) ? { phase: "progress", received, total } : { phase: "progress", received })
       }
-      if (!file.write(chunk)) await new Promise((resolve) => file.once("drain", resolve))
+      for (let at = 0; at < chunk.byteLength; ) at += (await file.write(chunk, at)).bytesWritten
     }
     // The last report must always be the full amount: throttling swallows the tail end
     // and the bar would stop at 97%
     say(total !== undefined && Number.isFinite(total) ? { phase: "progress", received, total } : { phase: "progress", received })
   } finally {
-    await new Promise<void>((resolve, reject) => file.end((error?: Error) => (error ? reject(error) : resolve())))
+    await file.close()
   }
   // Downloaded 0 bytes: most likely blocked by a proxy or a full disk, and after chmod +x
   // it looks no different from a normal file
