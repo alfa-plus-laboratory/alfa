@@ -75,7 +75,7 @@ import { kill as killJob, killAll as killAllJobs, list as listJobs, read as read
 import { registerBuiltins } from "../tool/builtin.ts"
 import { createToolContext } from "../tool/context.ts"
 import type { Messenger } from "../tool/message.ts"
-import { ToolRegistry } from "../tool/registry.ts"
+import { ToolRegistry, withLimit } from "../tool/registry.ts"
 import { parseTodos, PlanNudge, type TodoItem } from "../tool/todo.ts"
 import type { Question } from "../tool/types.ts"
 import { envelope, inspectLocalText, LOCAL_SOURCES, sanitize, scanForInjection } from "../tool/untrusted.ts"
@@ -406,7 +406,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   // llm/adapt-tools.ts). When a server connects midway, its tools appear from the **next
   // turn** on — that invalidates the cache prefix once, so it only changes when something
   // really changed
-  const enabledTools = (info: ModelInfo = model.info) => [...tools.list(), ...mcp.tools()].filter((tool) => {
+  const enabledTools = (info: ModelInfo = model.info) => [...tools.list(), ...mcp.tools().map(withLimit)].filter((tool) => {
     if (gate.disabled(tool.id)) return false
     const patchProfile = info.promptProfile === "openai-codex"
     if (tool.id === "apply_patch") return patchProfile
