@@ -99,7 +99,10 @@ def resize(columns, rows=20):
     fcntl.ioctl(master,termios.TIOCSWINSZ,struct.pack('HHHH',rows,columns,0,0))
     # Popen owns a new session but no controlling terminal, so deliver WINCH explicitly.
     proc.send_signal(signal.SIGWINCH)
-    wait_for('\x1b[H\x1b[2J')
+    # A resize erases from the live area down, once the size has held still, and draws it
+    # again. Never the whole screen: that would take the lines above with it.
+    wait_for('\x1b[0J')
+    while select.select([master],[],[],0.2)[0]:capture.extend(os.read(master,65536))
 try:
     wait_for('OS sandbox:')
     send('resize中文draft');wait_for('resize中文draft')
@@ -124,6 +127,8 @@ try:
     wait_for('修改完成')
     assert Handler.requests[-1].get('max_tokens',Handler.requests[-1].get('max_completion_tokens'))==64000, 'active output limit was not applied to request'
     send('/context\r');wait_for('/cache-hit')
+    # At 40 columns a report row is two lines, with the input box redrawn between them
+    resize(100)
     cache_start=len(capture)
     send('/cache-hit\r');wait_for('Details: /debugger')
     assert b'Structural metrics' not in capture[cache_start:]
@@ -168,6 +173,9 @@ try:
         send(text+'\r');wait_for(needle)
     send('switch\r');wait_for('Active model: local2/mock')
     send('\x1b');time.sleep(0.2)
+    # The next steps run commands. Where the kernel sandbox can't start (Ubuntu restricts user
+    # namespaces) alfa rightly refuses to, so they run without it everywhere.
+    send('/sandbox off\r');wait_for('OS sandbox: off')
     send('/permission confirm\r');wait_for('confirm')
     send('/settings\r');wait_for('Settings')
     send('check\r');wait_for('Run now')
@@ -190,12 +198,15 @@ try:
     send('/permission default\r');wait_for('default')
     send('/permission auto\r');wait_for('permission mode:')
     trust_start=len(capture)
-    send('trust-fixture-request\r');wait_for('full-trust-fixture complete')
-    assert b'permission required:' not in bytes(capture[trust_start:]) and 'Approve ·'.encode() not in bytes(capture[trust_start:])
+    # Auto asks about one thing itself: the first read outside the workspace.
+    send('trust-fixture-request\r');wait_for('Approve · path.read')
+    send('s');wait_for('full-trust-fixture complete')
+    assert 'Approve · bash'.encode() not in bytes(capture[trust_start:])
     assert b'allowed without asking' not in bytes(capture[trust_start:])
     request_text=json.dumps(Handler.requests[-1],ensure_ascii=False)
     assert 'inherited-fixture-only' in request_text and 'full-trust-fixture-only' in request_text
-    send('/sandbox\r');wait_for('not in force while in auto')
+    # The setting holds in auto too.
+    send('/sandbox on\r');wait_for('OS sandbox: on')
     send('/permission default\r');wait_for('permission mode:')
     send('/sandbox\r');wait_for('OS sandbox: on')
     send('/access\r');wait_for('Initial root:')
@@ -230,7 +241,10 @@ try:
     pipe=subprocess.run(cli,input=b'hello\n/exit\n',env=env,capture_output=True,timeout=15)
     assert pipe.returncode==0 and b'\x1b[' not in pipe.stdout
     interrupted=subprocess.Popen(cli+['-p','longwait','--report',str(report)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-    time.sleep(0.8);interrupted.send_signal(2);interrupted.communicate(timeout=10)
+    # Until the request is out there is no turn to interrupt, only a program starting up
+    deadline=time.monotonic()+12
+    while time.monotonic()<deadline and not any('longwait' in json.dumps(r) for r in Handler.requests):time.sleep(0.05)
+    interrupted.send_signal(2);interrupted.communicate(timeout=10)
     assert interrupted.returncode==130
     assert json.loads(report.read_text())['interruptions']==1
     resumed=subprocess.run(cli+['--continue','-p','hello'],env=env,capture_output=True,timeout=15)
