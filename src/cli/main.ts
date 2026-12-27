@@ -68,7 +68,7 @@ import { firstFolderReview } from "./trust.ts"
 import { discoverMemories } from "../prompt/memory.ts"
 import { AGENTS_FILE, initPrompt, initScaffold } from "../prompt/init.ts"
 import { forgetApprovals } from "../permission/approvals.ts"
-import { modeInfo, MODES, normalizeMode, type PermissionMode } from "../permission/mode.ts"
+import { modeInfo, MODE_NAMES, MODES, normalizeMode, parseMode, type ModeChoice, type PermissionMode } from "../permission/mode.ts"
 import { type SessionInfo } from "../session/store.ts"
 import type { ToolPart } from "../session/schema.ts"
 import { killAll as killAllJobs } from "../tool/bash/jobs.ts"
@@ -152,7 +152,8 @@ Options:
       --no-markdown     print the model's replies as raw text
       --plain           compatibility alias (scrollback is now the default)
       --no-mouse        compatibility alias; native selection is always enabled
-      --permission <m>  confirm | default | auto (shift-tab switches it live)
+      --permission <m>  confirm | default | acceptEdits | plan | auto (shift-tab
+                        switches between these), or bypass | dontAsk
   -h, --help            show this help
   -v, --version         print version
 
@@ -246,12 +247,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   if (flags["no-color"] === true) setColorEnabled(false)
 
   /** CLI flag > config (openSession). The config value is left by the last /permission or shift-tab */
-  let startMode: PermissionMode | undefined
+  let startMode: ModeChoice | undefined
   if (flags.permission !== undefined) {
-    const resolved = normalizeMode(flags.permission)
+    const resolved = parseMode(flags.permission)
     if (!resolved) {
       process.stderr.write(theme.red(`Unknown permission mode "${flags.permission}".\n`))
-      process.stderr.write(theme.dim(`Try: ${MODES.join(", ")}\n`))
+      process.stderr.write(theme.dim(`Try: ${MODE_NAMES.join(", ")}\n`))
       return 2
     }
     startMode = resolved
@@ -529,7 +530,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   try {
     host = await openSession({
       cwd, root, config, registry, model,
-      ...(startMode ? { mode: startMode } : {}),
+      ...(startMode ?? {}),
       ...(flags.thinking === true ? { thinking: true } : {}),
       ...(flags.effort === undefined ? {} : { effort: isReasoningEffort(flags.effort) ? flags.effort : null }),
       ...(flags.continue === true ? { continueLatest: true } : {}),
@@ -1755,7 +1756,7 @@ async function permissionCommand(arg: string, deps: InteractiveDeps): Promise<vo
     const lines = [theme.dim("  ") + t.currentMode(theme.bold(current), modeInfo(current).hint)]
     for (const mode of MODES) {
       const marker = mode === current ? theme.green("  ● ") : "    "
-      lines.push(marker + theme.bold(mode.padEnd(8)) + theme.dim(modeInfo(mode).hint))
+      lines.push(marker + theme.bold(mode.padEnd(12)) + theme.dim(modeInfo(mode).hint))
     }
     lines.push(...rememberedLines(deps))
     lines.push(theme.dim(`  ${t.modeHowTo}`))
