@@ -39,7 +39,7 @@ import { basename, join, relative, resolve, isAbsolute } from "node:path"
 import { parseArgs } from "node:util"
 import { checkReminder, detectChecker, runCheck, worthChecking } from "../agent/check.ts"
 import { applyCompaction, createCompactor, midTurnNote, type CompactFn, type CompactResult } from "../agent/compact.ts"
-import { ContextMeter, contextReport, type ContextReport, type ContextSnapshot } from "../agent/context.ts"
+import { ContextMeter, contextReport, unmeasuredTokens, type ContextReport, type ContextSnapshot } from "../agent/context.ts"
 import { Emitter, type UIEvent } from "../agent/events.ts"
 import { isSettled, Loop, type Attachment } from "../agent/loop.ts"
 import { createSessionTitler } from "../agent/session-title.ts"
@@ -1285,14 +1285,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    * Compaction between the rounds of a long turn (see LoopDeps.between). Bound once the
    * interactive deps exist; -p runs have none and keep the turn-boundary path only.
    */
-  let betweenRounds: (() => Promise<boolean>) | undefined
-  // ⚠ One try per turn: a compaction that failed (or found too little to fold) would
-  //   otherwise be retried before every remaining round, a summarizer request each time
+  let betweenRounds: ((signal: AbortSignal) => Promise<boolean>) | undefined
+  // ⚠ Set once a compaction this turn failed or left the window over the line anyway:
+  //   repeated, it would be a summarizer request before every remaining round. Having too
+  //   little to fold yet doesn't count — a small window is over the line from the start
   let midTurnSpent = false
   const loop = new Loop({
     store,
     emitter,
-    between: () => betweenRounds?.() ?? Promise.resolve(false),
+    between: ({ abortSignal }) => betweenRounds?.(abortSignal) ?? Promise.resolve(false),
     verify: async ({ touched, abortSignal }) => {
       if (!checker || checkOff) return undefined
       if (!worthChecking(checker, touched)) return undefined
@@ -1984,10 +1985,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     const forced = new Promise<void>((resolve) => setTimeout(resolve, HANGUP_SHUTDOWN_MS).unref?.())
     void Promise.race([shutdown(), forced]).finally(() => process.exit(0))
   }
-  betweenRounds = async () => {
-    if (midTurnSpent || !deps.autoCompact() || deps.meter.snapshot.ratio < AUTO_COMPACT_AT) return false
-    const compacted = await runCompaction(deps, { auto: true, midTurn: true })
-    if (!compacted) midTurnSpent = true
+  betweenRounds = async (signal) => {
+    if (midTurnSpent || !deps.autoCompact()) return false
+    const history = store.listAll(session.id)
+    // No usage reported (some compatible servers send none): the estimate is all there is,
+    // and it was last taken at the turn boundary
+    if (meter.real === undefined) remeasure()
+    const { used, budget } = meter.snapshot
+    const next = used + (meter.real === undefined ? 0 : unmeasuredTokens(history))
+    // Nothing usable at all (a window smaller than the reserve): the gauge reads 0 there and
+    // the turn boundary never compacts. Do the same, or every other round would be one
+    if (budget === 0 || next < budget * AUTO_COMPACT_AT) return false
+    if (history.length - compactionIndex(history) < COMPACT_MIN_MID_TURN) return false
+    const compacted = await runCompaction(deps, { auto: true, midTurn: signal })
+    if (!compacted || meter.snapshot.ratio >= AUTO_COMPACT_AT) midTurnSpent = true
     return compacted
   }
   const deps: InteractiveDeps = {
@@ -1997,10 +2008,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     store, language, titleSession,
     meter, measure, remeasure, settleContext,
     diagnostics: () => diagnostics.snapshot(),
-    compact: (history, focus) => {
+    compact: (history, focus, midTurn) => {
       const controller = new AbortController()
       compaction = controller
-      return compactor(history, { signal: controller.signal, ...(focus ? { focus } : {}) }).finally(() => {
+      // Mid-turn the turn's own signal stops it too: quitting or switching mode cancels the
+      // turn without going through interrupt(), and the turn waits for this to come back
+      const signal = midTurn ? AbortSignal.any([controller.signal, midTurn]) : controller.signal
+      return compactor(history, { signal, ...(focus ? { focus } : {}), ...(midTurn ? { midTurn: true } : {}) }).finally(() => {
         compaction = undefined
       })
     },
@@ -2568,7 +2582,7 @@ interface InteractiveDeps {
   /** A turn finished: re-estimate + one reminder when nearly full */
   settleContext(): void
   /** Dispatch the compaction agent to write handoff notes. interrupt() handles aborts */
-  compact(history: MessageWithParts[], focus?: string): Promise<CompactResult>
+  compact(history: MessageWithParts[], focus?: string, midTurn?: AbortSignal): Promise<CompactResult>
   /**
    * The user wants to stop what's in progress.
    *
@@ -4095,6 +4109,11 @@ function exitLabel(exit: number | null | undefined, signal: string | undefined):
  * costs a request
  */
 const COMPACT_MIN_MESSAGES = 4
+/**
+ * The same between two rounds of a turn. Lower: there each message is a whole round, and on
+ * a small window the request plus two large reads is already all of it
+ */
+const COMPACT_MIN_MID_TURN = 3
 
 /**
  * At what fraction to act on our own.
@@ -4350,10 +4369,10 @@ function autoCompactCommand(arg: string, deps: InteractiveDeps): void {
  * write it once for each and sooner or later you get an error like "manual compaction
  * cleared the ledger, automatic didn't", which only surfaces in long sessions.
  */
-async function runCompaction(deps: InteractiveDeps, options: { focus?: string; auto?: boolean; midTurn?: boolean } = {}): Promise<boolean> {
+async function runCompaction(deps: InteractiveDeps, options: { focus?: string; auto?: boolean; midTurn?: AbortSignal } = {}): Promise<boolean> {
   const history = deps.store.listAll(deps.session.id)
   const foldable = history.length - compactionIndex(history)
-  if (foldable < COMPACT_MIN_MESSAGES) {
+  if (foldable < (options.midTurn ? COMPACT_MIN_MID_TURN : COMPACT_MIN_MESSAGES)) {
     // Stay quiet on the automatic path: the user pressed no key, and "nothing worth
     // compacting" isn't something they need to know
     if (!options.auto) deps.reply(theme.dim(`  ${t.compactNothing}`))
@@ -4367,12 +4386,14 @@ async function runCompaction(deps: InteractiveDeps, options: { focus?: string; a
   deps.reply(theme.dim(`  ${options.auto ? t.compactingAuto : t.compacting}`))
   let result: CompactResult
   try {
-    result = await deps.compact(history, options.focus)
+    result = await deps.compact(history, options.focus, options.midTurn)
   } finally {
     if (!options.midTurn) deps.setBusy(false)
   }
 
   if (result.failed || result.text.length === 0) {
+    // The turn reports its own interruption; a second red line about it says nothing new
+    if (options.midTurn?.aborted) return false
     const why = t.compactFailed(result.failed ?? "empty summary")
     deps.receipt(theme.red(`  ✗ ${why}`), "bad", why)
     return false
@@ -4382,7 +4403,10 @@ async function runCompaction(deps: InteractiveDeps, options: { focus?: string; a
     folded: result.folded,
     tokensBefore: before,
     ...(result.keptFrom ? { keptFrom: result.keptFrom } : {}),
-  }, options.midTurn ? midTurnNote(history, planLines(deps.plan.items)) : undefined)
+  }, {
+    ...(history.length > 0 ? { after: history.at(-1)! } : {}),
+    ...(options.midTurn ? { note: midTurnNote(history, planLines(deps.plan.items), result.keptFrom) } : {}),
+  })
   // The reported number is from the request **before** compaction and no longer counts.
   // Without clearing it, the gauge would stay frozen — right at the moment the user is
   // staring at it

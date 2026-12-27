@@ -5549,9 +5549,25 @@ gap between two rounds (`LoopDeps.between`): every tool of the last round has it
 and nothing has gone out since, so no call is cut. The turn in progress is then usually
 folded too — it rarely fits the verbatim tail — so the compaction point carries a
 synthetic note: carry on, no recap; the user's request verbatim (GOAL is a paraphrase);
-and the plan as it stood, which also stays pinned. One try per turn: a failed compaction
-retried before every round would be a summarizer call per round. The boundary stays the
-first choice; between rounds only when the window crosses AUTO_COMPACT_AT mid-turn.
+and the plan as it stood, which also stays pinned. The boundary stays the first choice;
+between rounds only when the window crosses AUTO_COMPACT_AT mid-turn.
+
+What a review of the first version turned up, each of it silent:
+
+- **The trigger counts what the next request adds.** The provider's number is one round old,
+  and that round's tool results are most of the growth: on a 32k window a single 50 KB read
+  goes from "fine" to overflow. So the last reply and its results are estimated on top
+  (`unmeasuredTokens`), and with no usage reported at all the estimate is retaken instead of
+  trusting the one from the turn boundary.
+- **The last round stays verbatim when it fits.** Its results came in after the last request,
+  so the model has never seen them; folded, it read "next: look at foo.ts" and read the same
+  file again. Mid-turn the cut may therefore fall before any round (`chooseTail`), which is
+  safe because a call and its result are one part here.
+- **The point goes right behind what the summarizer read, not at the time it answered.** A
+  line typed during the minute the summary took used to land before the point and vanish.
+- **A compaction that leaves the window over the line isn't repeated this turn**, nor is a
+  failed one: that would be a summarizer request per round. "Too little to fold yet" is
+  neither, and is asked again.
 
 ### What compaction folds can be read back
 

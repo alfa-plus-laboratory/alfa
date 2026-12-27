@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import { midTurnNote, withHistoryIndex } from "../src/agent/compact.ts"
 import type { MessageWithParts, Part } from "../src/session/schema.ts"
-import { renderTurn, searchTurns, splitTurns } from "../src/session/turns.ts"
+import { editedFiles, renderTurn, searchTurns, splitTurns } from "../src/session/turns.ts"
 import { RecallTool } from "../src/tool/recall.ts"
 import type { ToolContext } from "../src/tool/types.ts"
 
@@ -67,6 +67,21 @@ describe("turns", () => {
     expect(hits.map(hit => [hit.turn, hit.where])).toEqual([[2, "tool bash"]])
     expect(searchTurns(turns, "pnpm").map(hit => hit.turn)).toEqual([2, 1])
   })
+
+  // ★ The running recall call is in the store with the query as its input. Searched, it
+  //   answered every query with itself, and a miss was never reported
+  test("★ a search never finds the search: recall's own calls are not hits", () => {
+    const running = message("assistant", { type: "tool", callID: "r1", tool: "recall", state: { status: "running", input: { query: "zebra" }, time: { start: 1 } } })
+    expect(searchTurns(splitTurns([said("hello"), running]), "zebra")).toEqual([])
+    const earlier = ran("recall", { query: "E42" }, "turn 1 · tool bash: E42")
+    expect(searchTurns(splitTurns([ran("bash", { command: "make" }, "E42"), earlier]), "e42").map(hit => hit.where)).toEqual(["tool bash"])
+  })
+
+  test("a native patch's file is listed too — its path is in the metadata, not in filePath", () => {
+    const patched = message("assistant", { type: "tool", callID: "p1", tool: "apply_patch",
+      state: { status: "completed", input: { operation: { type: "update_file", path: "src/a.ts" } }, output: "ok", metadata: { filePath: "/r/src/a.ts" }, time: { start: 1, end: 2 } } })
+    expect(editedFiles([patched])).toEqual(["/r/src/a.ts"])
+  })
 })
 
 describe("the index pinned to a summary", () => {
@@ -126,5 +141,12 @@ describe("compacting in the middle of a turn", () => {
     expect(text).toContain("build the whole site")
     expect(text).not.toContain("reminder")
     expect(text).toContain("[>] pages")
+  })
+
+  test("a request inside the kept tail is right below already, so the note doesn't repeat it", () => {
+    const history = [said("first"), replied("ok"), said("second"), replied("on it")]
+    const text = midTurnNote(history, [], history[2]!.info.id)
+    expect(text).not.toContain("<request>")
+    expect(midTurnNote(history, [], history[3]!.info.id)).toContain("second")
   })
 })

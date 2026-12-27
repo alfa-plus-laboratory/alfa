@@ -59,14 +59,20 @@ export function turnRequest(turn: Turn): string {
   return first.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n").trim()
 }
 
-/** Paths edit/write actually changed in this turn, in order of first touch */
-export function turnFiles(turn: Turn): string[] {
+/**
+ * Paths that actually hit the disk, in order of first touch. Failed ones don't count — those
+ * were "tried", not "changed". Shared by the index and the file ledger (agent/compact.ts).
+ *
+ * ⚠ apply_patch carries its path inside `operation`, not as `filePath`: read the metadata
+ *   there, or every file a native-patch model edits goes missing without an error.
+ */
+export function editedFiles(messages: readonly MessageWithParts[]): string[] {
   const files = new Set<string>()
-  for (const message of turn.messages) {
+  for (const message of messages) {
     for (const part of message.parts) {
       if (part.type !== "tool" || part.state.status !== "completed") continue
-      if (part.tool !== "edit" && part.tool !== "write") continue
-      const path = (part.state.input as Record<string, unknown> | undefined)?.["filePath"]
+      if (part.tool !== "edit" && part.tool !== "write" && part.tool !== "apply_patch") continue
+      const path = (part.state.input as Record<string, unknown> | undefined)?.["filePath"] ?? part.state.metadata["filePath"]
       if (typeof path === "string" && path.length > 0) files.add(path)
     }
   }
@@ -89,7 +95,7 @@ export function turnLine(turn: Turn): string {
   }
   const when = stamp(turn.messages[0]?.info.timeCreated)
   const request = oneLine(turnRequest(turn), 90)
-  const files = turnFiles(turn)
+  const files = editedFiles(turn.messages)
   const shown = files.slice(0, 4).map(path => path.split("/").slice(-2).join("/"))
   return [
     `turn ${turn.number}`,
@@ -144,6 +150,11 @@ export interface Hit {
 /**
  * Pieces (a text, a tool call with its result) containing every word of the query,
  * ignoring case, newest first — the recent past is what a lookup is most often after.
+ *
+ * ⚠ Calls to recall itself are not searched. The call doing the searching is already in
+ *   the store with the query as its input, so it would always be the first hit: a miss
+ *   could never be reported, and every earlier lookup would come back ahead of the
+ *   original it found.
  */
 export function searchTurns(turns: readonly Turn[], query: string): Hit[] {
   const terms = query.toLowerCase().split(/\s+/).filter(term => term.length > 0)
@@ -167,7 +178,7 @@ function pieceOf(message: MessageWithParts, part: MessageWithParts["parts"][numb
   if (part.type === "text" && part.text.trim().length > 0) {
     return { where: message.info.role === "user" ? (part.synthetic ? "note" : "user") : "agent", text: part.text }
   }
-  if (part.type !== "tool" || part.state.status === "pending") return undefined
+  if (part.type !== "tool" || part.tool === "recall" || part.state.status === "pending") return undefined
   const state = part.state
   const input = "input" in state ? json(state.input) : ""
   const result = state.status === "completed" ? state.output : state.status === "error" ? state.error : ""

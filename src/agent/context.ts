@@ -341,6 +341,52 @@ function json(value: unknown): string {
   }
 }
 
+/**
+ * Roughly how much this message takes when sent verbatim. Same estimate as the gauge above.
+ */
+export function messageTokens(message: MessageWithParts): number {
+  let total = 0
+  for (const part of message.parts) {
+    switch (part.type) {
+      case "text":
+      case "reasoning":
+      case "memory":
+      case "compact":
+        total += estimateTokens(part.text)
+        break
+      case "tool": {
+        const state = part.state
+        if (state.status === "pending") break
+        if ("input" in state) total += estimateTokens(json(state.input))
+        if (state.status === "completed") total += estimateTokens(state.output)
+        else if (state.status === "error") total += estimateTokens(state.error)
+        break
+      }
+      case "file":
+        total += IMAGE_TOKENS
+        break
+      default:
+        break
+    }
+  }
+  return total
+}
+
+/**
+ * What joined the history after the request the provider last measured: the last reply with
+ * its tool results, and anything that arrived since.
+ *
+ * ★ Between two rounds the reported number is one round old, and that round's tool results
+ *   are the bulk of what the next request adds. On a small window that is the difference
+ *   between compacting in time and overflowing: one 50 KB read is ~14k tokens, close to
+ *   half of a 32k window.
+ */
+export function unmeasuredTokens(history: readonly MessageWithParts[]): number {
+  const from = history.findLastIndex((entry) => entry.info.role === "assistant")
+  if (from < 0) return 0
+  return history.slice(from).reduce((sum, entry) => sum + messageTokens(entry) + PER_MESSAGE, 0)
+}
+
 // ─────────────────────────────────────────────── Report
 
 export function contextReport(input: ContextInput): ContextReport {

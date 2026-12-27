@@ -20,9 +20,10 @@ import {
   sliceHistory,
   SLICE_KEYS,
   toolTokens,
+  unmeasuredTokens,
 } from "../src/agent/context.ts"
 import { applyCompaction, chooseTail, createCompactor, describeSession, withFileLedger } from "../src/agent/compact.ts"
-import { compactionIndex, toLLMMessages } from "../src/agent/to-model-messages.ts"
+import { compactionIndex, findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
 import { isSettled } from "../src/agent/loop.ts"
 import { billedFromHistory, usable } from "../src/agent/tokens.ts"
 import {
@@ -573,6 +574,29 @@ describe("how long a tail to keep", () => {
     const live = [said("最初"), replied("好"), replied("嗯"), replied("哦"), said("接着说"), ran("bash", {}, heavy)]
     expect(chooseTail(live, 20_000)).toBe(live.length)
   })
+
+  // One long turn has a single user message; cutting only there folds the tool results that
+  // came in after the last request, which the model has not seen once
+  test("★ mid-turn the cut may land on a round, so the last results stay verbatim", () => {
+    const live = [said("go"), ...Array.from({ length: 6 }, (_, i) => ran("read", { filePath: `${i}.ts` }, "x".repeat(3_600)))]
+    expect(chooseTail(live, 5_000)).toBe(live.length)
+    const cut = chooseTail(live, 5_000, true)
+    expect(cut).toBe(5)
+    const point = message("user", { type: "compact", text: "SUMMARY", folded: cut, tokensBefore: 1, keptFrom: live[cut]!.info.id })
+    const kept = toLLMMessages([...live, point])
+    expect(findUnpairedToolCalls(kept)).toEqual([])
+    expect(kept.map((m) => m.role)).toEqual(["user", "assistant", "tool", "assistant", "tool"])
+  })
+})
+
+describe("what the last usage report hasn't seen", () => {
+  test("the last reply with its results, and whatever came after; nothing before it", () => {
+    const history = [said("x".repeat(36_000)), ran("read", {}, "y".repeat(3_600)), said("z".repeat(360))]
+    const tokens = unmeasuredTokens(history)
+    expect(tokens).toBeGreaterThan(1_100)
+    expect(tokens).toBeLessThan(1_200)
+    expect(unmeasuredTokens([said("a")])).toBe(0)
+  })
 })
 
 describe("edited files pinned by code", () => {
@@ -661,6 +685,28 @@ describe("persisting compaction", () => {
     const flat = JSON.stringify(toLLMMessages(history))
     expect(flat).not.toContain("原来那句话")
     expect(flat).toContain("交接说明")
+    store.close()
+  })
+
+  // ★ The summary takes seconds to minutes. A line typed (or a subagent's report) meanwhile
+  //   was not in what the summarizer read; stamped "now", the point landed after it and
+  //   folded it away — gone from both the summary and the history, without an error
+  test("★ a message that arrives while the summary is being written is not folded with it", () => {
+    const store = new Store(":memory:")
+    store.createSession("s1", "/tmp")
+    const say = (id: string, text: string, timeCreated: number) => {
+      store.upsertMessage({ id, sessionID: "s1", role: "user", timeCreated })
+      store.upsertPart({ id: `p-${id}`, sessionID: "s1", messageID: id, timeCreated, type: "text", text })
+    }
+    const start = Date.now() - 60_000
+    say("m1", "the first request", start)
+    const given = store.listAll("s1")
+    say("m2", "stop, use pnpm instead", start + 30_000)
+    applyCompaction(store, "s1", "SUMMARY", { folded: 1, tokensBefore: 1 }, { after: given.at(-1)! })
+    const sent = JSON.stringify(toLLMMessages(store.listAll("s1")))
+    expect(sent).toContain("stop, use pnpm instead")
+    expect(sent.indexOf("SUMMARY")).toBeLessThan(sent.indexOf("stop, use pnpm instead"))
+    expect(sent).not.toContain("the first request")
     store.close()
   })
 })
@@ -771,6 +817,22 @@ describe("compaction agent", () => {
     const { compact, requests } = harness("GOAL: …")
     await compact(history, { focus: "那三行 429 报错的原文" })
     expect(JSON.stringify(requests[0]!.messages)).toContain("那三行 429 报错的原文")
+  })
+
+  // The first compaction's files are in the second one's material only as prose, and prose
+  // is what the ledger exists not to depend on
+  test("★ a second compaction still lists the files the first one folded, and doesn't re-read the old index", async () => {
+    const edit = (path: string) => ran("edit", { filePath: path }, "ok")
+    const first = [said("one"), edit("src/first.ts"), replied("a"), replied("b"), replied("c")]
+    const { compact, requests } = harness("GOAL: go on")
+    const summary = (await compact(first)).text
+    expect(summary).toContain("HISTORY INDEX")
+    const second = [...first, message("user", { type: "compact", text: summary, folded: 5, tokensBefore: 1 }), said("two"), edit("src/second.ts"), replied("d"), replied("e")]
+    const again = (await compact(second)).text
+    expect(again).toContain("- src/first.ts")
+    expect(again).toContain("- src/second.ts")
+    expect(JSON.stringify(requests[1]!.messages)).toContain("GOAL: go on")
+    expect(JSON.stringify(requests[1]!.messages)).not.toContain("HISTORY INDEX")
   })
 
   test("no focus, no extra section", async () => {

@@ -20,9 +20,9 @@ import type { AgentExecutionContext, LLMRequest, LLMStreamFn, ModelRef } from ".
 import { newMessageID, newPartID } from "../session/id.ts"
 import type { CompactPart, MessageWithParts } from "../session/schema.ts"
 import type { Store } from "../session/store.ts"
-import { estimateTokens, IMAGE_TOKENS } from "./context.ts"
+import { estimateTokens, messageTokens } from "./context.ts"
 import { liveHistory } from "./to-model-messages.ts"
-import { splitTurns, turnLine } from "../session/turns.ts"
+import { editedFiles, splitTurns, turnLine } from "../session/turns.ts"
 
 /**
  * Reading the full session can take minutes; a timeout must report command failure
@@ -60,8 +60,16 @@ const TAIL_SHARE = 0.2
  * last few turns"
  */
 const TAIL_MAX_TOKENS = 12_000
+/**
+ * The same share when compacting between two rounds of a running turn. Larger, because that
+ * tail starts with tool results **the model has never seen**: they came in after its last
+ * request, and folding them sends it straight back to the same read.
+ */
+const MID_TURN_TAIL_SHARE = 0.5
 /** At least this many must be folded, or this compaction isn't worth sending the request */
 const MIN_FOLD = 4
+/** Mid-turn every message is a whole round with its tool results, so two are worth folding */
+const MIN_FOLD_MID_TURN = 2
 
 /** Max number of changed files to list */
 const MAX_FILES = 40
@@ -72,6 +80,7 @@ const MAX_FILES = 40
  */
 const MAX_INDEX = 60
 const INDEX_HEAD = 10
+const INDEX_TITLE = "HISTORY INDEX"
 
 export interface CompactResult {
   /** The handoff note. Empty string on failure */
@@ -103,6 +112,8 @@ export interface CompactRequest {
    * the whole point of the last two days".
    */
   focus?: string
+  /** Compacting between two rounds of a turn still in progress. See chooseTail */
+  midTurn?: boolean
 }
 
 export type CompactFn = (history: MessageWithParts[], request?: CompactRequest) => Promise<CompactResult>
@@ -195,7 +206,7 @@ export function createCompactor(options: CompactOptions): CompactFn {
     // read again (its conclusions are in the previous handoff), and the order here differs
     // from the order in the store (see liveHistory)
     const live = liveHistory(history).messages
-    const cut = chooseTail(live, budget)
+    const cut = chooseTail(live, budget, request.midTurn === true)
     const material = describeSession(live.slice(0, cut), budget, { tail: cut < live.length })
     const kept = live.length - cut
     const empty = { text: "", dropped: 0, folded: 0, kept: 0 }
@@ -252,8 +263,12 @@ export function createCompactor(options: CompactOptions): CompactFn {
       // ★ Changed files are **pinned to the end by the program**, not left to the model to
       //   retell. It leaving out a path raises no error, and from then on nobody knows that
       //   file was touched — the most expensive kind of compaction failure
+      // ★ Both lists are counted from the **whole** stored history, not from `live`: what an
+      //   earlier compaction folded is in `live` only as that summary's prose, and a second
+      //   compaction would drop its files from a list that promises to be complete
       const tail = new Set(live.slice(cut).map(entry => entry.info.id))
-      return { ...outcome, text: withHistoryIndex(withFileLedger(text, live.slice(0, cut)), history, tail) }
+      const folded = history.filter(entry => !tail.has(entry.info.id))
+      return { ...outcome, text: withHistoryIndex(withFileLedger(text, folded), history, tail) }
     } catch (error) {
       // The user pressing esc looks the same as a timeout, but means something completely
       // different to them
@@ -281,57 +296,32 @@ export function createCompactor(options: CompactOptions): CompactFn {
  * If the tail is too long, this compaction frees little space, and it runs when the window
  * is nearly full — a "compacted and still full" is worse than no compaction: the user
  * thinks the problem is solved, and the next turn hits the wall just the same.
+ *
+ * ── Mid-turn a round is the unit ──
+ * One long turn is a single user message followed by dozens of rounds, so "whole turns"
+ * would keep nothing at all. A cut before an assistant message is just as safe: a call and
+ * its result are two states of one part in this store, so they can't be separated.
  */
-export function chooseTail(live: MessageWithParts[], budgetTokens: number): number {
-  const cap = Math.min(TAIL_MAX_TOKENS, Math.max(0, Math.floor(budgetTokens * TAIL_SHARE)))
-  if (cap === 0 || live.length <= MIN_FOLD) return live.length
+export function chooseTail(live: MessageWithParts[], budgetTokens: number, midTurn = false): number {
+  const share = midTurn ? MID_TURN_TAIL_SHARE : TAIL_SHARE
+  const cap = Math.min(TAIL_MAX_TOKENS, Math.max(0, Math.floor(budgetTokens * share)))
+  const minFold = midTurn ? MIN_FOLD_MID_TURN : MIN_FOLD
+  if (cap === 0 || live.length <= minFold) return live.length
 
   let used = 0
   let cut = live.length
-  for (let at = live.length - 1; at >= MIN_FOLD; at--) {
+  for (let at = live.length - 1; at >= minFold; at--) {
     const entry = live[at]!
     // ★ Measure by the size **as sent verbatim**; describeMessage can't be borrowed — that
     //   is material for the compaction agent, with every tool output trimmed to 1600
     //   chars. The tail isn't trimmed; measured that way, an 80k command output comes to
     //   only a thousand-odd, and "keep the last few turns" would refill the whole window
-    used += verbatimTokens(entry)
+    used += messageTokens(entry)
     if (used > cap) break
-    // Only the start of a turn is a place where the cut can fall
-    if (entry.info.role === "user") cut = at
+    // Only the start of a turn (mid-turn: of a round) is a place where the cut can fall
+    if (midTurn || entry.info.role === "user") cut = at
   }
   return cut
-}
-
-/**
- * Roughly how much this message takes when sent verbatim. Same estimate as the gauge (see
- * agent/context.ts)
- */
-function verbatimTokens(message: MessageWithParts): number {
-  let total = 0
-  for (const part of message.parts) {
-    switch (part.type) {
-      case "text":
-      case "reasoning":
-      case "memory":
-      case "compact":
-        total += estimateTokens(part.text)
-        break
-      case "tool": {
-        const state = part.state
-        if (state.status === "pending") break
-        if ("input" in state) total += estimateTokens(json(state.input))
-        if (state.status === "completed") total += estimateTokens(state.output)
-        else if (state.status === "error") total += estimateTokens(state.error)
-        break
-      }
-      case "file":
-        total += IMAGE_TOKENS
-        break
-      default:
-        break
-    }
-  }
-  return total
 }
 
 /**
@@ -343,7 +333,7 @@ function verbatimTokens(message: MessageWithParts): number {
  *   be lossy; this line may not.
  */
 export function withFileLedger(summary: string, folded: MessageWithParts[]): string {
-  const files = touchedFiles(folded)
+  const files = editedFiles(folded)
   if (files.length === 0) return summary
   const shown = files.slice(0, MAX_FILES)
   const more = files.length - shown.length
@@ -379,27 +369,19 @@ export function withHistoryIndex(summary: string, history: MessageWithParts[], k
   return [
     summary,
     "",
-    "HISTORY INDEX (recorded by the program; the original messages of these turns are still stored — recall reads a turn back in full, or searches them all)",
+    `${INDEX_TITLE} (recorded by the program; the original messages of these turns are still stored — recall reads a turn back in full, or searches them all)`,
     ...lines.map(line => `- ${line}`),
   ].join("\n")
 }
 
 /**
- * Paths that actually hit the disk, in order of first touch. Failed ones don't count — those
- * were "tried", not "changed"
+ * An earlier summary without the index pinned to its end. The next compaction writes a new
+ * index covering the same turns, so feeding the old one to the summarizer costs up to 60
+ * lines of its budget and invites it to copy them into the prose.
  */
-function touchedFiles(history: MessageWithParts[]): string[] {
-  const files = new Set<string>()
-  for (const message of history) {
-    for (const part of message.parts) {
-      if (part.type !== "tool" || part.state.status !== "completed") continue
-      if (part.tool !== "edit" && part.tool !== "write") continue
-      const input = part.state.input as Record<string, unknown> | undefined
-      const path = input?.["filePath"]
-      if (typeof path === "string" && path.length > 0) files.add(path)
-    }
-  }
-  return [...files]
+function withoutHistoryIndex(summary: string): string {
+  const at = summary.lastIndexOf(`\n${INDEX_TITLE} (`)
+  return at < 0 ? summary : summary.slice(0, at).trimEnd()
 }
 
 // ─────────────────────────────────────────────── Material
@@ -479,7 +461,7 @@ export function describeSession(
   // Changed files are counted by the program; it isn't trusted to count them right from the
   // tool lines. It follows this list when writing the DONE section — and the same list is
   // also pinned verbatim onto the end of the handoff note (see withFileLedger)
-  const files = touchedFiles(live)
+  const files = editedFiles(live)
   if (files.length > 0) {
     const shown = files.slice(0, MAX_FILES)
     lines.push(
@@ -518,8 +500,8 @@ function describeMessage(message: MessageWithParts): Entry {
     switch (part.type) {
       case "compact":
         // The handoff left by the previous compaction. It's the start of this history and
-        // already condensed — not a single character is trimmed
-        lines.push("[summary of everything before this point, written by an earlier compaction]", part.text)
+        // already condensed — nothing is trimmed but the index (see withoutHistoryIndex)
+        lines.push("[summary of everything before this point, written by an earlier compaction]", withoutHistoryIndex(part.text))
         break
       case "text":
         if (part.text.trim().length === 0) break
@@ -572,15 +554,28 @@ export function applyCompaction(
   sessionID: string,
   summary: string,
   stats: { folded: number; tokensBefore: number; keptFrom?: string },
-  /**
-   * Set when compacting between two rounds of a turn still in progress (see midTurnNote):
-   * goes into the same message as a synthetic text, after the summary.
-   */
-  note?: string,
+  options: {
+    /**
+     * Set when compacting between two rounds of a turn still in progress (see midTurnNote):
+     * goes into the same message as a synthetic text, after the summary.
+     */
+    note?: string
+    /**
+     * The last message the summarizer was given. The compaction point is placed right
+     * behind it, not at the current time.
+     *
+     * ★ A summary takes from seconds to minutes, and meanwhile the user can type and a
+     *   subagent can report; both go straight into the store. A point stamped when the
+     *   summary came back lands **after** them, and everything before the point is folded:
+     *   the message was in neither the summary nor the history, and nobody was told.
+     */
+    after?: MessageWithParts
+  } = {},
 ): CompactPart {
   const now = Date.now()
   const messageID = newMessageID()
-  store.upsertMessage({ id: messageID, sessionID, role: "user", timeCreated: now })
+  const timeCreated = options.after ? Math.min(now, options.after.info.timeCreated + 1) : now
+  store.upsertMessage({ id: messageID, sessionID, role: "user", timeCreated })
   const part: CompactPart = {
     id: newPartID(),
     sessionID,
@@ -593,8 +588,8 @@ export function applyCompaction(
     ...(stats.keptFrom !== undefined ? { keptFrom: stats.keptFrom } : {}),
   }
   store.upsertPart(part)
-  if (note !== undefined) {
-    store.upsertPart({ id: newPartID(), sessionID, messageID, timeCreated: now + 1, type: "text", text: note, synthetic: true })
+  if (options.note !== undefined) {
+    store.upsertPart({ id: newPartID(), sessionID, messageID, timeCreated: now + 1, type: "text", text: options.note, synthetic: true })
   }
   store.touchSession(sessionID)
   return part
@@ -609,12 +604,18 @@ export function applyCompaction(
  *   a long turn rarely fits the verbatim tail — so the user's words go along verbatim:
  *   GOAL is the summarizer's paraphrase, and a paraphrase is what drifts. The plan goes
  *   along for the same reason.
+ *
+ * @param keptFrom Where the verbatim tail starts, if there is one. A request inside the tail
+ *   is right below already and isn't repeated.
  */
-export function midTurnNote(history: MessageWithParts[], plan: readonly string[] = []): string {
-  const request = lastUserText(history).trim()
+export function midTurnNote(history: MessageWithParts[], plan: readonly string[] = [], keptFrom?: string): string {
+  const from = keptFrom === undefined ? -1 : history.findIndex((entry) => entry.info.id === keptFrom)
+  const request = from >= 0 && lastUserText(history.slice(from)).length > 0 ? "" : lastUserText(history).trim()
   return [
-    "This compaction happened in the middle of your work on the user's last request; the user has not said anything since.",
-    "Carry on from NEXT in the summary: no recap, no asking whether to continue.",
+    "This compaction happened in the middle of your work on the user's last request.",
+    from >= 0
+      ? "Your most recent steps follow verbatim. Carry on from them: no recap, no asking whether to continue."
+      : "Carry on from NEXT in the summary: no recap, no asking whether to continue.",
     ...(request.length > 0 ? ["", "The user's last request, verbatim:", "<request>", clip(request, MAX_TEXT), "</request>"] : []),
     // The todo call that set the plan is folded with everything else; without the list the
     // model would start a second plan or stop tracking, and the pinned row would follow it
