@@ -65,7 +65,7 @@ export interface JobSnapshot {
    * Who is waiting for **this one's** report (subagents only).
    *
    * ★ It decides whether the report is sent into the main conversation: if someone is
-   *   waiting, the report gets spliced into that one's brief (see briefFor in
+   *   waiting, the report gets spliced into that one's brief (see opening() in
    *   subagent.ts), and stuffing another copy into the main conversation hands back the
    *   very context that dispatching subagents was meant to save — twelve scouts each
    *   turning in a report, and the main conversation is full at once. If the agent that

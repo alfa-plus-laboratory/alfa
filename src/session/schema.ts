@@ -72,6 +72,8 @@ export const ReasoningPartSchema = z.object({
    * or you get a 400. Drop it when switching models — other providers don't accept it.
    */
   signature: z.string().optional(),
+  /** Taken out of the context to make room; it stays in the store. See ToolPart.cleared */
+  cleared: z.object({ at: z.number() }).optional(),
   time: z.object({ start: z.number(), end: z.number().optional() }).optional(),
 })
 
@@ -108,7 +110,18 @@ export const ToolPartSchema = z.object({
   /** The provider's toolCallId; used to pair up tool_result when replaying. */
   callID: z.string(),
   tool: z.string(),
+  /**
+   * The tool the model really named, when `tool` was run through it (tool/more_tools.ts).
+   * Everybody who shows or judges the call sees `tool`; only the replay needs this.
+   */
+  via: z.string().optional(),
   state: ToolStateSchema,
+  /**
+   * The result no longer goes to the model, or not whole: `text` goes in its place. Written
+   * once and stored, so every later request, and the one after a restart, sends the same.
+   * What the tool returned stays in `state`: recall, a replay and the next summary read that.
+   */
+  cleared: z.object({ at: z.number(), text: z.string() }).optional(),
 })
 
 export const StepStartPartSchema = z.object({
@@ -176,6 +189,13 @@ export const CompactPartSchema = z.object({
    * is the only answer. It takes part in no computation.
    */
   tokensBefore: z.number().default(0),
+  /**
+   * The whole message as the model reads it: the summary and what is pinned around it (the
+   * user's own words, the plan, what to do next). Absent on points written before it was.
+   */
+  rendered: z.string().optional(),
+  /** The plan at that moment. The todo call that set it is usually folded with the rest */
+  todos: z.array(z.unknown()).optional(),
 })
 
 /**

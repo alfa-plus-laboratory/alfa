@@ -11,8 +11,9 @@
  *
  * ── Estimation rule: rather rough than falsely precise ──
  * No tokenizer. A real tokenizer means swapping tables per model, and the purpose here is
- * "how much room is left"; being 10% off changes no decision. There are just two rules: CJK
- * characters run about 1 token per character, everything else 3.6 characters per token.
+ * "how much room is left"; being 10% off changes no decision. CJK characters run about 1
+ * token per character, everything else 3.6 characters per token, and tool results 3.1: code
+ * with line numbers and command output are denser than prose, and they are most of a history.
  * Each message adds a bit of structural overhead — the message wrapper, role names and
  * tool_use ids are all real positions that cost money.
  *
@@ -24,12 +25,12 @@
  */
 import { z } from "zod"
 import type { ModelInfo, Tokens } from "../llm/types.ts"
-import type { MessageWithParts } from "../session/schema.ts"
+import type { MessageWithParts, ToolPart } from "../session/schema.ts"
 import type { ToolDef } from "../tool/types.ts"
 import { isMcpTool } from "../mcp/tools.ts"
 import { contextLimits, usable } from "./limits.ts"
 import { accumulateBilled, contextTokens, emptyTokens, safe } from "./tokens.ts"
-import { liveHistory, loopStartIndex } from "./to-model-messages.ts"
+import { compactionPoint, liveHistory, loopStartIndex } from "./to-model-messages.ts"
 
 /**
  * Structural overhead of one message.
@@ -174,6 +175,10 @@ export interface ContextInput {
  */
 export const IMAGE_TOKENS = 1_600
 
+/** Characters per token. See the header */
+const PROSE_CHARS = 3.6
+const RESULT_CHARS = 3.1
+
 /**
  * Roughly how many tokens a piece of text is.
  *
@@ -181,7 +186,7 @@ export const IMAGE_TOKENS = 1_600
  * one per 3.6 characters. These two coefficients are rules of thumb from common BPE
  * vocabularies — not exact to the unit, but good enough to answer "how much is left".
  */
-export function estimateTokens(text: string): number {
+export function estimateTokens(text: string, perToken = PROSE_CHARS): number {
   if (text.length === 0) return 0
   let wide = 0
   let rest = 0
@@ -189,7 +194,12 @@ export function estimateTokens(text: string): number {
     if (isIdeograph(char.codePointAt(0) ?? 0)) wide++
     else rest++
   }
-  return Math.ceil(wide + rest / 3.6)
+  return Math.ceil(wide + rest / perToken)
+}
+
+/** The same for what a tool returned. See the header */
+export function resultTokens(text: string): number {
+  return estimateTokens(text, RESULT_CHARS)
 }
 
 /**
@@ -210,24 +220,23 @@ function isIdeograph(code: number): boolean {
 /**
  * How much the tool definitions take.
  *
- * The schema follows the code, not the session, so it's cached by id — regenerating the
- * JSON Schema every time the gauge opens is wasted effort. Descriptions are **not cached**:
- * bash's description is a lazy function that changes with the shell and the cap constants.
+ * Kept per schema object, not per tool: a small model gets a shorter schema for the same tool,
+ * and turning zod into JSON Schema on every look at the gauge is wasted effort.
  */
-const schemaCache = new Map<string, number>()
+const schemaCache = new WeakMap<object, number>()
 
 export function toolTokens(tools: ToolDef<any>[]): number {
   let total = 0
   for (const tool of tools) {
     const description = typeof tool.description === "function" ? tool.description() : tool.description
-    let schema = schemaCache.get(tool.id)
-    if (schema === undefined) {
-      schema = schemaTokens(tool)
-      schemaCache.set(tool.id, schema)
-    }
-    total += estimateTokens(tool.id) + estimateTokens(description) + schema + PER_TOOL_DEF
+    total += estimateTokens(tool.id) + estimateTokens(description) + schemaTokens(tool) + PER_TOOL_DEF
   }
   return total
+}
+
+/** What stands in front of every request whatever the conversation holds */
+export function fixedTokens(system: readonly string[], tools: ToolDef<any>[]): number {
+  return system.reduce((sum, part) => sum + estimateTokens(part), 0) + toolTokens(tools)
 }
 
 /**
@@ -238,11 +247,17 @@ export function toolTokens(tools: ToolDef<any>[]): number {
  * while throwing would keep the whole `/context` from opening.
  */
 function schemaTokens(tool: ToolDef<any>): number {
-  try {
-    return estimateTokens(JSON.stringify(z.toJSONSchema(tool.parameters as never)))
-  } catch {
-    return 120
+  const source = (tool.rawSchema ?? tool.parameters) as object
+  let tokens = schemaCache.get(source)
+  if (tokens === undefined) {
+    try {
+      tokens = estimateTokens(JSON.stringify(tool.rawSchema ?? z.toJSONSchema(tool.parameters as never)))
+    } catch {
+      tokens = 120
+    }
+    if (source && typeof source === "object") schemaCache.set(source, tokens)
   }
+  return tokens
 }
 
 // ─────────────────────────────────────────────── Slices
@@ -257,7 +272,7 @@ function schemaTokens(tool: ToolDef<any>): number {
  * thinking was dropped long ago (see to-model-messages.ts). It was once counted
  * unconditionally, so the gauge carried a big slice of thinking that was never sent.
  */
-export function sliceHistory(history: MessageWithParts[]): { slices: Map<SliceKey, ContextSlice>; messages: number } {
+export function sliceHistory(history: MessageWithParts[], keepReasoning?: ModelInfo["keepReasoning"]): { slices: Map<SliceKey, ContextSlice>; messages: number } {
   const slices = new Map<SliceKey, ContextSlice>()
   const add = (key: SliceKey, tokens: number) => {
     const slice = slices.get(key) ?? { key, tokens: 0 }
@@ -290,7 +305,7 @@ export function sliceHistory(history: MessageWithParts[]): { slices: Map<SliceKe
           add(part.synthetic && !injected ? "env" : own, estimateTokens(part.text))
           break
         case "compact":
-          add("summary", estimateTokens(part.text))
+          add("summary", estimateTokens(part.rendered ?? part.text))
           break
         case "memory":
           add("memory", estimateTokens(part.text))
@@ -301,13 +316,13 @@ export function sliceHistory(history: MessageWithParts[]): { slices: Map<SliceKe
           break
         case "reasoning":
           // Thinking outside this loop is never sent; counting it would be overreporting
-          if (index > loopStart) add("thinking", estimateTokens(part.text))
+          if (!part.cleared && (keepReasoning === "all" || index > loopStart)) add("thinking", estimateTokens(part.text))
           break
         case "tool": {
           const state = part.state
           if (state.status === "pending") break // dropped whole, never reaches the model
           add("call", estimateTokens(json(state.input)) + PER_TOOL_CALL + estimateTokens(part.tool))
-          const output = state.status === "completed" ? state.output : state.status === "error" ? state.error : ""
+          const output = sentResult(part)
           // ★ An opened skill counts toward skills, not result.
           //
           //   It looks like tool output, but it isn't: what `read` returns is the file
@@ -321,7 +336,7 @@ export function sliceHistory(history: MessageWithParts[]): { slices: Map<SliceKe
           //   and a skills slice counting only the catalog would hide **the very number
           //   that tests that claim** inside result. Only when you can see "four catalog
           //   entries at 262 tokens, two opened for 2.4k" does the trade-off hold up.
-          add(part.tool === SKILL_TOOL ? "skills" : "result", estimateTokens(output) + PER_TOOL_CALL)
+          add(part.tool === SKILL_TOOL ? "skills" : "result", resultTokens(output) + PER_TOOL_CALL)
           break
         }
         default:
@@ -342,25 +357,35 @@ function json(value: unknown): string {
   }
 }
 
+/** A tool's result as it goes to the model now. See ToolPart.cleared */
+export function sentResult(part: ToolPart): string {
+  if (part.cleared) return part.cleared.text
+  return part.state.status === "completed" ? part.state.output : part.state.status === "error" ? part.state.error : ""
+}
+
 /**
- * Roughly how much this message takes when sent verbatim. Same estimate as the gauge above.
+ * Roughly how much this message takes as it is sent. Same estimate as the gauge above.
+ *
+ * @param reasoning Whether its thinking goes along (loopStartIndex decides)
  */
-export function messageTokens(message: MessageWithParts): number {
-  let total = 0
+export function messageTokens(message: MessageWithParts, reasoning = true): number {
+  let total = PER_MESSAGE
   for (const part of message.parts) {
     switch (part.type) {
       case "text":
-      case "reasoning":
       case "memory":
-      case "compact":
         total += estimateTokens(part.text)
+        break
+      case "compact":
+        total += estimateTokens(part.rendered ?? part.text)
+        break
+      case "reasoning":
+        if (reasoning && !part.cleared) total += estimateTokens(part.text)
         break
       case "tool": {
         const state = part.state
         if (state.status === "pending") break
-        if ("input" in state) total += estimateTokens(json(state.input))
-        if (state.status === "completed") total += estimateTokens(state.output)
-        else if (state.status === "error") total += estimateTokens(state.error)
+        total += estimateTokens(json(state.input)) + estimateTokens(part.tool) + resultTokens(sentResult(part)) + 2 * PER_TOOL_CALL
         break
       }
       case "file":
@@ -373,25 +398,59 @@ export function messageTokens(message: MessageWithParts): number {
   return total
 }
 
+export interface PromptSize {
+  tokens: number
+  /** Built on a number the provider reported, not estimated from the first word */
+  measured: boolean
+}
+
 /**
- * What joined the history after the request the provider last measured: the last reply with
- * its tool results, and anything that arrived since.
+ * How long the next prompt will be: what the provider reported for the last one plus an
+ * estimate of what has joined since, which is the last reply, its tool results, and
+ * whatever arrived after them.
  *
- * ★ Between two rounds the reported number is one round old, and that round's tool results
- *   are the bulk of what the next request adds. On a small window that is the difference
- *   between compacting in time and overflowing: one 50 KB read is ~14k tokens, close to
- *   half of a 32k window.
+ * ★ Those results are the bulk of what a request adds. One 50 KB read is ~14k tokens, close
+ *   to half of a 32k window: that is the difference between making room in time and
+ *   overflowing.
+ *
+ * A reported number holds only as long as nothing in front of it was taken away. After a
+ * compaction or a clearing everything is estimated, until the next reply reports again.
+ *
+ * @param fixed Tokens of the system prompt and the tool list
  */
-export function unmeasuredTokens(history: readonly MessageWithParts[]): number {
-  const from = history.findLastIndex((entry) => entry.info.role === "assistant")
-  if (from < 0) return 0
-  return history.slice(from).reduce((sum, entry) => sum + messageTokens(entry) + PER_MESSAGE, 0)
+export function promptSize(history: MessageWithParts[], info: Pick<ModelInfo, "ref" | "cacheInInput" | "keepReasoning">, fixed: number): PromptSize {
+  const live = liveHistory(history).messages
+  const all = info.keepReasoning === "all", start = loopStartIndex(live)
+  const at = measuredAt(history, live, info)
+  if (at < 0) return { tokens: live.reduce((sum, entry, index) => sum + messageTokens(entry, all || index > start), fixed), measured: false }
+
+  const reply = live[at]!.info
+  let tokens = contextTokens(reply.role === "assistant" ? reply.tokens : undefined, info)
+  for (let i = at; i < live.length; i++) tokens += messageTokens(live[i]!, all || i > start)
+  // A new loop has begun since, so thinking that was in that prompt isn't in this one
+  if (!all) for (let i = loopStartIndex(live.slice(0, at)) + 1; i < at && i <= start; i++) {
+    for (const part of live[i]!.parts) if (part.type === "reasoning" && !part.cleared) tokens -= estimateTokens(part.text)
+  }
+  return { tokens: Math.max(0, tokens), measured: true }
+}
+
+/** Index in `live` of the last reply whose reported prompt size still says something. -1 = none */
+function measuredAt(history: MessageWithParts[], live: MessageWithParts[], info: Pick<ModelInfo, "ref" | "cacheInInput">): number {
+  const at = live.findLastIndex(({ info: message }) =>
+    message.role === "assistant" && message.providerID === info.ref.providerID && message.modelID === info.ref.modelID && contextTokens(message.tokens, info) > 0)
+  if (at < 0) return -1
+  const reply = live[at]!
+  const point = compactionPoint(history)
+  if (point >= 0 && history.indexOf(reply) < point) return -1
+  const clearedAt = live.reduce((latest, entry) => entry.parts.reduce((time, part) =>
+    (part.type === "tool" || part.type === "reasoning") && part.cleared ? Math.max(time, part.cleared.at) : time, latest), 0)
+  return clearedAt >= reply.info.timeCreated ? -1 : at
 }
 
 // ─────────────────────────────────────────────── Report
 
 export function contextReport(input: ContextInput): ContextReport {
-  const { slices, messages } = sliceHistory(input.history)
+  const { slices, messages } = sliceHistory(input.history, input.info.keepReasoning)
   const system = input.system.reduce((sum, part) => sum + estimateTokens(part), 0)
   /**
    * ★ Whatever is split out must be **subtracted** from the slice it came from.

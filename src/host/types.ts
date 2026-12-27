@@ -2,7 +2,8 @@
  * What a front end and a session say to each other. The terminal is one front end; a host
  * program on the other end of a pipe is another.
  */
-import type { CompactResult } from "../agent/compact.ts"
+import type { Relief } from "../agent/auto-compact.ts"
+import type { CompactFn } from "../agent/compact.ts"
 import type { ContextMeter, ContextReport } from "../agent/context.ts"
 import type { Emitter, UIEvent } from "../agent/events.ts"
 import type { Verdict } from "../agent/loop.ts"
@@ -25,7 +26,6 @@ import type { PermissionRules } from "../permission/user-rules.ts"
 import type { SkillSet } from "../prompt/skills.ts"
 import type { AccessManager } from "../security/access.ts"
 import type { SshHostAccess } from "../security/ssh-access.ts"
-import type { MessageWithParts } from "../session/schema.ts"
 import type { Store, SessionInfo } from "../session/store.ts"
 import type { JobSnapshot } from "../tool/background.ts"
 import type { TodoItem } from "../tool/todo.ts"
@@ -74,8 +74,6 @@ export interface HostOptions {
   mode?: PermissionMode
   /** Refuse whatever the mode would ask about. A host calls default with this "dontAsk" */
   dontAsk?: boolean
-  /** Nobody can answer a question or approve a call in this run: a pipe, `-p`, CI */
-  unattended?: boolean
   /** Rules on top of the user's own, e.g. files the host protects. They hold in every mode */
   permissions?: PermissionRules
   thinking?: boolean
@@ -105,6 +103,11 @@ export interface HostOptions {
   trust?: "trusted" | "untrusted"
   /** Tools the front end implements itself, offered next to the built-in ones */
   tools?: ToolDef<any>[]
+  /**
+   * Nobody can answer a question or approve a call in this run: `-p`, a pipe, a host without
+   * a channel for it. The model is told so, and gets no tool that asks
+   */
+  unattended?: boolean
   /** Added to the end of the main agent's system prompt. Subagents don't get it */
   appendSystemPrompt?: string
   /** Model requests per turn at most. Default MAX_STEPS */
@@ -210,8 +213,10 @@ export interface HostSession {
   remeasure(): void
   /** A turn finished: re-estimate + one reminder when nearly full */
   settleContext(): void
-  /** Have the summary written, and nothing else. compactSession in host/actions.ts does the rest */
-  compact(history: MessageWithParts[], focus?: string, midTurn?: AbortSignal): Promise<CompactResult>
+  /** Have the summary written, and nothing else. `relief` does the rest */
+  compact: CompactFn
+  /** Makes room in the history: the loop, /compact and the end of a turn all go through it */
+  relief: Relief
   /**
    * The user wants to stop what's in progress.
    *
@@ -254,22 +259,11 @@ export interface HostSession {
    */
   steer(input: TurnInput): boolean
   /**
-   * Insert a message into the current session that **the model sees but the UI doesn't
-   * show**.
+   * Something the model should know with its next request, built with note() in
+   * prompt/note.ts. Synthetic: the transcript doesn't show it. It never starts a turn.
    *
-   * ── Why flipping a switch also inserts a message into history ──
-   * The system prompt is rebuilt every step, so once `/agentflow` is flipped, the next
-   * request already carries the new section — in theory "effective immediately". In real
-   * runs it isn't: in a session twenty turns in, **history speaks much louder than
-   * system**. In front of the model sit twenty turns of evidence that "I've always done
-   * it myself", while the change happens only inside a long text it has seen since the
-   * first request, with a few sections quietly swapped this time. What the user sees is
-   * "I flipped the switch, and it's still doing things the old way".
-   *
-   * A message landing **at the moment of the switch** turns it into an event: it has a
-   * position, a time, and sits right next to the steps that follow. The synthetic flag
-   * keeps it out of the scrollback — it's not something the user
-   * said (see TextPart.synthetic in session/schema.ts).
+   * Changes of mode, sandbox, grants, trust and agentflow need no call: the session compares
+   * what the model was told with what holds, and says the difference itself.
    */
   noteToModel(text: string): void
   /** Whether history holds an unanswered message (that's how subagent reports come in) */
@@ -317,6 +311,10 @@ export interface HostSession {
    */
   agentflow(): number | false
   setAgentflow(value: number | false): void
+  /** How many subagents may be queued or running at once while agentflow is on */
+  flowTotal(): number
+  /** What notes in the conversation have told and still holds, for the text that replaces them */
+  standingLines(): string[]
   /** Self-compact when the window is nearly full. Read and written by `/compact auto` */
   autoCompact(): boolean
   setAutoCompact(value: boolean): void

@@ -6,7 +6,9 @@
 import { test, expect } from "bun:test"
 import { approvalReason, renderRequest } from "../src/cli/confirm.ts"
 import type { PromptRequest } from "../src/permission/gate.ts"
+import { builtinSkills } from "../src/prompt/builtin-skills.ts"
 import { safetyBlock } from "../src/prompt/safety.ts"
+import { sessionNote } from "../src/prompt/session-note.ts"
 
 const request = (cause: PromptRequest["cause"]): PromptRequest => ({
   permission: "bash", cause, patterns: ["cat /outside/value"],
@@ -27,10 +29,13 @@ test("shell approval distinguishes operation consent from path grants in every a
 })
 
 test("runtime guidance refreshes facts and does not diagnose sandbox failure from errno alone", () => {
-  const text = safetyBlock()
-  expect(text).toContain("call environment before answering")
-  expect(text).toContain("approving a command does not grant its paths")
-  expect(text).toContain("EPERM or EACCES alone does not establish")
-  expect(text).toContain("do not default to disabling the sandbox")
-  expect(text).toContain("workspaceRoot includes its descendants")
+  expect(safetyBlock()).toContain("An error message is not yet a cause.")
+  const skill = builtinSkills().find((one) => one.source.includes("alfa-sandbox"))!.text
+  expect(skill).toContain("Call the `environment` tool for the current state before you explain it")
+  expect(skill).toContain("Approving a command does not open a folder")
+  expect(skill).toContain("`EPERM` or `EACCES` alone does not show that the sandbox is the cause")
+  // In the session itself, while it is on
+  const note = sessionNote({ mode: "auto", classifier: true, sandbox: true, grants: [], untrusted: false }, "full")
+  expect(note).toContain("approving a command does not add a folder")
+  expect(note).toContain("do not suggest switching the sandbox off first")
 })

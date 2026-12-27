@@ -10,7 +10,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Emitter, type UIEvent } from "../src/agent/events.ts"
 import { isSettled, Loop } from "../src/agent/loop.ts"
-import { applyCompaction, midTurnNote } from "../src/agent/compact.ts"
+import { applyCompaction } from "../src/agent/compact.ts"
 import { Processor } from "../src/agent/processor.ts"
 import { toLLMMessages } from "../src/agent/to-model-messages.ts"
 import { appendUserMessage } from "../src/agent/user-message.ts"
@@ -71,7 +71,7 @@ describe("listLive", () => {
     const typed = s.user("refactor it"); s.assistant(typed, { edit: "/repo/before.ts" })
     const report = s.user("report from a subagent", true); s.assistant(report, { edit: "/repo/after.ts" })
     const history = s.store.listAll(s.id)
-    applyCompaction(s.store, s.id, "SUMMARY", { folded: history.length, tokensBefore: 1 }, { after: history.at(-1)!, note: midTurnNote(history) })
+    applyCompaction(s.store, s.id, "SUMMARY", { folded: history.length, tokensBefore: 1 }, { after: history.at(-1)!, rendered: "SUMMARY, go on" })
     same(s.store, s.id)
 
     let touched: string[] = []
@@ -86,6 +86,33 @@ describe("listLive", () => {
     await loop.run({ sessionID: s.id, model: MODEL, abortSignal: new AbortController().signal })
     expect(touched.toSorted()).toEqual(["/repo/after.ts", "/repo/before.ts"])
   })
+
+  test("★ a message that is only an image is one the user sent, too", () => {
+    const s = session()
+    s.assistant(s.user("before"), { text: "one" })
+    const image = "msg_1025"
+    s.store.upsertMessage({ id: image, sessionID: s.id, role: "user", timeCreated: 1_025 })
+    s.store.upsertPart({ id: "prt_image", sessionID: s.id, messageID: image, timeCreated: 1_025, type: "file", mediaType: "image/png", url: "data:image/png;base64,AA==" } as Part)
+    s.assistant(s.user("a report", true), { text: "seen" })
+    applyCompaction(s.store, s.id, "SUMMARY", { folded: 5, tokensBefore: 1 }, { after: s.store.listAll(s.id).at(-1)! })
+    // Read back to "before", the turn would have had the edits of the one before it
+    expect(s.store.listLive(s.id)[0]!.info.id).toBe(image)
+    same(s.store, s.id)
+  })
+})
+
+test("★ a compaction is in the store whole or not at all", () => {
+  const s = session()
+  s.assistant(s.user("first"), { text: "one" })
+  const before = s.store.listAll(s.id)
+  const write = s.store.upsertPart.bind(s.store)
+  s.store.upsertPart = () => { throw new Error("killed here") }
+  expect(() => applyCompaction(s.store, s.id, "SUMMARY", { folded: 2, tokensBefore: 1 })).toThrow("killed here")
+  s.store.upsertPart = write
+  // The message without its part read as one that waits for an answer
+  expect(s.store.listAll(s.id)).toEqual(before)
+  expect(isSettled(s.store.listLive(s.id))).toBe(true)
+  s.store.close()
 })
 
 describe("fork and truncate", () => {

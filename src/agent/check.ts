@@ -31,6 +31,7 @@
  * compilers are **the other way around**: the first error is often the root cause, and the
  * dozens after it are its aftershocks. So here we keep the head.
  */
+import { note } from "../prompt/note.ts"
 import type { AccessManager } from "../security/access.ts"
 import { sandboxShell } from "../security/sandbox.ts"
 import { spawn } from "node:child_process"
@@ -255,31 +256,22 @@ function clamp(raw: string): string {
 /**
  * The text fed back to the model.
  *
- * ── All three sentences are required ──
- * 1. This ran automatically; it isn't the user talking — otherwise it replies "OK, I'll
- *    change it the way you said", when the user never said a word.
- * 2. First judge whether your changes caused it — a repo that already didn't compile (which
- *    is exactly why many people open an agent) would send it diving in to fix a pile of
- *    things unrelated to this task.
- * 3. If you can't fix it, say so; don't force it — silently working around it is worse than
- *    reporting an error.
+ * Problems that were there before stay: a repository that already didn't compile, which is
+ * why many people open an agent, would otherwise send it off to fix things nobody asked for.
+ * It is asked for its whole answer again, because only the last message counts as the answer,
+ * and "fixed the two type errors" isn't one.
  */
 export function checkReminder(checker: Checker, output: string): string {
-  return [
-    "<system-reminder>",
-    `An automatic check ran after your edits and reported problems. This was run by the harness, not by the user —`,
-    `do not thank the user for it or treat it as a new request.`,
-    "",
+  return note([
+    "alfa ran this check after your edits, and it reports problems. The user has not seen it.",
     `$ ${checker.command}`,
     output,
     "",
-    "Before you answer: decide whether these problems come from the changes you just made.",
-    "- Caused by your changes: fix them, then finish the task.",
-    "- Pre-existing and unrelated: leave them alone and say so in one line, so the user knows the repo was",
-    "  already in that state.",
-    "Never silently work around a problem you cannot fix — say what it is and where.",
-    "</system-reminder>",
-  ].join("\n")
+    "- Problems from your changes: fix them.",
+    "- Problems that were there before: leave them, and name them in one line.",
+    "- A problem you cannot fix: say what it is and where. Do not hide it by switching the check off or silencing the error.",
+    "Then give your complete final answer again: only your last message counts as the answer.",
+  ].join("\n"))
 }
 
 function describe(error: unknown): string {

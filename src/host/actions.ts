@@ -9,16 +9,13 @@
  * After clear, resume and fork, call host.settleContext() once that has been said: it may
  * add a line of its own about the window.
  */
-import { applyCompaction, midTurnNote, type CompactResult } from "../agent/compact.ts"
-import { unmeasuredTokens } from "../agent/context.ts"
+import type { FoldOutcome } from "../agent/auto-compact.ts"
 import { latestPlan } from "../agent/plan.ts"
-import { compactionIndex } from "../agent/to-model-messages.ts"
 import { billedFromHistory } from "../agent/tokens.ts"
 import { forgetReads } from "../fs/freshness.ts"
 import { newSessionID } from "../session/id.ts"
 import type { MessageWithParts } from "../session/schema.ts"
 import { killAll as killAllJobs } from "../tool/bash/jobs.ts"
-import { planLines } from "../tool/todo.ts"
 import { SessionInUseError, UnknownSessionError, type HostSession } from "./types.ts"
 
 export interface SwitchResult {
@@ -76,80 +73,27 @@ function change(host: HostSession, sessionID: string, history: MessageWithParts[
 
 // ─────────────────────────────────────────────── Compaction
 
-/** With fewer messages than this there's nothing worth compacting; it costs a request too */
-const COMPACT_MIN_MESSAGES = 4
-/**
- * The same between two rounds of a turn. Lower: there each message is a whole round, and on
- * a small window the request plus two large reads is already all of it
- */
-const COMPACT_MIN_MID_TURN = 3
-
-export type CompactOutcome =
-  /** Too little to fold. No event was sent */
-  | { status: "nothing" }
-  | { status: "failed"; reason: string }
-  | { status: "done"; folded: number; kept: number; freed: number }
+export type CompactOutcome = FoldOutcome
 
 /**
- * Fold the history into a summary, for `/compact` and the automatic trigger alike. Written
- * once for each, sooner or later you get "manual compaction cleared the ledger, automatic
- * didn't", which only shows in long sessions.
+ * Fold the history into a summary because the user asked for it. The loop makes room by
+ * itself, through the same Relief (agent/auto-compact.ts): written once for each, sooner or
+ * later you get "manual compaction cleared the ledger, automatic didn't", which only shows in
+ * long sessions.
  *
  * Its start and end go out as compaction.start / compaction.end events.
- *
- * @param options.midTurn the running turn's signal, when compacting between two of its rounds
  */
-export async function compactSession(host: HostSession, options: { focus?: string; auto?: boolean; midTurn?: AbortSignal } = {}): Promise<CompactOutcome> {
-  const { store, session, meter } = host
-  const sessionID = session.id
-  const history = store.listAll(sessionID)
-  if (history.length - compactionIndex(history) < (options.midTurn ? COMPACT_MIN_MID_TURN : COMPACT_MIN_MESSAGES)) return { status: "nothing" }
-
-  const tokensBefore = meter.snapshot.used
-  const about = { sessionID, trigger: options.auto ? "auto" as const : "manual" as const, midTurn: options.midTurn !== undefined, tokensBefore }
-  host.emitter.emit({ type: "compaction.start", ...about })
-  // A start without an end would leave every front end waiting for one
-  const result = await host.compact(history, options.focus, options.midTurn).catch((error: unknown): CompactResult =>
-    ({ text: "", failed: error instanceof Error ? error.message : String(error), dropped: 0, folded: 0, kept: 0 }))
-  if (result.failed || result.text.length === 0) {
-    const reason = options.midTurn?.aborted ? "interrupted" : result.failed ?? "empty summary"
-    host.emitter.emit({ type: "compaction.end", ...about, tokensAfter: tokensBefore, failed: reason })
-    return { status: "failed", reason }
-  }
-
-  applyCompaction(store, sessionID, result.text, {
-    folded: result.folded,
-    tokensBefore,
-    ...(result.keptFrom ? { keptFrom: result.keptFrom } : {}),
-  }, {
-    after: history.at(-1)!,
-    ...(options.midTurn ? { note: midTurnNote(history, planLines(host.plan.items), result.keptFrom) } : {}),
-  })
-  // The reported number is from the request **before** compaction. Without clearing it the
-  // gauge would stay frozen, right at the moment the user is staring at it
-  meter.drop()
-  // The pinned plan follows what the model is sent: folded away → gone, kept tail → stays.
-  // Mid-turn the note hands the plan back, so it stays pinned
-  if (!options.midTurn) host.plan.items = latestPlan(store.listAll(sessionID))
-  // The folded history includes those read outputs. Handoff notes often say "next: change X
-  // to Y in foo.ts", and without clearing the ledger the model would act on that line
-  // directly, while it no longer has foo.ts in hand
-  forgetReads()
-  host.remeasure()
-  const tokensAfter = meter.snapshot.used
-  host.emitter.emit({ type: "compaction.end", ...about, tokensAfter, folded: result.folded, kept: result.kept, summary: result.text })
+export async function compactSession(host: HostSession, options: { focus?: string } = {}): Promise<CompactOutcome> {
+  const outcome = await host.relief.fold({ sessionID: host.session.id, trigger: "manual", midTurn: false, ...(options.focus ? { focus: options.focus } : {}) })
   // Re-arm the "nearly full" reminder. If it's still above the yellow line (possible in a
   // session piled with tens of MB of output), it says so again on the spot
-  host.settleContext()
-  return { status: "done", folded: result.folded, kept: result.kept, freed: Math.max(0, tokensBefore - tokensAfter) }
+  if (outcome.status === "done") host.settleContext()
+  return outcome
 }
 
 /**
- * A turn finished; see whether to compact on our own.
- *
- * At the turn boundary the history is complete and nobody is reading it, so this is where it
- * should happen. compactBetweenRounds is the fallback for a turn that fills the window
- * before its boundary comes.
+ * A turn finished: make room now if the next one would have to. The loop would do it too, but
+ * then the user waits for it with their next question already asked.
  *
  * ⚠ Not after an interrupt: the user just asked for things to **stop**, and this takes tens
  *   of seconds.
@@ -157,28 +101,6 @@ export async function compactSession(host: HostSession, options: { focus?: strin
 export async function compactAtBoundary(host: HostSession): Promise<void> {
   const { used, compactAt } = host.meter.snapshot
   if (!host.autoCompact() || compactAt === 0 || used < compactAt) return
-  await compactSession(host, { auto: true })
-}
-
-/**
- * The gap between two rounds of a turn: never mid-call, every tool of the last round has its
- * result. See LoopDeps.between.
- *
- * @returns done = history changed; spent = it didn't help, so don't try again this turn. Each
- *   try is a summarizer request. Having too little to fold yet isn't spent: a small window
- *   is over the line from the start
- */
-export async function compactBetweenRounds(host: HostSession, signal: AbortSignal): Promise<{ done: boolean; spent: boolean }> {
-  const no = { done: false, spent: false }
-  if (!host.autoCompact()) return no
-  // No usage reported (some compatible servers send none): the estimate is all there is, and
-  // it was last taken at the turn boundary
-  if (host.meter.real === undefined) host.remeasure()
-  const { used, compactAt } = host.meter.snapshot
-  const next = used + (host.meter.real === undefined ? 0 : unmeasuredTokens(host.store.listLive(host.session.id)))
-  if (compactAt === 0 || next < compactAt) return no
-  const outcome = await compactSession(host, { auto: true, midTurn: signal })
-  if (outcome.status === "nothing") return no
-  const done = outcome.status === "done"
-  return { done, spent: !done || host.meter.snapshot.used >= compactAt }
+  const done = await host.relief.relieve({ sessionID: host.session.id, reason: "pressure", promptTokens: used, signal: new AbortController().signal, idle: true })
+  if (done === "freed") host.settleContext()
 }

@@ -23,6 +23,7 @@
  */
 import { dirname } from "node:path"
 import { uiText } from "../i18n/index.ts"
+import { callHint } from "../tool/hint.ts"
 import type { Answerer, AskDecision, AskInput, PlanDecision } from "../tool/types.ts"
 import { brief, PermissionDeniedError, unanswered } from "../tool/types.ts"
 import { alwaysPattern } from "./arity.ts"
@@ -506,14 +507,14 @@ function deniedByRule({ permission, target }: RuleVerdict): PermissionDeniedErro
 function deniedByPlan(permission: string, target: string, who: Answerer): PermissionDeniedError {
   return new PermissionDeniedError(permission, target,
     `Permission denied: plan mode is on, and ${permission} on "${brief(target)}" could change something. It did not run. ` +
-      `Go on with reading and searching. ${AFTER_PLANNING[who]}`, { who })
+      `Go on with reading and searching. ${AFTER_PLANNING[who]()}`, { who })
 }
 
 /** Only the main agent has exit_plan, and only where somebody can approve */
-const AFTER_PLANNING: Record<Answerer, string> = {
-  user: "When you know what to do, call `exit_plan` with the plan.",
-  main: "Put what should be changed into your report.",
-  nobody: "When you know what to do, give the plan as your answer.",
+const AFTER_PLANNING: Record<Answerer, () => string> = {
+  user: () => `When you know what to do, call ${callHint("exit_plan")} with the plan.`,
+  main: () => "Put what should be changed into your report.",
+  nobody: () => "When you know what to do, give the plan as your answer.",
 }
 
 function pausedAndRejected(permission: string, target: string): string {

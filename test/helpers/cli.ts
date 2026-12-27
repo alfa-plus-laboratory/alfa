@@ -30,13 +30,13 @@ export interface StubServer {
   stop(): Promise<void>
 }
 
-export function stubServer(reply: (body: any, index: number) => StubReply | Response): StubServer {
+export function stubServer(reply: (body: any, index: number) => StubReply | Response | Promise<StubReply | Response>): StubServer {
   const requests: any[] = []
   const server = Bun.serve({ port: 0, idleTimeout: 60, async fetch(request) {
     if (request.method !== "POST") return new Response("{}", { status: 404 })
     const body = await request.json()
     requests.push(body)
-    const answer = reply(body, requests.length - 1)
+    const answer = await reply(body, requests.length - 1)
     if (answer instanceof Response) return answer
     if (answer.delayMs) await Bun.sleep(answer.delayMs)
     const chunk = (choice: object, extra: object = {}) => ({ id: "stub", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: {}, finish_reason: null, ...choice }], ...extra })
@@ -65,32 +65,39 @@ export interface Workspace {
   /** sessions.db of the runs in this workspace */
   database: string
   spawn(args: string[], options?: { stdin?: string; env?: Record<string, string> }): Bun.Subprocess<"pipe", "pipe", "pipe">
+  /** The interactive CLI on a pseudo terminal (Bun.Terminal) */
+  terminal(terminal: unknown): Bun.Subprocess
   run(args: string[], options?: { stdin?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<{ exit: number; stdout: string; stderr: string }>
   remove(): void
 }
 
-/** @param config merged over a config with one keyless provider "stub" and its model "m" */
+/** @param config merged over a config with one keyless provider "stub" and its model "m", which isn't taken for a small one because it runs here */
 export function workspace(server: { url: string }, config: Record<string, unknown> = {}, model: Record<string, unknown> = {}): Workspace {
   const dir = mkdtempSync(join(tmpdir(), "alfa-cli-")), root = join(dir, "workspace"), settings = join(dir, "config", "alfa")
   mkdirSync(root)
   mkdirSync(settings, { recursive: true })
   writeFileSync(join(settings, "config.json"), JSON.stringify({
     check: false, language: { interface: "en" }, model: "stub/m",
-    providers: { stub: { type: "openai-chat", baseURL: server.url, noKey: true, models: { m: model } } },
+    providers: { stub: { type: "openai-chat", baseURL: server.url, noKey: true, models: { m: { profile: "full", ...model } } } },
     folders: { [root]: { trust: "trusted", seenAt: "2026-01-01" } },
     ...config,
   }))
-  const spawn: Workspace["spawn"] = (args, options = {}) => {
+  const environment = (extra: Record<string, string> = {}): Record<string, string | undefined> => {
     const env: Record<string, string | undefined> = { ...process.env }
     for (const key of Object.keys(env)) if (key.startsWith("ALFA_") || key.startsWith("APCODE_")) delete env[key]
-    Object.assign(env, { XDG_CONFIG_HOME: join(dir, "config"), XDG_DATA_HOME: join(dir, "data"), ALFA_NO_UPDATE: "1", ...options.env })
-    const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../../src/cli/main.ts"), "-c", root, "--no-color", ...args], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+    return Object.assign(env, { XDG_CONFIG_HOME: join(dir, "config"), XDG_DATA_HOME: join(dir, "data"), ALFA_NO_UPDATE: "1", ...extra })
+  }
+  const command = [process.execPath, resolve(import.meta.dir, "../../src/cli/main.ts"), "-c", root, "--no-color"]
+  const spawn: Workspace["spawn"] = (args, options = {}) => {
+    const child = Bun.spawn([...command, ...args], { env: environment(options.env), stdin: "pipe", stdout: "pipe", stderr: "pipe" })
     if (options.stdin !== undefined) child.stdin.write(options.stdin)
     child.stdin.end()
     return child
   }
   return {
-    root, dir, spawn, database: join(dir, "data", "alfa", "sessions.db"),
+    root, dir, spawn,
+    terminal: (terminal) => Bun.spawn(command, { env: environment({ TERM: "xterm-256color" }), terminal } as never),
+    database: join(dir, "data", "alfa", "sessions.db"),
     async run(args, options = {}) {
       const child = spawn(args, options)
       const timer = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs ?? 20_000)

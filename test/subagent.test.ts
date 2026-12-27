@@ -223,7 +223,7 @@ describe("waking up a finished one", () => {
 
   test("an unknown name is reported as such", async () => {
     const h = harness()
-    await expect(h.agents.resume("nobody", "喂")).rejects.toThrow(/No subagent named/)
+    await expect(h.agents.resume("nobody", "喂")).rejects.toThrow(/There is no job/)
   })
 
   test("an empty brief is rejected — waking an agent and saying nothing leaves it guessing", async () => {
@@ -253,7 +253,7 @@ describe("waking up a finished one", () => {
     await settled(h.agents, job.id)
 
     h.session.id = "另一场"
-    await expect(h.agents.resume(job.id, "再看")).rejects.toThrow(/No subagent named/)
+    await expect(h.agents.resume(job.id, "再看")).rejects.toThrow(/There is no job/)
     // ownership wasn't rewritten: back in the original session, it still belongs there
     expect(h.agents.parentOf(job.id)).toBe(h.parent)
     h.session.id = h.parent
@@ -294,7 +294,7 @@ describe("stopping keeps it; only the host can discard one", () => {
     const result = await h.agents.discard(job.id)
     expect(result.removed).toBe(true)
     expect(h.agents.list()).toEqual([])
-    await expect(h.agents.message(job.id, "再看")).rejects.toThrow(/No subagent named/)
+    await expect(h.agents.message(job.id, "再看")).rejects.toThrow(/There is no job/)
   })
 })
 
@@ -366,9 +366,9 @@ describe("follows the session that dispatched it", () => {
     expect(h.agents.has(job.id)).toBe(false)
     // read, stop, and claiming the report all treat it as nonexistent — saying "hands off"
     // only sends the model looking for a way around
-    await expect(h.agents.read(job.id, 0)).rejects.toThrow(/No subagent named/)
-    await expect(h.agents.message(job.id, "再看")).rejects.toThrow(/No subagent named/)
-    await expect(h.agents.suspend(job.id)).rejects.toThrow(/No subagent named/)
+    await expect(h.agents.read(job.id, 0)).rejects.toThrow(/There is no job/)
+    await expect(h.agents.message(job.id, "再看")).rejects.toThrow(/There is no job/)
+    await expect(h.agents.suspend(job.id)).rejects.toThrow(/There is no job/)
     expect(h.agents.report(job.id)).toBeUndefined()
     expect(h.agents.claimReport(job.id)).toBeUndefined()
   })
@@ -437,7 +437,11 @@ describe("dispatching one", () => {
       for (const [index, id] of [first.id, second.id, first.id].entries()) {
         const request = h.requests[index]!
         expect(request.system).toEqual(["TEMPLATE", "SUBAGENT"])
-        expect(JSON.stringify(request.messages)).toContain(JSON.stringify(`Your assigned job ID is "${id}"`).slice(1, -1))
+        // Its name comes from the program, and the job stands outside that note: it is what
+        // the auto classifier takes as the reason for the subagent's calls
+        const texts = request.messages.flatMap((message) => message.content as Array<{ type: string; text?: string }>).flatMap((part) => part.text ?? [])
+        expect(texts.some((text) => text.startsWith("<alfa-note>") && text.includes(`Your name in this session is "${id}".`))).toBe(true)
+        expect(texts).toContain("Report your own name.")
       }
     } finally {
       await h.agents.killAll()
@@ -504,7 +508,7 @@ describe("dispatching one", () => {
       await h.agents.start({ name: `job ${n}`, prompt: "wait" })
     }
     await expect(h.agents.start({ name: "one more", prompt: "wait" })).rejects.toThrow(
-      /Too many subagents already queued or running/,
+      /Not started: \d+ subagents are queued or running, and that is the limit/,
     )
     await h.agents.killAll()
   })
@@ -563,6 +567,9 @@ describe("pipelines (after)", () => {
     const brief = JSON.stringify(h.requests[1]?.messages ?? [])
     expect(brief).toContain("scout 的结论")
     expect(brief).toContain("核对上面那份")
+    // A report is something to know, not a part of the job
+    const [first] = h.store.listAll(h.agents.list().find((job) => job.id === "verify")!.sessionID!)
+    expect(first!.parts.flatMap((part) => part.type === "text" && !part.synthetic ? [part.text] : [])).toEqual(["核对上面那份"])
   })
 
   test("once a dependency finishes, its report is **not sent to the main conversation** — it already went downstream", async () => {
@@ -585,7 +592,7 @@ describe("pipelines (after)", () => {
   test("an unknown name errors at once instead of counting as satisfied", async () => {
     const h = harness()
     await expect(h.agents.start({ name: "verify", prompt: "核对", after: ["nobody"] })).rejects.toThrow(
-      /No subagent named "nobody"/,
+      /There is no job "nobody"/,
     )
     // ★ the name shouldn't get burned either: the next verify is still verify, not verify-2
     const job = await h.agents.start({ name: "verify", prompt: "核对" })
@@ -619,7 +626,7 @@ describe("pipelines (after)", () => {
     expect(h.requests).toHaveLength(2)
     // the failure and its reason both reach verify's brief
     const brief = JSON.stringify(h.requests[1]!.messages)
-    expect(brief).toContain("THIS ONE FAILED")
+    expect(brief).toContain("## scout (failed, take that into account)")
     expect(brief).toContain("我没找到那个文件")
   })
 })
@@ -684,7 +691,7 @@ describe("reading what it said", () => {
 
   test("an unknown name gets an actionable message, not an empty result", async () => {
     const h = harness()
-    await expect(h.agents.read("nope", 0)).rejects.toThrow(/No subagent named/)
+    await expect(h.agents.read("nope", 0)).rejects.toThrow(/There is no job/)
   })
 })
 

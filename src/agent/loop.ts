@@ -1,6 +1,13 @@
 /**
  * The main loop.
  *
+ * ── The prompt only grows ──
+ * System prompt and tool list are taken once per run, and the host keeps them for the whole
+ * session. What changes after that is a message at the end: a setting, the step limit, a
+ * recovery. So each request begins with the one before it, byte for byte, and a server that
+ * keeps its prompt cache reads only what is new. One changed line in the system prompt used to
+ * cost a local model minutes of reading. The one exception is making room (LoopDeps.relieve).
+ *
  * ── Re-read the full history from storage every round ──
  * Not caution — a correctness requirement. Interrupt wind-down **rewrites** parts already
  * persisted (running → error). If the loop clung to an in-memory copy and kept going,
@@ -17,23 +24,30 @@
  * ── Why the exit test ignores finishReason ──
  * See needsAnotherRound(). This is the easiest place in this file to get wrong.
  */
+import { uiText } from "../i18n/index.ts"
 import {
   ContextOverflowError,
   type LLMRequest,
   type AgentExecutionContext,
   type LLMStreamFn,
+  type ModelInfo,
   type ModelRef,
   type ReasoningEffort,
   type Tokens,
 } from "../llm/types.ts"
+import { findLeakedCalls } from "../llm/leaked-calls.ts"
 import { MAX_STEPS, maxStepsPrompt } from "../prompt/max-steps.ts"
 import { newMessageID } from "../session/id.ts"
 import type { AssistantMessage, MessageWithParts, ToolPart } from "../session/schema.ts"
 import type { Store } from "../session/store.ts"
-import type { ToolContext } from "../tool/types.ts"
-import { Emitter, type UIEvent } from "./events.ts"
-import { Processor } from "./processor.ts"
-import { toLLMMessages } from "./to-model-messages.ts"
+import { redirectDeferred } from "../tool/more_tools.ts"
+import type { ToolContext, ToolDef } from "../tool/types.ts"
+import { fixedTokens, promptSize, type PromptSize } from "./context.ts"
+import { Emitter, type RecoveryKind, type UIEvent } from "./events.ts"
+import { contextLimits } from "./limits.ts"
+import { Processor, type ProcessorOutcome } from "./processor.ts"
+import { EMPTY_NOTE, EndlessWatch, GIVEN_UP, LEAKED_NOTE, NO_STEPS_LEFT, RECOVERY_LIMITS, RepeatGuard, THINKING_OFF_AFTER, truncatedNote } from "./recovery.ts"
+import { liveHistory, toLLMMessages } from "./to-model-messages.ts"
 import { accumulateBilled, emptyTokens } from "./tokens.ts"
 import { appendUserMessage, type Attachment, type UserMessageInput } from "./user-message.ts"
 
@@ -41,12 +55,11 @@ export interface LoopDeps {
   store: Store
   emitter: Emitter<UIEvent>
   stream: LLMStreamFn
-  /**
-   * Tools available this round. Asked afresh every round — the permission layer can
-   * disable a tool midway.
-   */
-  tools(): import("../tool/types.ts").ToolDef<any>[]
-  /** Reassembled for every request — the date changes, and AGENTS.md may get edited. */
+  /** The model as known now; a server may say more about itself at any request. Without it nothing is known before the first reply, and no room is made before then */
+  info?(): ModelInfo
+  /** Asked once per run: the list can't change under a turn without the server reading everything again */
+  tools(): ToolDef<any>[]
+  /** Asked once per run, like the tools. What changes meanwhile has to be told in a message */
   system(): string[]
   makeToolContext(call: { messageID: string; callID: string; abortSignal: AbortSignal }): ToolContext
   /**
@@ -78,6 +91,8 @@ export interface LoopDeps {
    * twice.
    */
   memory?(sessionID: string): { text: string; notes: number } | undefined
+  /** The program's own notes in front of a new session's first message, before the other two */
+  opening?(sessionID: string): string[]
   /**
    * Before the first message of a new session, also attach a repo snapshot (branch,
    * uncommitted changes, recent commits).
@@ -95,35 +110,33 @@ export interface LoopDeps {
    * accuracy really matters, the block tells it to run git itself.
    */
   gitContext?(): string | undefined
-  /**
-   * Between two rounds of one turn (tool results in, next request not sent yet): the
-   * host's chance to compact. Returns true when it did, and the loop re-reads history.
-   *
-   * ★ Compaction used to run only at turn boundaries, so one long autonomous turn (a
-   *   ten-minute build-out, dozens of tool rounds) filled the window to 100% and died on
-   *   context overflow before the boundary came. This is the only other moment when no
-   *   call is running and no history is half written: every tool of the last round has
-   *   its result, and nothing has gone out since. Not called before the first round (the
-   *   turn boundary just had its chance) nor once the turn is settled (a compaction point
-   *   is a user message — added then, it would start a round nobody asked for).
-   */
-  between?(input: { abortSignal: AbortSignal }): Promise<boolean>
+  /** The program's own notes in front of a new session's first message, before the other two */
+  opening?(sessionID: string): string[]
   /**
    * Make room in the history. Reasons: the next prompt is at compactAt or over
    * (agent/limits.ts), or the server just refused one as too long. "nothing" = there was
-   * nothing left to take away, so asking again would be the same.
+   * nothing left to take away, so asking again would be the same. "off" = the user wants to
+   * do that themselves. See agent/auto-compact.ts.
    *
-   * ⚠ Declared, not called yet. It takes the place of `between`, for every caller of the loop.
+   * ★ Asked before every request, the first one of a turn too. At that moment no call is
+   *   running and no history is half written. Bound to the end of a turn, as it once was, it
+   *   never came for a turn of thirty rounds, for `-p` or for a subagent.
    */
-  relieve?(input: RelieveInput): Promise<"freed" | "nothing">
+  relieve?(input: RelieveInput): Promise<"freed" | "nothing" | "off">
 }
 
 export interface RelieveInput {
   sessionID: string
   reason: "pressure" | "overflow"
-  /** The last reported prompt plus an estimate of what was added since */
+  /** The last reported prompt plus an estimate of what was added since; after an overflow, what the server counted */
   promptTokens: number
   signal: AbortSignal
+  /** Of these, the system prompt and the tool list */
+  fixedTokens?: number
+  /** The window the server has shown to have, where that is less than the model's info says */
+  window?: number
+  /** No turn is running */
+  idle?: boolean
 }
 
 export interface VerifyInput {
@@ -181,7 +194,6 @@ export type Verdict =
   | "interrupted"
 
 export interface RunResult {
-  /** ⚠ So far only answered, step-limit, error and interrupted are told apart */
   verdict: Verdict
   /** Number of request rounds actually sent */
   steps: number
@@ -193,7 +205,13 @@ export interface RunResult {
   hitStepLimit: boolean
 }
 
+/** Of the longest reply, how much may be thinking where the window is small */
+const THINKING_SHARE = 0.75
+
 export class Loop {
+  /** Windows that turned out smaller than the model's info says, by model */
+  private readonly windows = new Map<string, number>()
+
   constructor(private readonly deps: LoopDeps) {}
 
   async run(input: RunInput): Promise<RunResult> {
@@ -211,6 +229,8 @@ export class Loop {
       })
     }
 
+    const system = this.deps.system(), tools = this.deps.tools()
+    const fixed = fixedTokens(system, tools)
     const maxSteps = Math.max(1, input.maxSteps ?? MAX_STEPS)
     let steps = 0
     let billed = emptyTokens()
@@ -218,6 +238,27 @@ export class Loop {
     let error: Error | undefined
     let hitStepLimit = false
     let verifyRounds = 0
+    let gaveUp: Verdict | undefined
+    let info = this.deps.info?.()
+    /** Making room brought nothing at this size. Not asked again before the prompt has grown */
+    let restUntil = 0
+    /** This request was already refused as too long and made shorter */
+    let shortened = false
+    /** Endless replies to this request, and in this turn. See EndlessWatch */
+    let circles = 0, circlesInTurn = 0
+    const slips = new Map<RecoveryKind, number>()
+    /** Counts one more in a row. False = that was one too many */
+    const recover = (kind: RecoveryKind): boolean => {
+      const attempt = (slips.get(kind) ?? 0) + 1, limit = RECOVERY_LIMITS[kind]
+      slips.set(kind, attempt)
+      if (attempt <= limit) emitter.emit({ type: "recovery", kind, attempt, limit })
+      else if (kind !== "thinking") gaveUp = GIVEN_UP[kind]
+      return attempt <= limit
+    }
+    /** The step limit was announced for this step */
+    let told = false
+    const guard = new RepeatGuard((attempt) => emitter.emit({ type: "recovery", kind: "repeat", attempt: attempt - 1, limit: RECOVERY_LIMITS.repeat }))
+    const offered = tools.map((tool) => guard.wrap(tool))
 
     while (true) {
       if (input.abortSignal.aborted) {
@@ -226,13 +267,6 @@ export class Loop {
       }
 
       let history = store.listLive(input.sessionID)
-      if (steps > 0 && !isSettled(history) && this.deps.between) {
-        if (await this.deps.between({ abortSignal: input.abortSignal })) history = store.listLive(input.sessionID)
-        if (input.abortSignal.aborted) {
-          interrupted = true
-          break
-        }
-      }
       if (isSettled(history)) {
         // ★ The last gate before wrapping up. What's fed back is a **synthetic** user
         //   message: the model sees it, and the UI doesn't treat it as the user's words (see
@@ -243,13 +277,49 @@ export class Loop {
         this.append({ sessionID: input.sessionID, text: reminder, synthetic: true })
         continue
       }
+      if (!latestUser(history)) break // no user message at all, nothing to answer
+
+      const isLastStep = steps + 1 >= maxSteps
+      if (isLastStep && !told) {
+        told = true
+        this.append({ sessionID: input.sessionID, text: maxStepsPrompt(maxSteps), synthetic: true })
+        history = store.listLive(input.sessionID)
+      }
+
+      const known = info && { ...info, ref: input.model }, window = this.windows.get(modelKey(input.model))
+      const limits = known && contextLimits({ ...known.limit, context: Math.min(known.limit.context, window ?? known.limit.context) })
+      let size: PromptSize | undefined = known && promptSize(history, known, fixed)
+      const relieve = async (reason: RelieveInput["reason"], promptTokens: number): Promise<"freed" | "nothing" | "off"> => {
+        const seen = this.windows.get(modelKey(input.model))
+        const done = await this.deps.relieve?.({
+          sessionID: input.sessionID, reason, promptTokens, signal: input.abortSignal, fixedTokens: fixed, ...(seen !== undefined ? { window: seen } : {}),
+        }) ?? "off"
+        if (done !== "freed") return done
+        guard.forget(visibleCalls(store.listLive(input.sessionID)))
+        return done
+      }
+      if (known && size && limits && limits.compactAt > 0 && size.tokens >= Math.max(limits.compactAt, restUntil)) {
+        const done = await relieve("pressure", size.tokens)
+        if (input.abortSignal.aborted) {
+          interrupted = true
+          break
+        }
+        // Also without "freed": a message may have arrived while the summary was written
+        history = store.listLive(input.sessionID)
+        size = promptSize(history, known, fixed)
+        // It wasn't enough. Next time when half of what is left is used up, not at every step
+        restUntil = size.tokens >= limits.compactAt ? size.tokens + Math.max(500, Math.floor((limits.context - size.tokens) / 2)) : 0
+        // Sent anyway, it would come back refused, or on some servers silently cut at its start
+        if (done !== "off" && size.tokens > limits.context * (size.measured ? 1 : 1.1)) {
+          gaveUp = "context-too-small"
+          error = tooSmall(size.tokens, limits.context)
+          this.fail(input, latestUser(history)!.info.id, error)
+          break
+        }
+      }
 
       steps++
-      const isLastStep = steps >= maxSteps
-
-      const parentID = latestUser(history)?.info.id
-      if (!parentID) break // no user message at all, nothing to answer
-
+      const parentID = latestUser(history)!.info.id
       const message = this.createAssistantShell(input.sessionID, parentID, input.model)
       emitter.emit({ type: "message.start", message })
 
@@ -265,19 +335,20 @@ export class Loop {
       let processor: Processor | undefined
       // ★ Every step owns a signal, aborted as soon as the step has failed. The SDK goes on
       //   with a stream we stopped reading: an error chunk after a complete tool call still
-      //   flushes that call, and the tool ran after its part had been closed as "NOT run".
+      //   flushes that call, and the tool ran after its part had been closed as "did not run".
       const step = new AbortController()
+      const thinking = circles > 0 || circlesInTurn >= THINKING_OFF_AFTER ? false : input.thinking
 
-      const system = this.deps.system()
       const request: LLMRequest = {
         execution,
         model: input.model,
-        // On the round that hits the cap: put it in system, not history — it shouldn't be
-        // persisted, and the next turn has no need to see this text again.
-        system: isLastStep ? [...system, maxStepsPrompt(maxSteps)] : system,
-        messages: toLLMMessages(history, { model: input.model }),
-        tools: this.deps.tools(),
+        system,
+        messages: toLLMMessages(history, { model: input.model, ...(info?.keepReasoning ? { keepReasoning: info.keepReasoning } : {}) }),
+        tools: offered,
+        redirectTool: (call) => redirectDeferred(offered, call),
         makeToolContext: (call) => {
+          // The tools stay in the request, and a server may ignore that none may be called
+          if (isLastStep) throw new Error(NO_STEPS_LEFT)
           const signal = AbortSignal.any([call.abortSignal, step.signal])
           const ctx = this.deps.makeToolContext({ messageID: message.id, callID: call.callID, abortSignal: signal })
           if (!signal.aborted) processor?.toolStarted(call.callID)
@@ -293,65 +364,94 @@ export class Loop {
         },
         // Empty array = tool calls forbidden (stream.ts also sets toolChoice to none)
         ...(isLastStep ? { activeTools: [] } : {}),
-        ...(input.thinking !== undefined ? { thinking: input.thinking } : {}),
-        ...(input.effort ? { effort: input.effort } : {}),
+        ...(thinking !== undefined ? { thinking } : {}),
+        ...(input.effort && thinking !== false ? { effort: input.effort } : {}),
         restartable: true,
         abortSignal: AbortSignal.any([input.abortSignal, step.signal]),
       }
 
+      let failure: Error | undefined
+      let outcome: ProcessorOutcome | undefined
       try {
         const handle = this.deps.stream(request)
-        processor = new Processor(store, emitter, message, handle.info)
-        const outcome = await processor.run(handle.events)
+        info = handle.info
+        processor = new Processor(store, emitter, message, handle.info, circles === 0 ? this.watch(handle.info, input) : undefined)
+        outcome = await processor.run(handle.events)
         billed = accumulateBilled(billed, outcome.billedTokens)
-        if (outcome.error) step.abort()
-        // ★ abort does **not** throw out of here, so the test has to be the signal itself.
-        //
-        //   The catch below holds a complete interrupt handler, and in production it's
-        //   never reached: the AI SDK doesn't throw on abort; it pushes a
-        //   `{type:"abort"}` and closes the stream normally, and normalize in
-        //   llm/stream.ts explicitly ignores abort — so the generator ends normally,
-        //   outcome.error is undefined, and this line wraps up as "done".
-        //
-        //   The consequence isn't one missing notice: for every tool that didn't finish,
-        //   cleanup("done") writes "the tool was NOT run and nothing changed. Call it
-        //   again", while killGroup really did kill the command — so it had run. On that
-        //   basis the model redoes a write/edit that already hit the disk. And
-        //   metadata.interrupted=false makes needsAnotherRound true, so in `alfa -p`
-        //   SIGINT **can't stop it**: it starts a whole new round to rerun the work that
-        //   was just interrupted.
-        //
-        //   Testing the signal rather than an event keeps us independent of the upstream
-        //   event vocabulary: if the SDK expresses abort some other way, this still holds.
-        const aborted = input.abortSignal.aborted
-        processor.cleanup(outcome.error ? "error" : aborted ? "interrupted" : "done")
-        if (aborted) {
-          interrupted = true
-          break
-        }
-        if (outcome.error) {
-          error = outcome.error
-          break
-        }
+        failure = outcome.error
       } catch (thrown) {
-        const failure = toError(thrown)
-        step.abort()
-        if (isAbort(failure, input.abortSignal)) {
+        failure = toError(thrown)
+      }
+      if (failure || outcome?.endless) step.abort()
+
+      // ★ An abort does **not** throw, so the test has to be the signal itself. The AI SDK
+      //   closes an aborted stream normally: without this line the turn wrapped up as "done",
+      //   the killed command read "did not run" to the model, and in `alfa -p` SIGINT started
+      //   a whole new round to run it again.
+      if (input.abortSignal.aborted || (failure && failure.name === "AbortError")) {
+        interrupted = true
+        if (processor) processor.cleanup("interrupted")
+        else this.closeShell(message, "interrupted", failure ?? new Error("aborted"))
+        break
+      }
+
+      if (failure instanceof ContextOverflowError) {
+        // Calls that did run stay, with their results: the server may notice only behind them
+        // that it had dropped half the prompt
+        const ran = processor?.ran === true
+        if (ran) processor!.cleanup("done")
+        else this.discard(message, processor)
+        info = this.deps.info?.() ?? info
+        const told = info?.limit.context ?? Infinity, sent = size?.tokens ?? 0
+        // Without a number from the server: what it refused is more than it has
+        const found = failure.contextTokens ?? (sent > 0 && sent < told * 0.9 ? sent : undefined)
+        if (found !== undefined && found < told) this.windows.set(modelKey(input.model), found)
+        const context = Math.min(told, found ?? Infinity)
+        const promptTokens = failure.promptTokens ?? Math.max(sent, Number.isFinite(context) ? context : 0)
+        const made = shortened ? "nothing" : await relieve("overflow", promptTokens)
+        if (input.abortSignal.aborted) {
           interrupted = true
-          if (processor) processor.cleanup("interrupted")
-          else this.closeShell(message, "interrupted", failure)
           break
         }
-        error = describe(failure)
+        if (made === "freed") {
+          shortened = true
+          if (!ran) steps--
+          continue
+        }
+        error = made === "off" || failure.contextTokens === undefined && promptTokens <= context ? describe(failure) : tooSmall(promptTokens, context)
+        if (made === "nothing") gaveUp = "context-too-small"
+        this.fail(input, parentID, error)
+        break
+      }
+
+      if (failure) {
+        error = failure
+        // The processor has reported an error that came as an event
+        const reported = outcome?.error !== undefined
         if (processor) processor.cleanup("error", error)
         else this.closeShell(message, "error", error)
-        emitter.emit({ type: "error", error })
+        if (!reported) emitter.emit({ type: "error", error })
         // Stop on error. Retries already happened in llm/retry.ts; getting here means a
         // non-retryable error or retries exhausted — another round would just keep burning
         // money in a different pose.
         break
       }
+      const reply = outcome!, done = processor!
+      shortened = false
 
+      // Thinking that never came to an end, stopped here or by the output limit
+      if (reply.endless || (reply.finishReason === "length" && reply.tools === 0 && reply.text.length === 0 && reply.reasoning.length > 0 && circles === 0)) {
+        circles++
+        circlesInTurn++
+        emitter.emit({ type: "recovery", kind: "thinking", attempt: circles, limit: RECOVERY_LIMITS.thinking })
+        this.discard(message, done)
+        steps--
+        continue
+      }
+      circles = 0
+
+      if (reply.tools === 0 && !isLastStep) await this.runLeaked(reply, request, done)
+      const final = done.cleanup(input.abortSignal.aborted ? "interrupted" : "done")
       if (input.abortSignal.aborted) {
         interrupted = true
         break
@@ -360,10 +460,25 @@ export class Loop {
         hitStepLimit = true
         break
       }
+
+      const slip = judge(final, tools, known)
+      if (slip === undefined) {
+        slips.clear()
+      } else {
+        const again = (slips.get(slip) ?? 0) > 0
+        if (!recover(slip)) break
+        // The results of cut-off calls say what happened; the others need a message
+        const text = slip === "leaked-call" ? LEAKED_NOTE : slip === "empty" ? EMPTY_NOTE : slip === "truncated" ? truncatedNote(again) : undefined
+        if (text) this.append({ sessionID: input.sessionID, text, synthetic: true })
+      }
+      if (guard.looped) {
+        gaveUp = GIVEN_UP.repeat
+        break
+      }
     }
 
     return {
-      verdict: interrupted ? "interrupted" : error ? "error" : hitStepLimit ? "step-limit" : "answered",
+      verdict: interrupted ? "interrupted" : gaveUp ?? (error ? "error" : hitStepLimit ? "step-limit" : "answered"),
       steps,
       billedTokens: billed,
       interrupted,
@@ -382,8 +497,64 @@ export class Loop {
   }
 
   /**
-   * What goes in front of a session's first message: the repo snapshot, then the project
-   * memory. Facts first, then conventions, the question last — the later something sits,
+   * A reply that is a tool call and nothing else, only written as text, because the server
+   * didn't recognise the model's format: run it like any other, permission gate included.
+   *
+   * ★ Never a call that stands between other words, or in the thinking: that text may quote a
+   *   file, and then somebody else's words would run. The model is asked to send it again.
+   */
+  private async runLeaked(reply: ProcessorOutcome, request: LLMRequest, processor: Processor): Promise<void> {
+    if (reply.finishReason === "length") return
+    const found = findLeakedCalls({ text: reply.text }, request.tools)
+    if (!found?.alone || found.calls.some((call) => !call.valid)) return
+    const calls = found.calls.map((call) => ({ ...call, callID: `text_${crypto.randomUUID()}` }))
+    processor.dropText()
+    for (const { tool, input, callID } of calls) processor.handle({ type: "tool-call", callID, tool, input })
+    await Promise.all(calls.map(async ({ tool, input, callID }) => {
+      const def = request.tools.find((one) => one.id === tool)!
+      try {
+        const ctx = request.makeToolContext({ callID, abortSignal: request.abortSignal })
+        ctx.abortSignal.throwIfAborted()
+        const result = await def.execute(def.parameters.parse(input), ctx)
+        ctx.metadata(result.metadata)
+        const extra = ctx.nudge?.(tool)
+        processor.handle({ type: "tool-result", callID, tool, output: extra ? `${result.output}\n\n${extra}` : result.output })
+      } catch (error) {
+        // Left open, it is closed as interrupted with the rest
+        if (!request.abortSignal.aborted) processor.handle({ type: "tool-error", callID, tool, error: toError(error).message })
+      }
+    }))
+  }
+
+  private watch(info: ModelInfo, input: RunInput): EndlessWatch {
+    const limits = contextLimits(info.limit)
+    // Whoever asked for thinking gets as much as the reply holds; a hosted model knows when to stop
+    const cap = input.thinking || info.limit.context >= 200_000 ? Infinity : limits.maxOutput * THINKING_SHARE * 3.6
+    return new EndlessWatch(cap)
+  }
+
+  /** A reply nobody will use. The front end learns that it is over; the history never had it */
+  private discard(message: AssistantMessage, processor: Processor | undefined): void {
+    if (processor) processor.cleanup("discarded")
+    else {
+      message.finish = "discarded"
+      message.timeCompleted = Date.now()
+      this.deps.emitter.emit({ type: "message.end", message })
+    }
+    this.deps.store.deleteMessage(message.id)
+  }
+
+  /** The turn ends on an error before anything was asked, or after everything it said was discarded */
+  private fail(input: RunInput, parentID: string, error: Error): void {
+    const message = this.createAssistantShell(input.sessionID, parentID, input.model)
+    this.deps.emitter.emit({ type: "message.start", message })
+    this.closeShell(message, "error", error)
+    this.deps.emitter.emit({ type: "error", error })
+  }
+
+  /**
+   * What goes in front of a session's first message: the program's own notes, the repo
+   * snapshot, then the project memory. Facts first, then conventions, the question last — the later something sits,
    * the more likely it is acted on.
    *
    * The snapshot is a synthetic text rather than a part type of its own: compaction,
@@ -393,6 +564,7 @@ export class Loop {
   private background(sessionID: string): NonNullable<UserMessageInput["background"]> {
     const git = this.deps.gitContext?.(), memory = this.deps.memory?.(sessionID)
     return [
+      ...(this.deps.opening?.(sessionID) ?? []).map((text) => ({ type: "text" as const, text })),
       ...(git ? [{ type: "text" as const, text: git }] : []),
       ...(memory?.text ? [{ type: "memory" as const, text: memory.text, notes: memory.notes }] : []),
     ]
@@ -451,6 +623,28 @@ export class Loop {
     this.deps.store.upsertMessage(message)
     this.deps.emitter.emit({ type: "message.end", message })
   }
+}
+
+// ─────────────────────────────────────────────── What a reply was worth
+
+/** What went wrong with a finished reply, if anything did */
+function judge(reply: ProcessorOutcome, tools: readonly ToolDef<any>[], info: ModelInfo | undefined): Exclude<RecoveryKind, "repeat" | "thinking"> | undefined {
+  if (reply.tools > 0) return reply.finishReason === "length" ? "cut-call" : undefined
+  // A progress note ends nothing, and the loop goes on by itself (isSettled)
+  if (reply.commentary && reply.text.length === 0) return undefined
+  // A large model with markup in a code block explains it; a small one tries to call something
+  const text = info?.profile === "compact" ? reply.text : withoutCode(reply.text)
+  const leaked = findLeakedCalls({ text, thinking: reply.reasoning }, tools)
+  if (leaked && (!leaked.inThinking || reply.text.length === 0)) return "leaked-call"
+  if (reply.finishReason === "length") return "truncated"
+  // A refusal by the provider isn't a slip: asking again gets it again
+  return reply.text.length === 0 && reply.finishReason !== "content-filter" ? "empty" : undefined
+}
+
+/** Unless code is all there is */
+function withoutCode(text: string): string {
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]+`/g, "").trim()
+  return prose.length > 0 ? prose : text
 }
 
 // ─────────────────────────────────────────────── Exit test
@@ -578,19 +772,28 @@ function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value))
 }
 
-function isAbort(error: Error, signal: AbortSignal): boolean {
-  return signal.aborted || error.name === "AbortError"
+/** Context overflow, and the user wants to make room themselves: a line they can act on */
+function describe(error: Error): Error {
+  const hint = new ContextOverflowError(
+    `Context window exceeded. Run /compact to fold this session into a summary and keep going, ` +
+      `or /clear to start fresh. (${error.message})`,
+  )
+  hint.cause = error
+  return hint
 }
 
-/** Context overflow: give a line the user can act on, not the provider's raw text. */
-function describe(error: Error): Error {
-  if (error instanceof ContextOverflowError) {
-    const hint = new ContextOverflowError(
-      `Context window exceeded. Run /compact to fold this session into a summary and keep going, ` +
-        `or /clear to start fresh. (${error.message})`,
-    )
-    hint.cause = error
-    return hint
-  }
-  return error
+function tooSmall(promptTokens: number, context: number): Error {
+  const n = String(Math.round(promptTokens)), limit = Number.isFinite(context) ? String(context) : "?"
+  return new ContextOverflowError(uiText(
+    `The request needs about ${n} tokens, but this server gives ${limit}. Start the server with a larger context, or use /clear to begin a new session.`,
+    `该请求约需 ${n} tokens，但此服务器只提供 ${limit}。请用更大的上下文启动服务器，或用 /clear 开始新会话。`,
+    `このリクエストには約 ${n} トークンが必要ですが、このサーバーの上限は ${limit} です。より大きなコンテキストでサーバーを起動するか、/clear で新しいセッションを始めてください。`,
+  ))
+}
+
+const modelKey = (model: ModelRef): string => `${model.providerID}/${model.modelID}`
+
+/** Calls whose results still reach the model as they were */
+function visibleCalls(history: MessageWithParts[]): Set<string> {
+  return new Set(liveHistory(history).messages.flatMap((entry) => entry.parts.flatMap((part) => part.type === "tool" && !part.cleared ? [part.callID] : [])))
 }

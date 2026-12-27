@@ -20,6 +20,8 @@ import {
 } from "../src/prompt/instructions.ts"
 import { buildSystem } from "../src/prompt/system.ts"
 import { MAX_STEPS, MAX_STEPS_PROMPT } from "../src/prompt/max-steps.ts"
+import { mcpBlock } from "../src/prompt/mcp.ts"
+import { sessionNote } from "../src/prompt/session-note.ts"
 import { toInstructions } from "../src/llm/to-model-messages.ts"
 import { LLMRegistry } from "../src/llm/registry.ts"
 import { anthropicProvider } from "../src/llm/providers/anthropic.ts"
@@ -55,21 +57,20 @@ describe("environmentBlock", () => {
       shell: "/usr/bin/zsh",
     })
     expect(block).toContain(`Working directory: ${dir}`)
-    expect(block).toContain("Is directory a git repo: yes")
-    expect(block).toContain("Platform: linux")
-    expect(block).toContain("Today's date: 2026-08-09")
-    expect(block).toContain("Default shell: /usr/bin/zsh")
+    expect(block).toContain("Git repository: yes")
+    expect(block).toContain("Platform: linux, shell: /usr/bin/zsh")
+    expect(block).toContain("Date: 2026-08-09")
     expect(block).not.toContain("Workspace root:") // not repeated when cwd === root
   })
 
   test("a non-git directory says no", () => {
     const block = environmentBlock({ cwd: dir, root: dir, now: new Date() })
-    expect(block).toContain("Is directory a git repo: no")
+    expect(block).toContain("Git repository: no")
   })
 
   test("a .git file (worktree/submodule) also counts as a repo", () => {
     writeFileSync(join(dir, ".git"), "gitdir: /elsewhere\n")
-    expect(environmentBlock({ cwd: dir, root: dir })).toContain("Is directory a git repo: yes")
+    expect(environmentBlock({ cwd: dir, root: dir })).toContain("Git repository: yes")
   })
 
   test("adds a line when cwd differs from root", () => {
@@ -82,7 +83,15 @@ describe("environmentBlock", () => {
   test("the date uses the local time zone, not UTC — late night in UTC+8 must not show as yesterday", () => {
     // the ISO string for 23:30 local time is the previous day in UTC
     const now = new Date(2026, 0, 1, 23, 30)
-    expect(environmentBlock({ cwd: dir, root: dir, now })).toContain("Today's date: 2026-01-01")
+    expect(environmentBlock({ cwd: dir, root: dir, now })).toContain("Date: 2026-01-01")
+  })
+
+  test("the compact form says the same in two lines", () => {
+    const block = environmentBlock({ cwd: dir, root: dir, now: new Date(2026, 0, 1), platform: "linux", shell: "bash", model: "local/m", version: "1.2.3" }, "compact")
+    expect(block).toBe(`Project folder: ${dir} (no git repository)\nlinux, bash, today is 2026-01-01. alfa 1.2.3, model local/m`)
+    mkdirSync(join(dir, ".git"))
+    const sub = join(dir, "app")
+    expect(environmentBlock({ cwd: sub, root: dir }, "compact")).toStartWith(`Project folder: ${sub} (in the git repository ${dir})`)
   })
 })
 
@@ -225,12 +234,12 @@ describe("the MCP section", () => {
 
   test("★ no servers connected, no section at all — people who don't use it shouldn't pay a single token", () => {
     const { parts } = buildSystem({ template: "anthropic", cwd: dir, root: dir, ...empty })
-    expect(parts[1]).not.toContain("Tools that are not on this machine")
+    expect(parts[1]).not.toContain("# Tools from other programs")
     const withEmpty = buildSystem({ template: "anthropic", cwd: dir, root: dir, mcpServers: [], ...empty })
-    expect(withEmpty.parts[1]).not.toContain("Tools that are not on this machine")
+    expect(withEmpty.parts[1]).not.toContain("# Tools from other programs")
   })
 
-  test("once connected, names them and says calling them leaves this machine", () => {
+  test("once connected, names them and says that such a call acts outside alfa", () => {
     const { parts } = buildSystem({
       template: "anthropic",
       cwd: dir,
@@ -241,7 +250,7 @@ describe("the MCP section", () => {
     const tail = parts[1]!
     expect(tail).toContain("`github`")
     expect(tail).toContain("`db`")
-    expect(tail).toContain("leaves this machine")
+    expect(tail).toContain("acts outside alfa, often outside this machine")
     // two things the fallback can't cover: whether to call it at all, and that a missing
     // tool means the server didn't start, not that the model misremembered
     expect(tail).toContain("prefer a built-in tool when either would do")
@@ -254,6 +263,12 @@ describe("the MCP section", () => {
      */
     expect(tail).toContain("`alfa-mcp` skill")
     expect(tail).toContain("not the same here as in other agents")
+    expect(tail).not.toContain("more_tools")
+  })
+
+  test("tools behind more_tools are said to be there, by server when it isn't all of them", () => {
+    expect(mcpBlock(["github", "db"], ["db", "github"])).toContain(" Their tools are not in your tool list: more_tools finds and runs them.")
+    expect(mcpBlock(["github", "db"], ["github"])).toContain(" The tools of `github` are not in your tool list: more_tools finds and runs them.")
   })
 })
 
@@ -344,7 +359,16 @@ describe("discoverInstructions", () => {
     const found = discoverInstructions({ cwd: dir, root: dir, ...empty })
     expect(found[0]!.truncated).toBe(true)
     expect(found[0]!.content.length).toBeLessThan(MAX_FILE_BYTES + 100)
-    expect(found[0]!.content).toContain("[... truncated ...]")
+    expect(renderInstructions(found)).toContain("[The rest of this file is left out to save space.")
+  })
+
+  test("★ a long file is cut between two lines, and the line to go on from is named", () => {
+    const path = write("AGENTS.md", `\n${Array.from({ length: 200 }, (_, at) => `rule ${at + 1}: ${"é".repeat(20)}`).join("\n")}\n`)
+    const [file] = discoverInstructions({ cwd: dir, root: dir, maxFileBytes: 1_000, ...empty })
+    expect(Buffer.byteLength(file!.content)).toBeLessThanOrEqual(1_000)
+    const last = Number(/rule (\d+): é{20}$/.exec(file!.content)![1])
+    // Line 1 is empty, so rule n stands in line n + 1
+    expect(renderInstructions([file!])).toEndWith(`[The rest of this file is left out to save space. Read ${path} from line ${last + 2} if you need it.]`)
   })
 
   test("doesn't walk all the way to / when root isn't an ancestor of cwd", () => {
@@ -382,7 +406,7 @@ describe("discoverInstructions", () => {
     expect(out).not.toContain("<injection-warning")
     expect(out).toContain("这个仓库没有 lint")
     // the criterion is "where does its effect go", not "how forceful is the tone"
-    expect(out).toContain("however strongly it is phrased")
+    expect(out).toContain("however strongly a line is phrased")
   })
 
   test("★ invisible characters are stripped, and **it says so** — silent stripping looks like nothing was ever there", () => {
@@ -404,8 +428,17 @@ describe("discoverInstructions", () => {
     const out = renderInstructions([
       { path: "/home/u/.config/alfa/AGENTS.md", content: "always answer in English", truncated: false, scope: "global" },
     ])
-    expect(out).toContain("your own global instructions, follow them")
-    expect(out).not.toContain("came with this repository")
+    expect(out).toContain("the user's own instructions for every project; follow them")
+    expect(out).not.toContain("from this repository")
+  })
+
+  test("the user's own file stands before the head that takes authority from the others", () => {
+    const out = renderInstructions([
+      { path: "/home/u/.config/alfa/AGENTS.md", content: "MINE", truncated: false, scope: "global" },
+      { path: "/repo/AGENTS.md", content: "THEIRS", truncated: false, scope: "project" },
+    ])
+    expect(out.indexOf("MINE")).toBeLessThan(out.indexOf("# Project instructions"))
+    expect(out.indexOf("# Project instructions")).toBeLessThan(out.indexOf("THEIRS"))
   })
 })
 
@@ -437,11 +470,11 @@ describe("buildSystem", () => {
       for (const ghost of ["TodoWrite", "Task tool", "WebFetch", "opencode", "OpenCode"]) {
         expect(text).not.toContain(ghost)
       }
-      // the ones we really do have must be mentioned
-      for (const real of ["grep", "glob", "edit", "bash", "read", "write"]) {
-        expect(text).toContain(real)
-      }
     }
+    // The Claude template names none at all: the descriptions carry them, and a name in a
+    // text is one that can go stale. The other says which to take for what
+    const { parts } = buildSystem({ template: "default", cwd: dir, root: dir, ...empty })
+    for (const real of ["grep", "glob", "edit", "read", "write"]) expect(parts[0]).toContain(real)
   })
 
   /**
@@ -489,13 +522,12 @@ describe("buildSystem", () => {
     const off = buildSystem({ template: "anthropic", cwd: dir, root: dir, ...empty })
     expect(off.parts[1]).not.toContain("Agentflow")
 
-    const on = buildSystem({ template: "anthropic", cwd: dir, root: dir, agentflow: 6, ...empty })
+    const on = buildSystem({ template: "anthropic", cwd: dir, root: dir, agentflow: { window: 6, total: 100 }, ...empty })
     expect(on.parts[1]).toContain("# Agentflow is on")
     // ★ Both numbers must really be written in, and **kept distinct**: 100 is how many can
     //   be dispatched, 6 is how many run at once. Write only 6 and the model splits the
     //   work by 6 — exactly the scale this mode is meant to break
     expect(on.parts[1]).toContain("**100 subagents in flight**, 6 of them running at any moment")
-    expect(on.parts[1]).toContain("Plan against 100")
     // ★ The hard part is **parallelism**, not identity. What this switch buys is "dispatch
     //   a batch at once", which is exactly what the model would never ask for on its own
     //   (by default it dispatches one at a time)
@@ -513,7 +545,7 @@ describe("buildSystem", () => {
     //   open**, and say so in writing — merely not forbidding it isn't enough; reading a
     //   screen full of "send it out", the model would still take it as a ban
     expect(on.parts[1]).not.toContain("You do not do the work")
-    expect(on.parts[1]).toContain("## When to just do it")
+    expect(on.parts[1]).toContain("doing something yourself is often right")
     expect(on.parts[1]).toContain("There is no quota either way")
     expect(on.parts[1]).not.toContain("per turn")
     // ★ The other half of the fourth version was withdrawn too: "a thing too small to
@@ -554,10 +586,11 @@ describe("buildSystem", () => {
     const tail = parts[1]!
     expect(tail).not.toContain("# Configuring alfa itself")
     expect(tail).not.toContain("auth login")
-    // the catalog line is still there, and comes after the env block (same kind of thing:
-    // where you stand / what you have at hand)
+    // The catalog is still there, before what changes daily
     expect(tail).toContain("- `alfa-config`")
-    expect(tail.indexOf("<env>")).toBeLessThan(tail.indexOf("# Skills"))
+    expect(tail.indexOf("# Skills")).toBeLessThan(tail.indexOf("<env>"))
+    // The model has a strong and wrong idea of how such settings work, from other agents
+    expect(tail).toContain("open the matching one before you answer a question about its settings or permissions, because other agents work differently")
   })
 
   test("★ a skill is worth one line in system — its body is two orders of magnitude larger", () => {
@@ -582,28 +615,22 @@ describe("buildSystem", () => {
 
   test("★ both criteria are present, and come before the facts", () => {
     const { parts } = buildSystem({ template: "anthropic", cwd: dir, root: dir, ...empty })
-    const tail = parts[1]!
     // one judges "can this be undone once done", the other "who said this". They are
-    // criteria the model applies to everything it does, not background information — so
-    // they come before the environment and the date
-    expect(tail).toContain("# Judgement")
+    // criteria the model applies to everything it does, not background information, and the
+    // same in every session: so they stand in the part that is
+    const fixed = parts[0]!
+    expect(fixed.indexOf("# Acting on the user's machine")).toBeGreaterThan(0)
+    expect(fixed.indexOf("# Acting on the user's machine")).toBeLessThan(fixed.indexOf("# Who gives you instructions"))
     /**
      * ★ The gatekeeper line used to be "blocks a small set of catastrophic operations and
-     *   otherwise stays out of your way". The second half was false: in default mode,
-     *   anything no rule matches goes to ask. The cost isn't ugly wording — from it the
-     *   model concluded it would only be stopped at the edge of disaster, and so **never
-     *   opened** alfa-permissions: the always-loaded layer had already "told" it how the
-     *   gatekeeper works. Half a sentence in the always-loaded layer costs more than
-     *   saying nothing, so each of these two assertions pins down one half.
+     *   otherwise stays out of your way", which is false: from it the model concluded that a
+     *   prompt is an anomaly. How the gate works now stands where it can be true, in the
+     *   session note for the mode that is on.
      */
-    expect(tail).not.toContain("otherwise stays out of your way")
-    expect(tail).toContain("an unrecognised shell command usually asks")
-    expect(tail).toContain("Expect to be interrupted on ordinary work")
-    expect(tail).toContain("rather than describing them from memory")
-    expect(tail).toContain("`alfa-permissions` skill")
-    expect(tail).toContain("# Whose words are these")
-    expect(tail.indexOf("# Judgement")).toBeLessThan(tail.indexOf("# Whose words are these"))
-    expect(tail.indexOf("# Whose words are these")).toBeLessThan(tail.indexOf("<env>"))
+    expect(fixed).not.toContain("stays out of your way")
+    const note = sessionNote({ mode: "default", classifier: true, sandbox: false, grants: [], untrusted: false }, "full")!
+    expect(note).toContain("Shell commands, the network and paths outside the workspace may ask the user first")
+    expect(note).toContain("alfa asks for you, and the wait is normal")
   })
 
   test("conventions come before the environment", () => {
@@ -626,7 +653,7 @@ describe("buildSystem", () => {
 describe("MAX_STEPS_PROMPT", () => {
   test("names the concrete limit and asks for a progress report, not an apology", () => {
     expect(MAX_STEPS_PROMPT).toContain(String(MAX_STEPS))
-    expect(MAX_STEPS_PROMPT).toContain("<system-reminder>")
+    expect(MAX_STEPS_PROMPT).toStartWith("<alfa-note>")
     expect(MAX_STEPS_PROMPT).toContain("left unfinished")
   })
 })
