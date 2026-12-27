@@ -456,7 +456,9 @@ function phaseLabel(phase: Phase, now: number, previewLabel: string, phaseFor = 
       const seconds = Math.max(0, Math.ceil((phase.until - now) / 1000))
       return uiText(`retrying in ${seconds}s`, `${seconds} 秒后重试`, `${seconds} 秒後に再試行`)
     }
-    case "working": return previewLabel || t.working
+    case "working":
+      if (phase.reading !== undefined) return uiText(`reading ${phase.reading}%`, `读取中 ${phase.reading}%`, `読み込み中 ${phase.reading}%`)
+      return previewLabel || t.working
   }
 }
 

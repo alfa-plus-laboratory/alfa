@@ -146,7 +146,7 @@ Options:
       --resume          choose an earlier session from a list
       --report <path>   write machine-readable invocation metrics
       --thinking        enable extended thinking where supported
-      --effort <level>  low | medium | high | xhigh | max (default: provider's)
+      --effort <level>  none | low | medium | high | xhigh | max (default: provider's)
       --reasoning       show the model's reasoning as it streams
       --no-color        disable ANSI colors
       --no-markdown     print the model's replies as raw text
@@ -261,7 +261,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   // believing they asked for max
   if (flags.effort !== undefined && flags.effort !== "default" && !isReasoningEffort(flags.effort)) {
     process.stderr.write(theme.red(`Unknown effort level "${flags.effort}".\n`))
-    process.stderr.write(theme.dim(`Try: ${REASONING_EFFORTS.join(", ")}, default\n`))
+    process.stderr.write(theme.dim(`Try: none, ${REASONING_EFFORTS.join(", ")}, default\n`))
     return 2
   }
 
@@ -1363,7 +1363,7 @@ function thinkCommand(arg: string, deps: InteractiveDeps): void {
 }
 
 /**
- * `/effort [low|medium|high|xhigh|max|default]`: how hard the model thinks, **remembered
+ * `/effort [none|low|medium|high|xhigh|max|default]`: how hard the model thinks, **remembered
  * in config**.
  *
  * No argument shows the current level instead of cycling: with five levels, a bare

@@ -168,6 +168,8 @@ export class Renderer {
         break
 
       case "message.start":
+      // The reply is written once more from its beginning, below what was already shown
+      case "message.restart":
         this.headerPending = this.speakers
         break
 
