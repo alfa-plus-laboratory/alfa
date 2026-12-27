@@ -4604,7 +4604,7 @@ column says "no", and that is on purpose); the third permission mode is called `
 trust in a folder's project instructions is still expressed separately, through `/trust`.
 
 **Runtime restrictions are host facts; a diagnostic conclusion needs independent
-evidence.** The pc1 session exposed two layers of mismatch: the file tools being able to
+evidence.** One SSH session exposed two layers of mismatch: the file tools being able to
 read the SSH config doesn't mean the sandboxed shell can; ssh -G succeeding doesn't mean the
 connection or authentication succeeds either. A runtime snapshot goes into the dynamic
 prompt and the environment tool, giving the backend, authorizations, the temp directory and
