@@ -10,6 +10,7 @@
 import type { ModelMessage } from "ai"
 import type { ReasoningReplay } from "./registry.ts"
 import type { LLMContent, LLMMessage } from "./types.ts"
+import { isRecord } from "../util/record.ts"
 
 type SystemMessage = Extract<ModelMessage, { role: "system" }>
 
@@ -148,17 +149,32 @@ function markHistoryBreakpoints(out: ModelMessage[]): void {
   if (blocks.length > LOOKBACK_BLOCKS) mark(blocks.length - 1 - LOOKBACK_BLOCKS)
 }
 
-/**
- * @param replay How thinking blocks are replayed, decided by the provider (see
- *   ReasoningReplay in registry.ts). Defaults to "signed" — the most conservative level,
- *   so a newly added provider that forgets to set it won't blow up.
- */
-/**
- * @param images false = the model takes no image input (ModelInfo.images). Stored images
- *   then go out as a one-line note, not dropped silently: the model still learns the user
- *   showed it something, and can say it can't see it instead of answering as if it had.
- */
-export function toModelMessages(messages: LLMMessage[], replay: ReasoningReplay = "signed", replayResponses = false, nativeApplyPatch = false, images = true): ModelMessage[] {
+export interface ReplayOptions {
+  /**
+   * How thinking blocks are replayed, decided by the provider (see ReasoningReplay in
+   * registry.ts). Defaults to "signed" — the most conservative level, so a newly added
+   * provider that forgets to set it won't blow up.
+   */
+  replay?: ReasoningReplay
+  replayResponses?: boolean
+  nativeApplyPatch?: boolean
+  /**
+   * false = the model takes no image input (ModelInfo.images). Stored images then go out as a
+   * one-line note, not dropped silently: the model still learns the user showed it something,
+   * and can say it can't see it instead of answering as if it had.
+   */
+  images?: boolean
+  /**
+   * Kimi's chat template prints a call's id where others print its name, so the model only
+   * knows what it called if the id says it: `functions.read:0`, counted through the session.
+   */
+  callIDs?: "kimi"
+}
+
+export function toModelMessages(messages: LLMMessage[], options: ReplayOptions = {}): ModelMessage[] {
+  const { replay = "signed", replayResponses = false, nativeApplyPatch = false, images = true } = options
+  const wireIDs = options.callIDs === "kimi" ? kimiCallIDs(messages) : undefined
+  const wireID = (callID: string): string => wireIDs?.get(callID) ?? callID
   const out: ModelMessage[] = []
 
   for (const message of messages) {
@@ -173,14 +189,14 @@ export function toModelMessages(messages: LLMMessage[], replay: ReasoningReplay 
         out.push({ role: "user", content: toUserContent(message.content, images) })
         break
       case "assistant":
-        out.push({ role: "assistant", content: toAssistantContent(message.content, replay, replayResponses) })
+        out.push({ role: "assistant", content: toAssistantContent(message.content, replay, replayResponses, wireID) })
         break
       case "tool":
         out.push({
           role: "tool",
           content: message.content.map((result) => ({
             type: "tool-result" as const,
-            toolCallId: result.callID,
+            toolCallId: wireID(result.callID),
             toolName: result.tool,
             // The native protocol requires status even for errors. SDK error-text falls
             // back to function_call_output, which cannot pair with apply_patch_call.
@@ -199,6 +215,15 @@ export function toModelMessages(messages: LLMMessage[], replay: ReasoningReplay 
   return out
 }
 
+function kimiCallIDs(messages: LLMMessage[]): Map<string, string> {
+  const ids = new Map<string, string>()
+  for (const message of messages) {
+    if (message.role !== "assistant") continue
+    for (const part of message.content) if (part.type === "tool-call") ids.set(part.callID, `functions.${part.tool}:${ids.size}`)
+  }
+  return ids
+}
+
 type UserContent = Extract<ModelMessage, { role: "user" }>["content"]
 type AssistantContent = Extract<ModelMessage, { role: "assistant" }>["content"]
 
@@ -215,7 +240,7 @@ function toUserContent(content: LLMContent[], images: boolean): UserContent {
   return parts.length > 0 ? parts : [{ type: "text", text: "" }]
 }
 
-function toAssistantContent(content: LLMContent[], replay: ReasoningReplay, replayResponses: boolean): AssistantContent {
+function toAssistantContent(content: LLMContent[], replay: ReasoningReplay, replayResponses: boolean, wireID: (callID: string) => string): AssistantContent {
   const parts: Exclude<AssistantContent, string> = []
   for (const item of content) {
     switch (item.type) {
@@ -227,10 +252,10 @@ function toAssistantContent(content: LLMContent[], replay: ReasoningReplay, repl
         })
         break
       case "reasoning":
-        // All that reaches here is thinking from the current tool loop (anything older was
-        // cut at the agent layer), and within the loop it **must** be sent back: the model
-        // thinks a bit before every tool decision, and without that bit, its next step can
-        // only reverse-engineer its earlier judgment from "which tools I called".
+        // How far back it goes was decided at the agent layer (ModelInfo.keepReasoning).
+        // Within the current tool loop it **must** be sent back: the model thinks a bit before
+        // every tool decision, and without that bit, its next step can only reverse-engineer
+        // its earlier judgment from "which tools I called".
         if (replay === "none") break
         if (item.text.length === 0) break
         if (replay === "text") {
@@ -260,9 +285,12 @@ function toAssistantContent(content: LLMContent[], replay: ReasoningReplay, repl
       case "tool-call":
         parts.push({
           type: "tool-call",
-          toolCallId: item.callID,
+          toolCallId: wireID(item.callID),
           toolName: item.tool,
-          input: item.input,
+          // ⚠ Never anything but an object. Chat templates walk through the arguments by name;
+          //   a string there, left over from a call that broke off, fails every later request
+          //   of the session. Done here and not when storing, so that old sessions heal too
+          input: isRecord(item.input) ? item.input : {},
         })
         break
       default:

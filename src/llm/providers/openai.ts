@@ -23,7 +23,9 @@
  */
 import { captureOpenAIRequest } from "../request-metrics.ts"
 import { createOpenAI } from "@ai-sdk/openai"
-import type { Provider, ResolvedModel } from "../registry.ts"
+import type { ModelConfig, ModelLimit } from "../../config/config.ts"
+import { chooseProfile, decideLimit, type Provider, type ResolvedModel } from "../registry.ts"
+import { HOSTED_PATIENCE, patientFetch } from "../transport.ts"
 import { DEFAULT_CONTEXT_LIMIT } from "../types.ts"
 
 const DEFAULT_OUTPUT = 32_000
@@ -35,10 +37,10 @@ export function openAIProvider(options: {
   label?: string
   apiKey?: string
   baseURL?: string
-  limit?: { context: number; output: number }
+  limit?: ModelLimit
   /** See ModelConfig.images in config.ts. Default yes */
   images?: boolean
-  models?: Record<string, { disabled?: boolean; images?: boolean; promptProfile?: "generic" | "openai-codex"; limit?: { context: number; output: number } }>
+  models?: Record<string, ModelConfig>
 } = {}): Provider {
   const id = options.id ?? "openai"
   const apiKey = options.apiKey ?? (options.id ? undefined : process.env["OPENAI_API_KEY"])
@@ -57,7 +59,10 @@ export function openAIProvider(options: {
     models: () => Object.entries(options.models ?? {}).filter(([, model]) => !model.disabled).map(([modelID]) => modelID),
     resolve(modelID, { thinking, effort }): ResolvedModel {
       if (options.models?.[modelID]?.disabled) throw new Error(`Model disabled: ${modelID}`)
-      const declared = options.models?.[modelID]?.limit ?? options.limit
+      const window = decideLimit({
+        configured: { ...options.limit, ...options.models?.[modelID]?.limit },
+        fallback: { context: DEFAULT_CONTEXT_LIMIT, output: DEFAULT_OUTPUT },
+      })
       const client = createOpenAI({
         name: id,
         apiKey: options.noKey || options.keyHeader ? "" : apiKey!,
@@ -65,7 +70,7 @@ export function openAIProvider(options: {
         baseURL,
         fetch: Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
           captureOpenAIRequest(id, input, init)
-          return globalThis.fetch(input, init)
+          return patientFetch(input, init, HOSTED_PATIENCE)
         }, { preconnect: globalThis.fetch.preconnect }),
       })
 
@@ -83,8 +88,8 @@ export function openAIProvider(options: {
         },
         info: {
           ref: { providerID: id, modelID },
-          limit: declared ?? { context: DEFAULT_CONTEXT_LIMIT, output: DEFAULT_OUTPUT },
-          limitSource: declared ? "config" : "default",
+          ...window,
+          profile: chooseProfile(options.models?.[modelID]?.profile, { local: false, context: window.limit.context }),
           supportsThinking: true,
           promptTemplate: "default",
           promptProfile: options.models?.[modelID]?.promptProfile ?? "generic",

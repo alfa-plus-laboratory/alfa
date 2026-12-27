@@ -107,9 +107,10 @@ export interface LanguageConfig {
   reply?: LanguageChoice
 }
 
+/** Each half may stand alone: the output of a model whose server reports the window, or the reverse */
 export interface ModelLimit {
-  context: number
-  output: number
+  context?: number
+  output?: number
 }
 
 export interface ModelConfig {
@@ -431,7 +432,7 @@ export function loadConfig(path = configPath()): Config {
   if (source["effort"] !== undefined) {
     const effort = source["effort"]
     if (!isReasoningEffort(effort)) {
-      throw new Error(`${path}: "effort" must be one of ${REASONING_EFFORTS.join(", ")}.`)
+      throw new Error(`${path}: "effort" must be one of ${REASONING_EFFORTS.join(", ")}, none.`)
     }
     config.effort = effort
   }
@@ -688,11 +689,12 @@ function parseTuning(source: Record<string, unknown>, where: string): Pick<Model
 const SAMPLING_KEYS: readonly string[] = ["temperature", "topP", "topK", "minP", "presencePenalty"] satisfies Array<keyof Sampling>
 
 function parseLimit(value: unknown, where: string): ModelLimit {
-  const record = value as Record<string, unknown>
-  if (!value || typeof value !== "object" || typeof record["context"] !== "number" || typeof record["output"] !== "number") {
+  const { context, output } = (value ?? {}) as Record<string, unknown>
+  const size = (one: unknown): one is number | undefined => one === undefined || typeof one === "number"
+  if (!value || typeof value !== "object" || !size(context) || !size(output) || (context === undefined && output === undefined)) {
     throw new Error(`${where} must be { "context": number, "output": number }.`)
   }
-  return { context: record["context"], output: record["output"] }
+  return { ...(context !== undefined ? { context } : {}), ...(output !== undefined ? { output } : {}) }
 }
 
 export function saveConfig(config: Config, path = configPath()): void {
