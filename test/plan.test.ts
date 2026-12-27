@@ -201,9 +201,9 @@ describe("the plan reminder", () => {
     const nudge = new PlanNudge(() => plan(["active", "pending"]))
     const first = calls(nudge, NUDGE_EVERY)
     expect(first.slice(0, -1).every((text) => text === undefined)).toBe(true)
-    expect(first.at(-1)).toContain("<plan-reminder>")
+    expect(first.at(-1)).toMatch(/^<alfa-note>The plan has not changed for \d+ tool calls\./)
     expect(calls(nudge, NUDGE_EVERY - 1).every((text) => text === undefined)).toBe(true)
-    expect(nudge.after("read")).toContain("<plan-reminder>")
+    expect(nudge.after("read")).toMatch(/^<alfa-note>The plan has not changed for \d+ tool calls\./)
   })
 
   test("a todo call starts the count over", () => {
@@ -224,5 +224,8 @@ describe("the plan reminder", () => {
     const reminder = calls(nudge, NUDGE_EVERY).at(-1)!
     expect(withoutNudge(`line 1\nline 2\n\n${reminder}`)).toBe("line 1\nline 2")
     expect(withoutNudge("plain output")).toBe("plain output")
+    // Sessions from before keep their old tag, and a note in the middle is part of the text
+    expect(withoutNudge("line 1\n\n<plan-reminder>\nold\n</plan-reminder>")).toBe("line 1")
+    expect(withoutNudge(`a\n${reminder}\nb`)).toBe(`a\n${reminder}\nb`)
   })
 })

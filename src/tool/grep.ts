@@ -1,107 +1,135 @@
 /**
  * grep tool: regex search over file contents.
+ *
+ * It asks once for the search itself and never for a file. What may hold secrets, or what a
+ * rule of the user closes, is left out and named; the model can `read` such a file, and the
+ * question comes then, about that one file. See fs/ripgrep.ts.
  */
-import { workspacePattern } from "../permission/pattern.ts"
 import { z } from "zod"
 import { statSync } from "node:fs"
-import { dirname, resolve } from "node:path"
-import { authorizePath, canonicalPath, within } from "../fs/guard.ts"
-import { grep } from "../fs/ripgrep.ts"
-import type { ToolDef } from "./types.ts"
-
-const RESULT_LIMIT = 100
+import { basename, dirname, join, resolve } from "node:path"
+import { authorizePath, within } from "../fs/guard.ts"
+import { escapePattern, grep, skippedFolders } from "../fs/ripgrep.ts"
+import { isSecretName } from "../fs/secret-files.ts"
+import { workspacePattern } from "../permission/pattern.ts"
+import { resultTokens } from "./fit.ts"
+import { limitsOf } from "./present.ts"
+import type { ToolContext, ToolDef } from "./types.ts"
 
 const Parameters = z.object({
-  pattern: z.string().describe("The regular expression to search for in file contents"),
-  path: z.string().optional().describe("Directory to search in. Defaults to the workspace root."),
-  include: z.string().optional().describe('Glob filter for which files to search, e.g. "*.ts" or "*.{ts,tsx}"'),
+  pattern: z.string().describe("The regular expression"),
+  path: z.string().optional().describe("Folder or file to search. Default: the workspace."),
+  include: z.string().optional().describe("Only files whose name matches this glob, such as *.ts or *.{ts,tsx}"),
 })
 
 type Args = z.infer<typeof Parameters>
 
-const DESCRIPTION = `Searches file contents with a regular expression.
-
-Usage rules:
-- pattern is a regex, not a literal string. Escape regex metacharacters when you mean them literally.
-- path must be a directory. To search one file, read it instead.
-- Use include to narrow by filename, e.g. include: "*.ts".
-- Hidden files are searched; .git and common build directories are not. .gitignore is respected.
-- Results are capped at ${RESULT_LIMIT} matches. If truncated, narrow the pattern or the path rather than paging.`
+/** For the lines that say what was left out */
+const NOTES_TOKENS = 250
 
 export const GrepTool: ToolDef<Args> = {
   id: "grep",
   outputSource: "command",
-  description: DESCRIPTION,
+  description: (setup) => `Searches file contents with a regular expression and returns path, line number and line.
+
+- Put \\ before \`. * + ? ( ) [ ] { } |\` to search for them literally. Start the pattern with \`(?i)\` to ignore case.
+- Hidden files are searched. What .gitignore excludes and the .git folder are not.
+- Files that may hold secrets (.env, keys) are skipped, and the result names them.
+- At most ${limitsOf(setup ?? {}).grep.matches} matches come back. If there are more, narrow the pattern, \`path\` or \`include\`.`,
   parameters: Parameters,
+  compact: {
+    description: (setup) => `Searches file contents with a regular expression. Returns file, line number and line, at most ${limitsOf(setup ?? {}).grep.matches} matches.`,
+    parameters: z.object({
+      pattern: z.string(),
+      path: z.string().optional().describe("Folder or file to search"),
+      include: z.string().optional().describe("Only files with matching names, for example *.ts"),
+    }),
+  },
+  compactFrom: 32_000,
 
   async execute(args, ctx) {
     if (!args.pattern) throw new Error("pattern is required")
     await ctx.ask({ permission: "grep", patterns: [args.pattern] })
 
-    const requested = args.path
-      ? await authorizePath(args.path, ctx, "read")
-      : ctx.cwd
-
-    let singleFile = false
-    let searchDir = requested
+    const target = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
+    let folder = target, file: string | undefined
     try {
-      if (!statSync(requested).isDirectory()) { searchDir = dirname(requested); singleFile = true }
+      if (!statSync(target).isDirectory()) [folder, file] = [dirname(target), basename(target)]
     } catch {
-      throw new Error(`Search path not found: ${args.path ?? ctx.cwd}`)
+      throw new Error(`File not found: ${args.path ?? ctx.cwd}\nThere is no such folder or file to search. Look for it with glob.`)
     }
 
-    const result = await grep({
-      cwd: searchDir,
-      pattern: args.pattern,
-      include: args.include,
-      authorizeFile: async path => {
-        const real = canonicalPath(path)
-        if (singleFile && real !== canonicalPath(requested)) return false
-        if (!within(real, canonicalPath(searchDir))) await authorizePath(real, ctx, "read")
-        await ctx.ask({ permission: "read", patterns: [workspacePattern(real, ctx.root)] })
-        return true
-      },
-      limit: RESULT_LIMIT,
-      signal: ctx.abortSignal,
-    })
-
-    if (result.matches.length === 0) {
-      return {
-        output: "No matches found",
-        title: args.pattern,
-        metadata: { truncated: false, matches: 0, engine: result.engine },
-      }
+    const limits = limitsOf(ctx)
+    const show = (path: string) => displayed(join(folder, path), ctx)
+    const skip = (path: string) => {
+      const absolute = join(folder, path)
+      return isSecretName(file ? workspacePattern(absolute, ctx.root) : path) || ctx.mayRead?.(absolute) === false
     }
+    const result = file && skip(file)
+      ? { matches: [], truncated: false, skipped: [file], skippedCount: 1, engine: "ripgrep" as const }
+      : await grep({
+          cwd: folder,
+          ...(file ? { file } : {}),
+          pattern: args.pattern,
+          ...(args.include ? { include: args.include } : {}),
+          limit: limits.grep.matches,
+          lineChars: limits.grep.lineChars,
+          skip,
+          signal: ctx.abortSignal,
+        })
 
-    // Matches in the same file are printed back to back; on a new file, a blank line and
-    // then the path
-    const out: string[] = [
-      `Found ${result.matches.length} matches${result.truncated ? " (more matches available)" : ""}`,
-    ]
-    let currentFile: string | undefined
+    // Paths can take more room than the lines, so the number of matches alone doesn't
+    // keep the result within its share of the window
+    const out: string[] = []
+    let current: string | undefined, shown = 0, left = limits.toolResultTokens - NOTES_TOKENS
     for (const match of result.matches) {
-      if (match.path !== currentFile) {
-        currentFile = match.path
-        out.push("", `${resolve(searchDir, match.path)}:`)
-      }
-      out.push(`  Line ${match.line}: ${match.text}`)
+      const lines = [...(match.path === current ? [] : [`${show(match.path)}:`]), `${match.line}: ${match.text}`]
+      left -= resultTokens(lines.join("\n")) + 1
+      if (left < 0 && shown > 0) break
+      out.push(...lines)
+      current = match.path
+      shown++
     }
-    if (result.truncated) {
-      out.push("", "(Results truncated. Consider using a more specific path or pattern.)")
+    const truncated = result.truncated || shown < result.matches.length
+
+    const notes: string[] = []
+    if (shown === 0 && !(file && result.skippedCount > 0)) {
+      notes.push(`No match for ${args.pattern} in ${args.path ?? "the workspace"}${args.include ? `, in files ${args.include}` : ""}. ${nothingFound(args.pattern)}`)
     }
-    if (result.partial) {
-      out.push("", "(Some files could not be read and were skipped.)")
+    if (truncated) notes.push(`(first ${shown} matches, there are more: narrow the pattern, path or include)`)
+    if (result.skippedCount > 0) {
+      const more = result.skippedCount - result.skipped.length
+      notes.push(`(not searched, because they may hold secrets: ${result.skipped.map(show).join(", ")}${more > 0 ? ` and ${more} more` : ""}; read on one of them asks the user)`)
     }
+    if (result.incomplete) notes.push(`(the search is not complete: ${result.incomplete})`)
+    const folders = shown === 0 && !file ? skippedFolders(folder) : []
+    if (folders.length > 0) notes.push(`(not searched: ${folders.join(", ")}; give one as path to search it)`)
 
     return {
-      output: out.join("\n"),
+      output: [...out, ...notes].join("\n"),
       title: args.pattern,
       metadata: {
-        truncated: result.truncated,
-        matches: result.matches.length,
+        truncated,
+        matches: shown,
         engine: result.engine,
-        partial: result.partial,
+        ...(result.skippedCount > 0 ? { skipped: result.skippedCount } : {}),
+        ...(result.incomplete ? { partial: true } : {}),
       },
     }
   },
+}
+
+/** The first of these that applies is the most likely reason */
+function nothingFound(pattern: string): string {
+  const escaped = escapePattern(pattern)
+  // `\.` or `(a|b)` was written on purpose; a bare `foo(` or `a.b` often wasn't
+  if (escaped !== pattern && !pattern.includes("\\") && !/\||\.\*|\.\+|\[.+\]/.test(pattern)) return `To search for this exact text, use ${escaped}`
+  if (/[A-Z]/.test(pattern.replace(/\\./g, "")) && !pattern.startsWith("(?i)")) return "Try (?i) in front to ignore case, or a shorter word."
+  return "Try a shorter word or a wider path."
+}
+
+/** Relative to where the model's own relative paths start, so it can pass it on as it is */
+export function displayed(path: string, ctx: Pick<ToolContext, "cwd">): string {
+  const cwd = resolve(ctx.cwd)
+  return path !== cwd && within(path, cwd) ? path.slice(cwd.endsWith("/") ? cwd.length : cwd.length + 1) : path
 }

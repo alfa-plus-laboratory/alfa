@@ -10,6 +10,7 @@ import { SshHostAccess } from "../src/security/ssh-access.ts"
 import { runSsh, sshArgs, inspectSshConfig } from "../src/security/ssh.ts"
 import { runtimeSnapshot } from "../src/security/runtime.ts"
 import { AccessManager } from "../src/security/access.ts"
+import { SshTool, sshTimeoutMs } from "../src/tool/ssh.ts"
 import { EnvironmentTool } from "../src/tool/environment.ts"
 import { createToolContext } from "../src/tool/context.ts"
 import { scan } from "../src/tool/bash/scan.ts"
@@ -106,6 +107,27 @@ test("cancelling while awaiting approval starts no SSH, and a run timeout report
     expect(result.metadata.exit).toBeNull()
     expect(result.metadata.outcome).toBe("timeout")
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+// It took milliseconds while bash took seconds, and "ssh failed" stood above the output of a
+// remote grep that had found nothing
+test("the ssh tool: seconds, and a last line that says whose exit code it is", async () => {
+  expect([undefined, 0, 5, 300, 30_000, 9e9].map(sshTimeoutMs)).toEqual([30_000, 30_000, 5_000, 120_000, 30_000, 120_000])
+  const requests: unknown[] = []
+  const run = async (metadata: object, action: "run" | "inspect" = "run") => {
+    const ssh = async (request: unknown) => {
+      requests.push(request)
+      return { output: "raw", metadata: { truncated: false, displayOutput: "out\n", ...metadata } }
+    }
+    return (await SshTool.execute({ host: "pc1", action, command: "x", timeout: 5 }, { ssh, abortSignal: new AbortController().signal } as never)).output
+  }
+  expect(await run({ exit: 1 })).toBe("out\n[exit code 1]")
+  expect(await run({ exit: 255 })).toBe("out\n[exit code 255: ssh itself failed, the reason is above]")
+  expect(await run({ exit: null, outcome: "timeout" })).toBe("out\n[Timed out after 5 s and was stopped]")
+  expect(await run({ exit: 0, truncated: true, displayOutput: "" })).toBe("(only the end of the output was kept)\n(no output)\n[exit code 0]")
+  expect(await run({ exit: 0 }, "inspect")).toBe("raw")
+  expect(requests[0]).toMatchObject({ timeout: 5_000 })
+  await expect(SshTool.execute({ host: "pc1", action: "run", command: "x" }, {} as never)).rejects.toThrow("do not go around it with bash")
 })
 
 test.skipIf(!existsSync("/usr/bin/ssh"))("system OpenSSH keeps alias and jump-host resolution without connecting", async () => {

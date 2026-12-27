@@ -23,8 +23,6 @@ import { hostBench, type HostBench } from "./helpers/host.ts"
 
 const bytes = (text: string): number => Buffer.byteLength(text)
 const BUILTIN = registerBuiltins(new ToolRegistry()).list()
-/** False = the tools have no compact texts yet, and the sums would only measure that */
-const COMPACT_TEXTS = BUILTIN.some((tool) => tool.compactFrom !== undefined)
 
 let server: StubServer, bench: HostBench
 beforeEach(() => { server = stubServer((body) => body.tools?.some((one: any) => one.function.name === "task") && !JSON.stringify(body.messages).includes("tool_calls") && JSON.stringify(body.messages).includes("DISPATCH")
@@ -50,7 +48,7 @@ function read(body: any): Request {
 }
 
 describe("size", () => {
-  test.skipIf(!COMPACT_TEXTS).each<[string, number, Case]>([
+  test.each<[string, number, Case]>([
     ["a window of 32k", 5_700, { profile: "compact", context: 32_768 }],
     ["32k with nobody there", 5_900, { profile: "compact", context: 32_768, options: { unattended: true } }],
     ["the compact profile with everything on", 15_000, { profile: "compact", context: 131_072, agentflow: true, agents: "Tests: sh test.sh", options: { mode: "bypass" } }],
@@ -106,8 +104,7 @@ describe("names", () => {
     for (const { system, user, tools } of seen.values()) {
       const more = tools.find((tool) => tool.name === "more_tools")?.description ?? ""
       const reachable = (name: string) => tools.some((tool) => tool.name === name) || new RegExp(`\\b${name}\\b`).test(more)
-      // The task's own words are the test's
-      const texts = COMPACT_TEXTS ? [system, user, ...tools.map((tool) => JSON.stringify([tool.description, tool.parameters]))] : [system, user]
+      const texts = [system, user, ...tools.map((tool) => JSON.stringify([tool.description, tool.parameters]))]
       expect(texts.flatMap((text) => named(text).filter((name) => !reachable(name)).map((name) => `${name} in: ${text.slice(0, 80)}`))).toEqual([])
     }
   })

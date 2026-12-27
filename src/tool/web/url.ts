@@ -89,13 +89,17 @@ export function parseUrl(raw: string): URL {
   return url
 }
 
-/** The categories visible from the hostname alone. Judged before DNS, saving a lookup. */
+/** The categories visible from the hostname alone. */
 export function classifyHostname(hostname: string): Reach | undefined {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
-  if (host === "localhost" || host.endsWith(".localhost")) return "local"
-  if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".home.arpa")) return "local"
+  const host = bare(hostname)
   if (isAddress(host)) return classifyAddress(host)
+  if (/(?:^|\.)(?:localhost|local|internal|home\.arpa)$/.test(host)) return "local"
   return undefined
+}
+
+/** `localhost.` is localhost: the trailing dot only says that the name is complete */
+function bare(hostname: string): string {
+  return hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "").replace(/\.$/, "")
 }
 
 /** Does it look like an IP literal. */
@@ -106,42 +110,83 @@ export function isAddress(host: string): boolean {
 /**
  * Which tier an IP belongs to.
  *
- * The blocked entries are chosen with restraint: only what **cannot possibly have a
- * legitimate use** goes in. Link-local (169.254/16) is the key one — AWS / GCP / Azure
- * instance metadata all lives at 169.254.169.254, where a single GET yields temporary
- * credentials, with no authentication whatsoever. It is the classic SSRF payoff.
+ * Judged by its bytes, never by how it is written: the URL parser turns
+ * `[::ffff:127.0.0.1]` into `[::ffff:7f00:1]`, and a check for dotted digits took that for
+ * a public address. An address that carries an IPv4 one is as close as the one it carries.
+ *
+ * Blocked is only what cannot have a legitimate use: link-local, where the clouds hand out
+ * credentials to anyone who asks, their few endpoints outside it, and reserved ranges.
  */
 export function classifyAddress(raw: string): Reach {
-  const ip = raw.toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "")
-
-  if (ip.includes(":")) {
-    if (ip === "::1") return "local"
-    if (ip === "::" || ip === "::0") return "blocked"
-    // IPv4-mapped / IPv4-compatible: ::ffff:127.0.0.1 and 127.0.0.1 are the same machine
-    const mapped = /^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/.exec(ip)
-    if (mapped?.[1]) return classifyAddress(mapped[1])
-    if (/^fe[89ab]/.test(ip)) return "blocked" // fe80::/10 link-local
-    if (/^f[cd]/.test(ip)) return "local" // fc00::/7 unique local (the equivalent of a LAN)
-    if (/^ff/.test(ip)) return "blocked" // multicast
-    return "public"
+  const ip = bare(raw)
+  if (!ip.includes(":")) {
+    const four = parseIPv4(ip)
+    return four ? classifyIPv4(four) : "blocked"
   }
+  const bytes = parseIPv6(ip)
+  if (!bytes) return "blocked"
+  const group = (index: number) => (bytes[index * 2]! << 8) | bytes[index * 2 + 1]!
+  const zeroUntil = (end: number) => bytes.slice(0, end).every((byte) => byte === 0)
+  const [first, second] = [group(0), group(1)]
 
-  const parts = ip.split(".")
-  if (parts.length !== 4) return "public"
-  const octets = parts.map((part) => Number(part))
-  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return "public"
-  const [a = 0, b = 0, c = 0] = octets
+  if (zeroUntil(15) && bytes[15] === 1) return "local" // ::1
+  if (zeroUntil(12)) return classifyIPv4(bytes.slice(12)) // ::a.b.c.d, and :: itself as 0.0.0.0
+  if (zeroUntil(10) && group(5) === 0xffff) return classifyIPv4(bytes.slice(12)) // ::ffff:a.b.c.d
+  if (zeroUntil(8) && group(4) === 0xffff && group(5) === 0) return classifyIPv4(bytes.slice(12)) // ::ffff:0:a.b.c.d
+  if (first === 0x64 && second === 0xff9b) return group(2) === 1 ? "local" : classifyIPv4(bytes.slice(12)) // NAT64
+  if (first === 0x2002) return classifyIPv4(bytes.slice(2, 6)) // 6to4
+  if (first === 0x2001 && second === 0) return classifyIPv4(bytes.slice(12).map((byte) => byte ^ 0xff)) // Teredo
+  if ((first & 0xffc0) === 0xfe80) return "blocked" // link-local
+  if ((first & 0xff00) === 0xff00) return "blocked" // multicast
+  if (first === 0xfd00 && second === 0x0ec2) return "blocked" // the metadata service of AWS over IPv6
+  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfec0) return "local" // private networks
+  return "public"
+}
 
-  if (a === 0) return "blocked" // 0.0.0.0/8 "this host"
-  if (a === 127) return "local" // loopback
-  if (a === 169 && b === 254) return "blocked" // ★ link-local — cloud metadata endpoints live here
+function classifyIPv4([a = 0, b = 0, c = 0, d = 0]: readonly number[]): Reach {
+  if (a === 0) return "blocked" // "this host"
+  if (a === 127) return "local"
+  if (a === 169 && b === 254) return "blocked" // link-local, with the metadata service of most clouds
+  if (a === 100 && b === 100 && c === 100 && d === 200) return "blocked" // Alibaba Cloud's
+  if (a === 168 && b === 63 && c === 129 && d === 16) return "blocked" // Azure's host agent
   if (a === 10) return "local"
   if (a === 172 && b >= 16 && b <= 31) return "local"
   if (a === 192 && b === 168) return "local"
-  if (a === 100 && b >= 64 && b <= 127) return "local" // CGNAT
+  if (a === 100 && b >= 64 && b <= 127) return "local" // CGNAT, and overlay networks
   if (a === 192 && b === 0 && c === 0) return "blocked" // IETF protocol assignments
-  if (a >= 224) return "blocked" // multicast + reserved
+  if (a >= 224) return "blocked" // multicast and reserved
   return "public"
+}
+
+function parseIPv4(text: string): number[] | undefined {
+  const parts = text.split(".")
+  if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return undefined
+  return parts.map(Number)
+}
+
+function parseIPv6(text: string): number[] | undefined {
+  const halves = text.split("::")
+  if (halves.length > 2) return undefined
+  const parsed = halves.map((half, index) => {
+    if (half === "") return []
+    const groups = half.split(":"), bytes: number[] = []
+    for (const [at, group] of groups.entries()) {
+      if (group.includes(".")) {
+        const four = parseIPv4(group)
+        if (!four || at !== groups.length - 1 || index !== halves.length - 1) return undefined
+        bytes.push(...four)
+      } else if (/^[0-9a-f]{1,4}$/.test(group)) {
+        const value = Number.parseInt(group, 16)
+        bytes.push(value >> 8, value & 0xff)
+      } else return undefined
+    }
+    return bytes
+  })
+  const [head, tail] = parsed
+  if (!head || (halves.length === 2 && !tail)) return undefined
+  if (!tail) return head.length === 16 ? head : undefined
+  const missing = 16 - head.length - tail.length
+  return missing >= 2 ? [...head, ...new Array<number>(missing).fill(0), ...tail] : undefined
 }
 
 /**
@@ -151,9 +196,9 @@ export function classifyAddress(raw: string): Reach {
  * "majority vote", because the attacker only needs one of them to be used. Likewise,
  * if any one is internal, it counts as internal.
  */
-export async function resolveTarget(url: URL): Promise<Target> {
+export async function resolveTarget(url: URL, resolve: (name: string) => Promise<string[]> = allAddresses): Promise<Target> {
   const byName = classifyHostname(url.hostname)
-  if (byName) {
+  if (byName && isAddress(bare(url.hostname))) {
     return {
       url,
       reach: byName,
@@ -167,16 +212,16 @@ export async function resolveTarget(url: URL): Promise<Target> {
 
   let addresses: string[]
   try {
-    const records = await lookup(url.hostname, { all: true })
-    addresses = records.map((record) => record.address)
+    addresses = await resolve(url.hostname)
   } catch (error) {
     // If the name can't be looked up, let fetch report the error itself — its message is
     // more accurate than anything made up here. Filing it as public is safe: if it
     // truly can't be resolved, it can't be connected to at all
+    if (byName) return { url, reach: byName, why: `${url.hostname} is on this machine or this private network` }
     return { url, reach: "public", why: `could not resolve ${url.hostname} (${(error as Error).message})` }
   }
 
-  if (addresses.length === 0) return { url, reach: "public", addresses }
+  if (addresses.length === 0) return { url, reach: byName ?? "public", addresses }
 
   const reaches = addresses.map((address) => classifyAddress(address))
   if (reaches.includes("blocked")) {
@@ -187,7 +232,7 @@ export async function resolveTarget(url: URL): Promise<Target> {
       why: `${url.hostname} resolves to ${addresses.join(", ")}, which is a link-local or reserved address`,
     }
   }
-  if (reaches.includes("local")) {
+  if (byName === "local" || reaches.includes("local")) {
     return {
       url,
       reach: "local",
@@ -196,6 +241,10 @@ export async function resolveTarget(url: URL): Promise<Target> {
     }
   }
   return { url, reach: "public", addresses }
+}
+
+async function allAddresses(name: string): Promise<string[]> {
+  return (await lookup(name, { all: true })).map((record) => record.address)
 }
 
 /** The pattern used for approval: a whole origin, not a single URL. See narrowAlways in

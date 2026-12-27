@@ -39,7 +39,10 @@
  * action earns its place.
  */
 import { z } from "zod"
+import { note } from "../prompt/note.ts"
+import { callHint } from "./hint.ts"
 import type { ToolDef } from "./types.ts"
+import { withoutWarning } from "./untrusted.ts"
 
 export const TODO_STATUSES = ["pending", "active", "done"] as const
 export type TodoStatus = (typeof TODO_STATUSES)[number]
@@ -83,42 +86,50 @@ const MAX_ITEMS = 20
 const MAX_TEXT = 120
 
 const Parameters = z.object({
-  clear: z
-    .boolean()
-    .optional()
-    .describe("true drops the whole plan — the user abandoned it, or the work changed so much that the steps no longer apply. Send no items with it."),
+  clear: z.boolean().optional().describe("true drops the plan. Send no items with it."),
   items: z
     .array(
       z.object({
-        text: z.string().describe("What this step does, in a few words. Imperative: \"add the scrollbar column\"."),
-        status: StatusSchema.describe(
-          '"pending", "active" (exactly one, the step you are on), or "done". ' +
-            '"in_progress" and "completed" are accepted as synonyms of "active" and "done".',
-        ),
+        text: z.string().describe("The step in a few words: add the scrollbar column"),
+        status: StatusSchema.describe('"active" is the step you are working on'),
       }),
     )
     .optional()
-    .describe("The complete plan, in order. Always send every step, including the ones already done."),
+    .describe(`All steps in order, finished ones included. At most ${MAX_ITEMS}.`),
 })
+
+/** The synonyms are accepted from everyone and offered to no one */
+const shown = (texts: { items: string; text: string; status?: string; clear: string }) => {
+  const status = z.enum(TODO_STATUSES)
+  return z.object({
+    clear: z.boolean().optional().describe(texts.clear),
+    items: z.array(z.object({
+      text: z.string().describe(texts.text),
+      status: texts.status ? status.describe(texts.status) : status,
+    })).optional().describe(texts.items),
+  })
+}
 
 type Args = z.infer<typeof Parameters>
 
-const DESCRIPTION = `Records the plan for the current piece of work, and shows it to the user as you go.
+const DESCRIPTION = `Shows the user your plan and how far you are. They see your tool calls, but not how much is still to come.
 
-Use it when the task has several steps that the user cannot see coming — a multi-file change, anything you will verify afterwards, anything where you might be a while. Skip it for single-step work; a one-item plan is noise.
+Use it for work of three or more steps that the user cannot foresee from their own request: a change in several files, a long investigation, anything that takes a while. Skip it for a question or a job of one or two calls.
 
-Usage rules:
-- Send the WHOLE list every time. This call replaces the previous plan; steps you leave out disappear.
-- Exactly one step may be "active". Mark a step "done" the moment it is finished, in the same turn — a plan that updates only at the end tells the user nothing while it matters.
-- Keep steps at the size of a real unit of work, not one per tool call. 3-7 steps is the usual shape.
-- Do not add a step for "tell the user what I did". Answering is not part of the plan.
-- To drop the plan entirely, call with clear: true and no items. Do not replace it with a placeholder step.
-- Up to ${MAX_ITEMS} steps; each is truncated at ${MAX_TEXT} characters.`
+- Write the plan before the first step. 3 to 7 steps, each a real piece of work; "tell the user" is not a step.
+- Send the whole list every time; a step you leave out is gone. Exactly one step is "active".
+- Mark a step done as soon as it is done, together with your next call. If the plan turns out wrong, rewrite it.`
 
 export const TodoTool: ToolDef<Args> = {
   id: "todo",
   description: DESCRIPTION,
   parameters: Parameters,
+  compact: {
+    description: "Shows the user your plan for a job of three or more steps. Skip it for less. Write it before the first step, send the whole list every time, keep exactly one step active, and mark a step done as soon as it is.",
+    parameters: shown({ items: "All steps in order, 3 to 7", text: "The step in a few words", clear: "true drops the plan" }),
+  },
+  catalog: "todo(items): show your plan",
+  compactFrom: 64_000,
 
   async execute(args, ctx) {
     const items = normalize(args.items ?? [])
@@ -255,11 +266,7 @@ export class PlanNudge {
     if (items.length === 0 || items.every((item) => item.status === "done")) return undefined
     if (this.since < NUDGE_EVERY || this.since - this.remindedAt < NUDGE_EVERY) return undefined
     this.remindedAt = this.since
-    return (
-      `<plan-reminder>\nYour plan has not been updated in the last ${this.since} tool calls. ` +
-      "If steps are finished, mark them done with todo (send the whole list); if the plan no longer fits, " +
-      "update it or clear it. If it is still accurate, ignore this.\n</plan-reminder>"
-    )
+    return note(`The plan has not changed for ${this.since} tool calls. If a step is finished or the plan no longer fits, send it again with ${callHint("todo")}. If not, go on.`)
   }
 }
 
@@ -269,5 +276,5 @@ export class PlanNudge {
  * exactly where it sits.
  */
 export function withoutNudge(output: string): string {
-  return output.replace(/\n*<plan-reminder>[\s\S]*?<\/plan-reminder>\s*$/, "")
+  return withoutWarning(output.replace(/\n*<(plan-reminder|alfa-note)>(?:(?!<\1>)[\s\S])*<\/\1>\s*$/, ""))
 }

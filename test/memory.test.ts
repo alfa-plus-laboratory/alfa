@@ -124,7 +124,7 @@ describe("★ loaded into context counts as read", () => {
   test("a truncated note doesn't count as read — it lacks the tail, so writing it back would delete the tail", () => {
     const path = memo("huge.md", "x".repeat(MAX_MEMO_BYTES + 2_000))
     discoverMemories(dir, "ses_1")
-    expect(() => assertFresh("ses_1", path, "huge.md", "overwrite")).toThrow()
+    expect(() => assertFresh("ses_1", path, "huge.md", "write")).toThrow()
   })
 })
 

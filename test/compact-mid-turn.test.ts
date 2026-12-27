@@ -62,7 +62,7 @@ async function longTurn(options: { context: number; output: number; rounds: numb
 }
 
 test("★ one turn that needs more than the window compacts on the way and finishes", async () => {
-  const run = await longTurn({ context: 64_000, output: 8_000, rounds: 10, tokens: 6_000, usage: true })
+  const run = await longTurn({ context: 64_000, output: 8_000, rounds: 14, tokens: 6_000, usage: true })
   expect(run).toMatchObject({ finished: true, overflows: 0 })
   expect(run.compactions).toBeGreaterThan(0)
   // the first request after a compaction: the summary, the user's words, and at least the
@@ -73,13 +73,13 @@ test("★ one turn that needs more than the window compacts on the way and finis
 }, 30_000)
 
 test("★ -p compacts on the way too: a long unattended task is the one that needs it most", async () => {
-  const run = await longTurn({ context: 64_000, output: 8_000, rounds: 10, tokens: 6_000, usage: true, prompt: true })
+  const run = await longTurn({ context: 64_000, output: 8_000, rounds: 14, tokens: 6_000, usage: true, prompt: true })
   expect(run).toMatchObject({ finished: true, overflows: 0 })
   expect(run.compactions).toBeGreaterThan(0)
 }, 30_000)
 
 test("★ a server that reports no usage doesn't leave the trigger on a stale number", async () => {
-  const run = await longTurn({ context: 64_000, output: 8_000, rounds: 10, tokens: 6_000, usage: false })
+  const run = await longTurn({ context: 64_000, output: 8_000, rounds: 14, tokens: 6_000, usage: false })
   expect(run).toMatchObject({ finished: true, overflows: 0 })
 }, 30_000)
 

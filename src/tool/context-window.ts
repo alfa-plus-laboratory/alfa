@@ -39,23 +39,14 @@ type Args = z.infer<typeof Parameters>
  */
 const CROWDED = 0.8
 
-const DESCRIPTION = `Reports how much of your context window is in use right now, and what is taking up the space.
-
-You cannot feel the window filling up — it does not warn you, it just fails or silently truncates. Call this when the answer would change what you do next:
-
-- Before reading something big. If space is tight, locate with grep/glob and read with offset/limit instead of pulling in a whole file.
-- Before pasting a large command output, build log or dump back into your answer.
-- Partway through a long task, to decide whether to keep digging or to land what you already have.
-- When the user asks what is filling the context, or why you are running out.
-
-You cannot compact the history yourself — only the user can, with /compact. If the window is nearly full, say so plainly and suggest it, rather than quietly working around it.
-
-Do not call this on every turn. It costs a step and the number rarely moves enough between calls to change any decision.`
+const DESCRIPTION =
+  "Shows how full your context window is and what fills it. Older parts are summarised automatically when it gets full, so there is no need to hurry or to stop because of it. Call it when the user asks, or before you read something very large."
 
 export const ContextTool: ToolDef<Args> = {
   id: "context",
   description: DESCRIPTION,
   parameters: Parameters,
+  compact: { description: "Shows how full your context window is and what fills it. Older parts are summarised automatically when it gets full." },
 
   async execute(_args, ctx) {
     // It only reads an in-process number and touches nothing on disk or network. It is in
@@ -81,7 +72,7 @@ export const ContextTool: ToolDef<Args> = {
         ? "These numbers are estimated locally; the provider has not reported usage yet this session."
         : "Total reported by the provider; the split below is estimated locally.",
       view.folded > 0
-        ? `${view.messages} messages in context, ${view.folded} more already folded into a summary by an earlier /compact.`
+        ? `${view.messages} messages in context, ${view.folded} more already folded into a summary.`
         : `${view.messages} messages in context.`,
       "",
       "What is filling it:",
@@ -97,10 +88,7 @@ export const ContextTool: ToolDef<Args> = {
     }
 
     if (percent >= CROWDED * 100) {
-      lines.push(
-        "",
-        "This is nearly full. Say so and suggest /compact — you cannot run it yourself. Until then, read narrowly (grep first, offset/limit) and keep tool output out of your replies.",
-      )
+      lines.push("", "Nearly full. Older parts are summarised soon. Until then find things with grep and read ranges.")
     }
 
     ctx.metadata({ used: view.used, budget: view.budget, percent })

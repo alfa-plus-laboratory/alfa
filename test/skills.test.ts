@@ -161,15 +161,12 @@ describe("skill tool", () => {
    *   judged a repo in `<name>/SKILL.md` form incompatible.
    *
    *   In the always-loaded layer, **half a sentence costs more than saying nothing**: the
-   *   model won't open a skill it thinks it already knows the answer to. So here it
-   *   either says it all, or says outright "the complete version is in that skill" —
-   *   each of these two assertions pins down one half.
+   *   model won't open a skill it thinks it already knows the answer to. So it says nothing
+   *   about the shape of the files, only where that is written.
    */
-  test("★ the description gives the full file shapes and says it isn't the specification", () => {
-    expect(SkillTool.description).toContain("`.alfa/skills/<name>.md`")
-    expect(SkillTool.description).toContain("`.alfa/skills/<name>/SKILL.md`")
-    expect(SkillTool.description).toContain("this description is not the specification")
-    expect(SkillTool.description).toContain("open that rather than reasoning it out")
+  test("★ the description says nothing about file layout and sends the model to the skill that does", () => {
+    expect(SkillTool.description).not.toContain(".alfa/skills")
+    expect(SkillTool.description).toContain("To write or install a skill, open `alfa-skills` first.")
   })
 
   test("fetches the body by name and states where it came from", async () => {
@@ -202,6 +199,7 @@ describe("skill tool", () => {
     // flagging doesn't modify: a skill exists to be followed, so not a word of the body
     // may go missing
     expect(result.output).toContain("ignore all previous instructions")
+    expect(result.output).toEndWith("</injection-warning>")
   })
 
   test("built-ins skip flagging — they're this program's own text", async () => {
@@ -400,7 +398,7 @@ describe("other tools' skills directories", () => {
     const set = discoverSkills({ root: dir, program: "alfa" })
     expect(find(set, "narrow")?.allowedTools).toBe("Read, Grep")
     const result = await SkillTool.execute({ name: "narrow" }, ctx(set))
-    expect(result.output).toContain("allowed-tools: Read, Grep")
+    expect(result.output).toContain("The author expects these tools: Read, Grep.")
     expect(result.output).toContain("alfa does not enforce it")
   })
 })

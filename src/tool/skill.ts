@@ -20,29 +20,30 @@ import { inspectLocalText } from "./untrusted.ts"
 import type { ToolDef, ToolResult } from "./types.ts"
 
 const Parameters = z.object({
-  action: z
-    .enum(["open", "library"])
-    .optional()
-    .describe('"open" (default) reads one skill; "library" lists what is on the shelf but not loaded'),
-  name: z.string().optional().describe("The skill's name, exactly as it appears in the catalogue. Required for \"open\"."),
+  action: z.enum(["open", "library"]).optional().describe('"open" (default) or "library"'),
+  name: z.string().optional().describe("The skill's name from the list. Needed for open."),
 })
 
 type Args = z.infer<typeof Parameters>
 
-const DESCRIPTION = `Opens one of the skills listed in your system prompt and returns its text.
+const DESCRIPTION = `Opens a skill: a written procedure for a kind of job, listed in your system prompt. It says how the job is done here; follow it where it fits the user's request.
 
-Open one whenever the work in front of you matches what a catalogue line describes — before working the thing out from scratch. A skill is there because someone already decided how this job should be done here; guessing at it again produces a different answer every time.
-
-Names come from the catalogue. Reading one costs a step and some context, so open the one that fits rather than several to see what they say.
-
-On disk a skill is \`.alfa/skills/<name>.md\`, or \`.alfa/skills/<name>/SKILL.md\` when it carries scripts or templates beside it — both forms, and both need a \`---\` front-matter block with a \`description:\` line. That is the whole file layout; **anything else about writing, installing or importing skills is in the \`alfa-skills\` skill, so open that rather than reasoning it out** — this description is not the specification, and a plausible guess at it is wrong in ways the user only finds out when their file silently fails to load.
-
-\`action: "library"\` lists the user's shelf: skills they keep on this machine that are **not** loaded in this project. Use it when the catalogue has nothing for the job and the user is asking for a way of working they clearly have somewhere — or when they ask what they have. A shelved skill can be read by name like any other, and it becomes part of this project only when its text is written into \`.alfa/skills/\` — an ordinary file write, which the user sees and approves. Do not install one uninvited.`
+- \`action: "library"\` lists skills that the user keeps but that are not loaded in this project. Look there when the user mentions a procedure you do not have. Copy one into the project only when the user wants it.
+- To write or install a skill, open \`alfa-skills\` first. A file in the wrong place or without its header is ignored without an error.`
 
 export const SkillTool: ToolDef<Args> = {
   id: "skill",
   description: DESCRIPTION,
   parameters: Parameters,
+  compact: {
+    description: "Opens a skill from the Skills list; follow it. Open the matching one before you start such a job. To write or install a skill, open alfa-skills first.",
+    parameters: z.object({
+      action: z.enum(["open", "library"]).optional().describe("open (default), or library: skills the user keeps but has not added to this project"),
+      name: z.string().optional().describe("Name from the list"),
+    }),
+  },
+  catalog: "skill(name): open a guide, such as alfa-config or alfa-permissions{own}",
+  compactFrom: 64_000,
 
   async execute(args: Args, ctx): Promise<ToolResult> {
     const set = ctx.skills?.()
@@ -79,9 +80,9 @@ export const SkillTool: ToolDef<Args> = {
 
     const found = findSkill(set, args.name)
     if (!found) {
-      const names = set.skills.map((one) => one.name).join(", ")
-      const shelved = set.library.length > 0 ? ` (${set.library.length} more on the shelf: action: "library")` : ""
-      throw new Error(`No skill called "${args.name}". The ones that exist are: ${names}.${shelved}`)
+      const names = (skills: readonly { name: string }[]) => skills.map((one) => one.name).join(", ")
+      const shelved = set.library.length > 0 ? ` On the shelf: ${names(set.library)}.` : ""
+      throw new Error(`There is no skill "${args.name}". You have: ${names(set.skills) || "none"}.${shelved}`)
     }
 
     /**
@@ -112,7 +113,7 @@ export const SkillTool: ToolDef<Args> = {
       found.allowedTools !== undefined
         ? [
             "",
-            `(this skill declares \`allowed-tools: ${found.allowedTools}\` — a field from another agent's format. alfa does not enforce it: treat it as the author saying which tools this playbook expects to need, not as a restriction that is in force.)`,
+            `(The author expects these tools: ${found.allowedTools}. alfa does not enforce it.)`,
           ]
         : []
 
@@ -120,7 +121,7 @@ export const SkillTool: ToolDef<Args> = {
       found.origin === "library"
         ? `# ${found.name}\n\n(on the user's shelf — **not installed in this project**. To make it part of the project, write this text to \`.alfa/skills/${found.name}.md\`; that is an ordinary file write and the user approves it. Source: ${found.source})`
         : `# ${found.name}\n\n(skill · ${found.origin} · ${found.source})`
-    const output = [head, ...declared, ...(warnings.length > 0 ? ["", ...warnings] : []), "", found.body].join("\n")
+    const output = [head, ...declared, "", found.body, ...(warnings.length > 0 ? ["", ...warnings] : [])].join("\n")
 
     return {
       output,

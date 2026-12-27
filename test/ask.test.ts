@@ -46,8 +46,10 @@ describe("the ask tool", () => {
 
   test("★ with nobody to ask, replies at once with 'decide it yourself', not an error", async () => {
     const result = await AskTool.execute(args, context())
-    expect(result.output).toContain("nobody to answer")
-    expect(result.output).toContain("Decide it yourself")
+    expect(result.output).toContain("Nobody can answer in this run, and no answer is not a yes.")
+    expect(result.output).toContain("choose the most reasonable option")
+    // A question about a blocked step used to get "decide it yourself" as well
+    expect(result.output).toContain("leave that step out")
     expect(result.metadata["unavailable"]).toBe(true)
   })
 
@@ -131,7 +133,7 @@ describe("the ask tool", () => {
       args,
       context({ inquire: async () => ({ kind: "cancelled" }) }),
     )
-    expect(result.output).toMatch(/do not ask it again/i)
+    expect(result.output).toMatch(/do not ask a dismissed question again/i)
     expect(result.metadata["answered"]).toBe(false)
   })
 

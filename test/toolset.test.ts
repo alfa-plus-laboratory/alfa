@@ -89,8 +89,6 @@ describe("tiers of the compact profile", () => {
 
   test("★ the registry's own tools stand in the tiers they are meant for", () => {
     const real = registerBuiltins(new ToolRegistry()).list()
-    // Each tool says it itself, and until the first of them does there is nothing to compare
-    if (real.every((one) => one.compactFrom === undefined)) return
     expect(Object.fromEntries(real.flatMap((one) => one.compactFrom ? [[one.id, one.compactFrom]] : []))).toEqual(TIERS)
   })
 })

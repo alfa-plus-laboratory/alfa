@@ -24,32 +24,41 @@
  */
 import { z } from "zod"
 import { renderTurn, searchTurns, splitTurns, turnLine } from "../session/turns.ts"
+import { fitLines } from "./fit.ts"
+import { limitsOf } from "./present.ts"
 import type { ToolDef } from "./types.ts"
 
-/** One page of a read-back. A turn of a long build-out runs to hundreds of KB */
+/** One page of a read-back, in characters. A turn of a long build-out runs to hundreds of KB */
 const PAGE = 24_000
 const MAX_HITS = 12
 
 const Parameters = z.object({
-  turn: z.number().int().positive().optional().describe("Read this turn back in full (the number from the HISTORY INDEX)."),
-  query: z.string().optional().describe("Search every turn for pieces containing all of these words, ignoring case. Newest first."),
-  offset: z.number().int().nonnegative().optional().describe("With turn: where to continue a long turn, as the previous page said."),
+  turn: z.number().int().positive().optional().describe("Turn number"),
+  query: z.string().optional().describe("Words that must all occur, in any case. Newest first."),
+  offset: z.number().int().nonnegative().optional().describe("Where to continue a long turn; the page before names the number"),
 })
 
 type Args = z.infer<typeof Parameters>
 
-const DESCRIPTION = `Reads back this session's own history, including the turns a compaction folded out of your context. After a compaction the summary ends with a HISTORY INDEX of folded turns; their original messages are still stored.
+const DESCRIPTION = `Reads this session's earlier messages, also those that a summary has replaced. Use it when the summary leaves out something that was said, decided or seen: an exact error, what the user ruled out, a command that worked. It shows what was true then; for what is on disk now, read the file.
 
-- turn: N reads turn N in full — the user's words, your replies, every tool call with its result — in pages.
-- query: "words" lists the pieces of any turn that contain all the words, newest first, with their turn numbers.
-- With neither, it lists every turn of the session, one line each.
-
-Use it when the summary leaves out something that was said, decided or seen: an exact error, what the user ruled out, a command that worked. It shows what was true then; for what is on disk now, read the file again.`
+Give \`turn\` to read one turn from the HISTORY INDEX, or \`query\` to search all turns. Without either it lists the turns.`
 
 export const RecallTool: ToolDef<Args> = {
   id: "recall",
   description: DESCRIPTION,
   parameters: Parameters,
+  compact: {
+    description: "Reads earlier messages of this session, also those that a summary replaced: turn reads one, query searches all, neither lists them. It shows the past; for a file as it is now, use read.",
+    parameters: z.object({
+      turn: z.number().int().optional().describe("Turn number from the HISTORY INDEX"),
+      query: z.string().optional().describe("Words that must all occur"),
+      offset: z.number().int().optional().describe("Where to continue a long turn"),
+    }),
+  },
+  catalog: "recall(query): search this session",
+  // As soon as the HISTORY INDEX is sent, which names it
+  compactFrom: 48_000,
 
   async execute(args, ctx) {
     // Reads only this session's own record. In the permission table like context, so
@@ -65,7 +74,9 @@ export const RecallTool: ToolDef<Args> = {
       if (!turn) throw new Error(`There is no turn ${args.turn}; this session has turns 1–${turns.length}.`)
       const text = renderTurn(turn)
       const offset = Math.min(args.offset ?? 0, text.length)
-      const page = text.slice(offset, offset + PAGE)
+      const rest = text.slice(offset, offset + PAGE)
+      // Cut here and not in the registry: only this tool can say where the next page begins
+      const page = fitLines(rest, limitsOf(ctx).toolResultTokens - 100, "start")?.text ?? rest
       const next = offset + page.length
       const more = next < text.length
       return {
