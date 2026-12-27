@@ -64,7 +64,7 @@ export interface Workspace {
   dir: string
   /** sessions.db of the runs in this workspace */
   database: string
-  spawn(args: string[], options?: { stdin?: string; env?: Record<string, string> }): Bun.Subprocess<"pipe", "pipe", "pipe">
+  spawn(args: string[], options?: { stdin?: string; env?: Record<string, string>; keepOpen?: boolean }): Bun.Subprocess<"pipe", "pipe", "pipe">
   run(args: string[], options?: { stdin?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<{ exit: number; stdout: string; stderr: string }>
   remove(): void
 }
@@ -86,7 +86,7 @@ export function workspace(server: { url: string }, config: Record<string, unknow
     Object.assign(env, { XDG_CONFIG_HOME: join(dir, "config"), XDG_DATA_HOME: join(dir, "data"), ALFA_NO_UPDATE: "1", ...options.env })
     const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../../src/cli/main.ts"), "-c", root, "--no-color", ...args], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
     if (options.stdin !== undefined) child.stdin.write(options.stdin)
-    child.stdin.end()
+    if (!options.keepOpen) child.stdin.end()
     return child
   }
   return {
