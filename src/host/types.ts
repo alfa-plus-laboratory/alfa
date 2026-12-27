@@ -118,6 +118,14 @@ export class SessionExistsError extends Error {
   }
 }
 
+/** The model's window can't hold the instructions, one tool result and a reply */
+export class ContextTooSmallError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "ContextTooSmallError"
+  }
+}
+
 /** Another live process has the session open. See Store.claim */
 export class SessionInUseError extends Error {
   constructor(message: string) {

@@ -35,7 +35,7 @@ type Args = z.infer<typeof Parameters>
 
 /**
  * Above this line it should speak up unprompted. Same value as the UI's yellow line (see
- * WARN_AT in cli/context.ts)
+ * WARN_AT in agent/tokens.ts)
  */
 const CROWDED = 0.8
 

@@ -25,7 +25,8 @@ import {
 import { applyCompaction, chooseTail, createCompactor, describeSession, withFileLedger } from "../src/agent/compact.ts"
 import { compactionIndex, findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
 import { isSettled } from "../src/agent/loop.ts"
-import { billedFromHistory, usable } from "../src/agent/tokens.ts"
+import { usable } from "../src/agent/limits.ts"
+import { billedFromHistory } from "../src/agent/tokens.ts"
 import {
   gauge,
   gradientGauge,

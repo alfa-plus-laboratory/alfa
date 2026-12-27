@@ -84,16 +84,6 @@ const COMPACT_MIN_MESSAGES = 4
  */
 const COMPACT_MIN_MID_TURN = 3
 
-/**
- * At what fraction to act on our own.
- *
- * Sitting a bit above the yellow line (WARN_AT = 0.8) is deliberate: that line first says
- * "nearly full", leaving the user some room to decide for themselves: compact now, finish
- * what they're in the middle of first, or just switch sessions. Beyond this one is the
- * wall, and hitting the wall looks like "every turn fails".
- */
-export const AUTO_COMPACT_AT = 0.9
-
 export type CompactOutcome =
   /** Too little to fold. No event was sent */
   | { status: "nothing" }
@@ -165,7 +155,8 @@ export async function compactSession(host: HostSession, options: { focus?: strin
  *   of seconds.
  */
 export async function compactAtBoundary(host: HostSession): Promise<void> {
-  if (!host.autoCompact() || host.meter.snapshot.ratio < AUTO_COMPACT_AT) return
+  const { used, compactAt } = host.meter.snapshot
+  if (!host.autoCompact() || compactAt === 0 || used < compactAt) return
   await compactSession(host, { auto: true })
 }
 
@@ -183,13 +174,11 @@ export async function compactBetweenRounds(host: HostSession, signal: AbortSigna
   // No usage reported (some compatible servers send none): the estimate is all there is, and
   // it was last taken at the turn boundary
   if (host.meter.real === undefined) host.remeasure()
-  const { used, budget } = host.meter.snapshot
+  const { used, compactAt } = host.meter.snapshot
   const next = used + (host.meter.real === undefined ? 0 : unmeasuredTokens(host.store.listLive(host.session.id)))
-  // Nothing usable at all (a window smaller than the reserve): the gauge reads 0 there and
-  // the turn boundary never compacts. Do the same, or every other round would be one
-  if (budget === 0 || next < budget * AUTO_COMPACT_AT) return no
+  if (compactAt === 0 || next < compactAt) return no
   const outcome = await compactSession(host, { auto: true, midTurn: signal })
   if (outcome.status === "nothing") return no
   const done = outcome.status === "done"
-  return { done, spent: !done || host.meter.snapshot.ratio >= AUTO_COMPACT_AT }
+  return { done, spent: !done || host.meter.snapshot.used >= compactAt }
 }

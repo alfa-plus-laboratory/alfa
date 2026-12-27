@@ -28,12 +28,13 @@ import { Runner } from "../agent/runner.ts"
 import { createSessionTitler } from "../agent/session-title.ts"
 import { SubagentJobs } from "../agent/subagent.ts"
 import { liveHistory } from "../agent/to-model-messages.ts"
-import { billedFromHistory, usable, WARN_AT } from "../agent/tokens.ts"
+import { MIN_CONTEXT, usable } from "../agent/limits.ts"
+import { billedFromHistory, WARN_AT } from "../agent/tokens.ts"
 import { appendUserMessage, type Attachment } from "../agent/user-message.ts"
 import { loadAuth } from "../config/auth.ts"
 import { configPath, loadConfig, rememberAgentflow, rememberAutoCompact, rememberAutoOutsideReads, rememberCheck, rememberClassifierEnabled, rememberClassifierModel, rememberEffort, rememberPermission, rememberThinking, saveConfig, setDefaultModel, type Config, type LanguageConfig, type TrustState } from "../config/config.ts"
 import { folderConfig, isEmptyFolder, isFirstVisit, markTrust, needsTrustChoice, rememberFolder, trustFor } from "../config/folders.ts"
-import { programName } from "../env/program.ts"
+import { PRODUCT, programName } from "../env/program.ts"
 import { envNameInUse } from "../env/vars.ts"
 import { Extensions } from "../extension/api.ts"
 import { workspaceLabel } from "../fs/workspace.ts"
@@ -84,11 +85,24 @@ import { configDir, dataDir, startToolOutputGC } from "../util/xdg.ts"
 import { collectImages, hasDataImage, imageReferences, saveDataImages, type ImageProblem } from "./attachments.ts"
 import { compactBetweenRounds } from "./actions.ts"
 import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyNote, trustReviewPrompt } from "./trust.ts"
-import { SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
+import { ContextTooSmallError, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
+
+/** A sentence for the user if the model's window can't hold a session at all */
+function windowTooSmall(spec: string, info: Pick<ModelInfo, "limit">): string | undefined {
+  const { context } = info.limit
+  if (context >= MIN_CONTEXT) return undefined
+  return uiText(
+    `${spec} has a context window of ${context} tokens. ${PRODUCT} needs at least ${MIN_CONTEXT}. For Ollama: OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
+    `${spec} 的上下文窗口为 ${context} tokens，${PRODUCT} 至少需要 ${MIN_CONTEXT}。Ollama 可这样启动：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
+    `${spec} のコンテキストウィンドウは ${context} トークンです。${PRODUCT} には ${MIN_CONTEXT} 以上が必要です。Ollama の場合：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
+  )
+}
 
 export async function openSession(options: HostOptions, view: HostView): Promise<HostSession> {
   const { cwd, root } = options
-  // First of all: a name that is taken throws, and by then nothing is open
+  // First of all what can be refused before anything is open
+  const small = windowTooSmall(options.model.spec, options.model.info)
+  if (small) throw new ContextTooSmallError(small)
   const tools = registerBuiltins(new ToolRegistry())
   for (const tool of options.tools ?? []) tools.register(tool)
   const auth = () => options.auth ?? loadAuth()
@@ -1585,6 +1599,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           "令牌上限必须为正整数，且输出上限不能超过上下文上限。",
           "トークン上限には正の整数を指定し、出力上限はコンテキスト上限以下にしてください。",
         ))
+        const small = windowTooSmall(model.spec, { limit })
+        if (small) throw new Error(small)
         const ref = parseModelRef(model.spec)
         changeConfig((next) => {
           const effective = resolveProviders({ config: next, auth: auth() }).find(p => p.id === ref.providerID)
@@ -1619,6 +1635,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           if (error instanceof NoCredentialsError || error instanceof UnknownModelError) return error.message
           throw error
         }
+        const small = windowTooSmall(next, info)
+        if (small) return small
         model = { spec: next, ref: parseModelRef(next), info }
         if (remember && !envNameInUse("MODEL")) save(() => setDefaultModel(next))
         // The window and the cache accounting all change with it; the reported number was

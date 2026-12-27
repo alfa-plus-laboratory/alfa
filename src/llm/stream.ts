@@ -22,6 +22,7 @@ import { createRequestMetrics, withRequestMetrics, finishRequestMetrics, capture
 import type { CacheUsage } from "./cache/index.ts"
 import { reportUsage } from "./usage.ts"
 import { jsonSchema, streamText, tool, type ModelMessage, type TextStreamPart, type ToolSet } from "ai"
+import { contextLimits } from "../agent/limits.ts"
 import { adaptTools } from "./adapt-tools.ts"
 import type { LLMRegistry } from "./registry.ts"
 import { toInstructions, toModelMessages } from "./to-model-messages.ts"
@@ -153,9 +154,9 @@ export function stream(registry: LLMRegistry, request: LLMRequest): StreamHandle
     ...(shimTools ? {} : request.activeTools ? { activeTools: request.activeTools as never } : {}),
     ...(shimTools ? {} : request.activeTools?.length === 0 ? { toolChoice: "none" as const } : {}),
     ...(resolved.temperature !== undefined ? { temperature: resolved.temperature } : {}),
-    // Same convention as the window reservation: a saved output cap must not get cut down
-    // by an invisible 32k.
-    maxOutputTokens: resolved.info.limit.output,
+    // The same number the window's budget is computed with: with a larger one, a prompt that
+    // counts as fitting is refused by servers that add the two up
+    maxOutputTokens: contextLimits(resolved.info.limit).maxOutput,
     ...(resolved.providerOptions ? { providerOptions: resolved.providerOptions } : {}),
     abortSignal: request.abortSignal,
     // The SDK can silently skip unknown item phases; raw chunks let us reject those explicitly.

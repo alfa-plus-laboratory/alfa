@@ -83,10 +83,14 @@ test("★ a server that reports no usage doesn't leave the trigger on a stale nu
   expect(run).toMatchObject({ finished: true, overflows: 0 })
 }, 30_000)
 
-// usable() leaves next to nothing of the first and nothing at all of the second, so the
-// window reads full whatever is folded
-test.each([[40_000, 16_000], [32_768, 16_000]])("a window too small for compaction to help (%d / %d) isn't compacted before every round", async (context, output) => {
-  const run = await longTurn({ context, output, rounds: 8, tokens: 200, usage: true })
+test("★ a 32k local model finishes a turn that reads more than its window", async () => {
+  const run = await longTurn({ context: 32_768, output: 4_096, rounds: 6, tokens: 3_000, usage: true })
+  expect(run).toMatchObject({ finished: true, overflows: 0 })
+}, 30_000)
+
+// Its instructions alone are over the line, so the window reads full whatever is folded
+test("a window too small for compaction to help isn't compacted before every round", async () => {
+  const run = await longTurn({ context: 16_384 + 6_000, output: 4_096, rounds: 8, tokens: 200, usage: true })
   expect(run.finished).toBe(true)
   // one mid-turn, one at the turn boundary
   expect(run.compactions).toBeLessThanOrEqual(2)

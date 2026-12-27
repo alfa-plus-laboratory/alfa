@@ -59,10 +59,10 @@ import { authCommand, authUsage } from "./auth.ts"
 import { parseModelRef } from "../llm/registry.ts"
 import { isReasoningEffort, NoCredentialsError, REASONING_EFFORTS, UnknownModelError, type ModelInfo, type ModelRef, type ReasoningEffort } from "../llm/types.ts"
 import { discoverInstructions } from "../prompt/instructions.ts"
-import { AUTO_COMPACT_AT, clearSession, compactSession, resumeSession, type SwitchResult } from "../host/actions.ts"
+import { clearSession, compactSession, resumeSession, type SwitchResult } from "../host/actions.ts"
 import { TurnQueue } from "../host/queue.ts"
 import { openSession } from "../host/session.ts"
-import { finished, SessionInUseError, type HostSession, type HostView, type Notice, type NoteTone } from "../host/types.ts"
+import { ContextTooSmallError, finished, SessionInUseError, type HostSession, type HostView, type Notice, type NoteTone } from "../host/types.ts"
 import { trustConcernNote, trustSummary } from "../host/trust.ts"
 import { firstFolderReview } from "./trust.ts"
 import { discoverMemories } from "../prompt/memory.ts"
@@ -539,7 +539,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       ...(flags.report ? { report: flags.report } : {}),
     }, view)
   } catch (error) {
-    if (!(error instanceof SessionInUseError)) throw error
+    if (!(error instanceof SessionInUseError || error instanceof ContextTooSmallError)) throw error
     process.stderr.write(theme.red(`${error.message}\n`))
     return 1
   }
@@ -2300,8 +2300,9 @@ function autoCompactCommand(arg: string, deps: InteractiveDeps): void {
     return
   }
   deps.setAutoCompact(next)
+  const { budget, compactAt } = deps.meter.snapshot
   const line = theme.dim("  ") + theme.bold(next ? t.autoCompactOn : t.autoCompactOff)
-  deps.reply(`${line}\n${theme.dim(`  ${next ? t.autoCompactOnHint(Math.round(AUTO_COMPACT_AT * 100)) : t.autoCompactOffHint}`)}`)
+  deps.reply(`${line}\n${theme.dim(`  ${next ? t.autoCompactOnHint(budget > 0 ? Math.round((compactAt / budget) * 100) : 100) : t.autoCompactOffHint}`)}`)
 }
 
 /**

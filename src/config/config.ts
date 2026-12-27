@@ -255,7 +255,7 @@ export interface Config {
    */
   effort?: ReasoningEffort
   /**
-   * Compact on its own when the window is nearly full (see AUTO_COMPACT_AT in main.ts).
+   * Compact on its own when the window is nearly full (see ContextLimits.compactAt).
    * **On by default.**
    *
    * On by default is a considered decision: with it off, a long session ends by hitting

@@ -27,7 +27,8 @@ import type { ModelInfo, Tokens } from "../llm/types.ts"
 import type { MessageWithParts } from "../session/schema.ts"
 import type { ToolDef } from "../tool/types.ts"
 import { isMcpTool } from "../mcp/tools.ts"
-import { accumulateBilled, contextTokens, emptyTokens, safe, usable } from "./tokens.ts"
+import { contextLimits, usable } from "./limits.ts"
+import { accumulateBilled, contextTokens, emptyTokens, safe } from "./tokens.ts"
 import { liveHistory, loopStartIndex } from "./to-model-messages.ts"
 
 /**
@@ -447,6 +448,8 @@ export function contextReport(input: ContextInput): ContextReport {
 export interface ContextSnapshot {
   used: number
   budget: number
+  /** At how many used tokens compaction is due. See ContextLimits.compactAt */
+  compactAt: number
   limit: number
   ratio: number
   estimated: boolean
@@ -572,6 +575,7 @@ export class ContextMeter {
     return {
       used,
       budget,
+      compactAt: contextLimits(this.info.limit).compactAt,
       limit: this.info.limit.context,
       ratio: budget > 0 ? Math.min(1, used / budget) : 0,
       estimated: this.reported === undefined,

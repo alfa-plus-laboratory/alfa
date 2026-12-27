@@ -2,20 +2,12 @@
  * Context usage accounting.
  *
  * The status line's gauge and automatic compaction both stand on these definitions:
- * auto-compaction fires on the gauge's ratio against `usable` (AUTO_COMPACT_AT in
- * cli/main.ts). Get one wrong and compaction fires at the wrong moments — a silent failure
+ * how many tokens are used is counted here, how many there are is decided in limits.ts. Get
+ * one wrong and compaction fires at the wrong moments — a silent failure
  * that only shows up as "why does it keep losing context on its own".
  */
 import type { ModelInfo, Tokens } from "../llm/types.ts"
-
-/**
- * Headroom left for compaction itself and for the next turn's reply.
- *
- * Compaction isn't free: it sends a request of its own (reading the history in), and the
- * summary it produces takes up space too. Wait until the very limit to compact and the
- * compaction request itself overflows — a complete deadlock.
- */
-export const COMPACTION_BUFFER = 20_000
+import { usable } from "./limits.ts"
 
 /** Where the gauge turns yellow and the user is told once that the window is nearly full */
 export const WARN_AT = 0.8
@@ -38,31 +30,6 @@ export function contextTokens(tokens: Tokens | undefined, info?: Pick<ModelInfo,
   // For the definition see ModelInfo.cacheInInput. Default to the Anthropic family (add
   // them up) — better to overestimate.
   return info?.cacheInInput ? Math.max(input, cached) : input + cached
-}
-
-/**
- * A tenth of the window. **Large windows reserve proportionally, small windows reserve an
- * absolute amount.**
- *
- * Reserving 50k out of a 1M window is as good as reserving nothing: a single read can eat
- * it, and compaction itself has to read the whole history in. So reserve a tenth — a 1M
- * window counts as full at 900k, which is also the denominator of the percentage on the
- * status line. Conversely, a tenth of a 200k window is only 20k, not enough for even one
- * compaction request, so there it still has to go by the absolute amount below.
- */
-const HEADROOM = 0.1
-
-/**
- * The budget actually available for history after deducting the output budget and the
- * compaction headroom. **This is the 100% line.**
- *
- * Display and overflow detection use the same function: if each computed its own, the
- * status line would say 87% while the model is already reporting context overflow.
- */
-export function usable(limit: ModelInfo["limit"]): number {
-  const floor = limit.output + COMPACTION_BUFFER
-  const reserved = Math.max(Math.ceil(limit.context * HEADROOM), floor)
-  return Math.max(0, limit.context - reserved)
 }
 
 /** Usage ratio from 0 to 1, for the status line's progress bar. */

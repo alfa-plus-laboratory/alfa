@@ -29,6 +29,15 @@ test("the driver names the session and its messages", async () => {
   await expect(bench.open({ sessionID: "none" })).rejects.toBeInstanceOf(UnknownSessionError)
 })
 
+test("a window that can't hold a session is refused before anything is opened", async () => {
+  const small = hostBench(server, {}, { limit: { context: 4_096, output: 1_024 } })
+  try { await expect(small.open()).rejects.toThrow("stub/m has a context window of 4096 tokens. alfa needs at least 16384.") }
+  finally { await small.close() }
+  const host = await bench.open()
+  expect(() => host.models.setLimit({ context: 8_192, output: 1_024 })).toThrow("needs at least 16384")
+  expect(host.models.limit().context).toBeGreaterThan(8_192)
+})
+
 test("fork carries on in a copy and leaves the original alone", async () => {
   const first = await bench.open()
   await first.runTurn({ text: "original" })
