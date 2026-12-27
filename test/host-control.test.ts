@@ -270,7 +270,7 @@ test("a session given an endpoint uses that one alone, and its key is nowhere to
 })
 
 test("always allow is remembered for the workspace, beyond the session", async () => {
-  const { bench } = scripted((_body, turn) => turn % 2 === 0 ? { tools: [{ name: "bash", args: { command: `mkdir d${turn}` } }] } : { text: "ok" })
+  const { bench } = scripted((_body, turn) => turn % 2 === 0 ? { tools: [{ name: "bash", args: { command: `install -d d${turn}` } }] } : { text: "ok" })
   const first = drive(bench)
   first.user("go")
   const request = await first.wait(asks)

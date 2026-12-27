@@ -129,18 +129,18 @@ describe("permission", () => {
   const bash = (command: string): StubReply => ({ tools: [{ name: "bash", args: { command }, id: "call_0" }] })
 
   test("asked after the call's line; allowed once, for the session, and with a change", async () => {
-    const { bench } = scripted((_body, turn) => [bash("mkdir one"), bash("mkdir two"), bash("mkdir three"), { text: "done" }, bash("touch old"), bash("touch new"), { text: "ok" }][turn]!)
+    const { bench } = scripted((_body, turn) => [bash("install -d one"), bash("install -d two"), bash("install -d three"), { text: "done" }, bash("truncate -s 0 old"), bash("truncate -s 0 new"), { text: "ok" }][turn]!)
     const d = drive(bench)
     d.user("go")
     const first = await d.wait(asks)
-    expect(first["request"]).toMatchObject({ tool_name: "Bash", input: { command: "mkdir one" } })
+    expect(first["request"]).toMatchObject({ tool_name: "Bash", input: { command: "install -d one" } })
     const at = d.lines.findIndex((line) => blocks([line], "tool_use").some((one) => one["id"] === first["request"].tool_use_id))
     expect(at).toBeGreaterThanOrEqual(0)
     expect(at).toBeLessThan(d.lines.indexOf(first))
     d.send(allow(first))
     const second = await d.wait(asks, { from: d.lines.indexOf(first) + 1 })
     const rule = second["request"].permission_suggestions.find((one: Wire) => one["type"] === "addRules" && one["destination"] === "session")
-    expect(rule.rules).toEqual([{ toolName: "Bash", ruleContent: "mkdir:*" }])
+    expect(rule.rules).toEqual([{ toolName: "Bash", ruleContent: "install:*" }])
     // The third one is covered by the answer to the second
     d.send(allow(second, { updatedPermissions: [rule] }))
     expect((await d.result())["result"]).toBe("done")
@@ -149,7 +149,7 @@ describe("permission", () => {
 
     d.user("again")
     const third = await d.wait(asks, { from: d.lines.indexOf(second) + 1 })
-    d.send(allow(third, { updatedInput: { command: "touch new" } }))
+    d.send(allow(third, { updatedInput: { command: "truncate -s 0 new" } }))
     await d.result(2)
     // Not what the model asked for, but what the user made of it, and asked about once
     expect(existsSync(join(bench.root, "old"))).toBe(false)
@@ -159,7 +159,7 @@ describe("permission", () => {
   })
 
   test("a refusal reaches the model with the user's words, and hosts read it as one", async () => {
-    const { server, bench } = scripted((_body, turn) => turn === 0 ? bash("mkdir x") : { text: "ok" })
+    const { server, bench } = scripted((_body, turn) => turn === 0 ? bash("install -d x") : { text: "ok" })
     const d = drive(bench)
     d.user("go")
     d.send(deny(await d.wait(asks), "use tmp instead"))
@@ -173,7 +173,7 @@ describe("permission", () => {
   })
 
   test("dontAsk refuses instead of asking, and says it isn't the user", async () => {
-    const { server, bench } = scripted((_body, turn) => turn === 0 ? bash("mkdir x") : { text: "ok" })
+    const { server, bench } = scripted((_body, turn) => turn === 0 ? bash("install -d x") : { text: "ok" })
     const d = drive(bench, ["--permission-mode", "dontAsk"])
     expect((await (async () => { await d.control({ subtype: "initialize" }); return opened(d) })())["permissionMode"]).toBe("dontAsk")
     d.user("go")
@@ -228,7 +228,7 @@ describe("permission", () => {
 
 describe("interrupt", () => {
   test("withdraws what was asked, closes the call and ends the turn as interrupted", async () => {
-    const { bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "mkdir x" } }] } : { text: "ok" })
+    const { bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "install -d x" } }] } : { text: "ok" })
     const d = drive(bench)
     d.user("go")
     const request = await d.wait(asks)
@@ -261,7 +261,7 @@ describe("interrupt", () => {
 
 describe("the end", () => {
   test("stdin closing lets the turn finish, and refuses what nobody can answer now", async () => {
-    const { bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "mkdir x" } }] } : { text: "left out" })
+    const { bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "install -d x" } }] } : { text: "left out" })
     const d = drive(bench)
     d.user("go")
     await d.wait(asks)
