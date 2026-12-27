@@ -36,7 +36,7 @@ export const DEFAULT_CONTEXT_LIMIT = 256_000
 export interface ModelInfo {
   ref: ModelRef
   /** Context and output budget. Defaults if unknown; see DEFAULT_CONTEXT_LIMIT. */
-  limit: { context: number; output: number }
+  limit: { context: number; output: number; compactAt?: number }
   /**
    * Where the limit above came from: the model's own metadata / what the user wrote in
    * config / what the server says it runs with / the fallback default.
@@ -232,10 +232,17 @@ export type LLMEvent =
   | { type: "reasoning-end"; id: string; signature?: string }
   /** The model has started emitting this tool call's arguments (not complete yet) */
   | { type: "tool-input-start"; callID: string; tool: string }
+  /** More of the arguments, as raw JSON text. Only for showing that a long call is growing */
+  | { type: "tool-input-delta"; callID: string; text: string }
   /** Arguments complete; the tool is about to run */
   | { type: "tool-call"; callID: string; tool: string; input: unknown }
   | { type: "tool-result"; callID: string; tool: string; output: string }
   | { type: "tool-error"; callID: string; tool: string; error: string }
+  /**
+   * The server is still reading the prompt. `processed` includes the `cached` part. Only from
+   * servers that report it, and always before the first word.
+   */
+  | { type: "prefill"; processed: number; total: number; cached: number }
   | { type: "step-start" }
   | { type: "step-finish"; finishReason: string; tokens: Tokens }
   | { type: "error"; error: Error }

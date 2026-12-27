@@ -284,6 +284,9 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
       case "tool-input-start":
         yield { type: "tool-input-start", callID: part.id, tool: part.toolName }
         break
+      case "tool-input-delta":
+        yield { type: "tool-input-delta", callID: part.id, text: part.delta }
+        break
       case "tool-call":
         yield { type: "tool-call", callID: part.toolCallId, tool: part.toolName, input: part.input }
         break
@@ -322,7 +325,7 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
 
       default:
         // Explicitly ignored: start / finish / abort / source / file / raw / custom /
-        // tool-input-delta / tool-input-end / approval-* / tool-output-denied
+        // tool-input-end / approval-* / tool-output-denied
         break
     }
   }

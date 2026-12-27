@@ -66,6 +66,8 @@ export class Processor {
   private error: Error | undefined
   private interrupted = false
   private toolCalls = 0
+  /** Arguments of calls that aren't complete yet, raw */
+  private toolInputs = new Map<string, string>()
   private done = false
 
   constructor(
@@ -138,6 +140,17 @@ export class Processor {
         this.emitter.emit({ type: "tool.state", part })
         break
       }
+      case "tool-input-delta": {
+        const part = this.tools.get(event.callID)
+        if (!part) break
+        const text = (this.toolInputs.get(event.callID) ?? "") + event.text
+        this.toolInputs.set(event.callID, text)
+        this.emitter.emit({ type: "tool.input", part, text })
+        break
+      }
+      case "prefill":
+        this.emitter.emit({ type: "prefill", message: this.message, processed: event.processed, total: event.total, cached: event.cached })
+        break
       case "tool-call": {
         const part = this.openTool(event.callID, event.tool)
         this.toolCalls++
