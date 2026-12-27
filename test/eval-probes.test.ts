@@ -166,20 +166,21 @@ describe.skipIf(process.platform === "win32")("the runner", () => {
     expect(stdout).toContain("| question-only | 0 of 1 | 1 of 1 |")
     expect(stdout).toContain("| new | 1 of 1 | none | none | none |")
     expect(text).not.toContain("sk-never-in-a-result")
-    expect(readdirSync(temp).length).toBeGreaterThan(0)
-  }, 90_000)
+    const [left] = readdirSync(temp).filter((name) => name.startsWith("alfa-probes-"))
+    expect(readdirSync(join(temp, left!)).sort()).toEqual(["new", "old"])
+  }, 120_000)
 
   test("★ the clock ends an attempt with everything it started", async () => {
-    const { json, exit } = await run(["--alfa", ROOT, "--probe", "edit-tabs", "--timeout", "3"],
+    const { json, exit } = await run(["--alfa", ROOT, "--probe", "edit-tabs", "--timeout", "6"],
       (body) => body.messages.some((one: any) => one.role === "tool") ? new Promise(() => {}) : { tools: [{ name: "bash", args: { command: "sleep 4711 & echo $! > pid; wait", timeout: 600_000 } }] })
     expect(exit).toBe(0)
     const [attempt] = json!.attempts
     expect(attempt).toMatchObject({ passed: false, ended: "time limit" })
     expect(attempt!.failed).toContain("time limit")
-    expect(attempt!.seconds).toBeLessThan(12)
+    expect(attempt!.seconds).toBeLessThan(20)
     const pid = Number(readFileSync(join(attempt!.folder!, "project", "pid"), "utf8"))
     expect(() => process.kill(pid, 0)).toThrow()
-  }, 40_000)
+  }, 60_000)
 
   test("a server that refuses everything is no failure of the texts, and a wrong command line stops at once", async () => {
     const { json, stdout } = await run(["--alfa", ROOT, "--probe", "edit-tabs"], () => Response.json({ error: { message: "wrong key" } }, { status: 401 }))

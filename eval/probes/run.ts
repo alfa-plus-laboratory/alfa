@@ -45,6 +45,10 @@ API keys come from the environment (ALFA_KEY_<PROVIDER>, OPENAI_API_KEY, ANTHROP
 const GRACE_MS = 5_000
 /** An interactive session counts as finished when nothing has happened for this long */
 const QUIET_MS = 3_000
+/** A message that isn't stored by then was lost on the way in */
+const RETYPE_MS = 15_000
+/** What alfa writes when it has begun to read keys: bracketed paste on */
+const KEYS_READ = "\x1b[?2004h"
 
 interface Arm { label: string; path: string; command: string[]; checkout: boolean; version: string; help: string }
 
@@ -131,7 +135,9 @@ await Promise.all(Array.from({ length: parallel }, async () => {
   }
 }))
 save()
-if (results.attempts.every((one) => !one.folder)) for (const arm of arms) rmSync(join(workspace, arm.label), { recursive: true, force: true })
+// What is left are the folders of attempts to look at
+rmSync(join(workspace, "version"), { recursive: true, force: true })
+if (flags.out && !results.attempts.some((one) => one.folder)) rmSync(workspace, { recursive: true, force: true })
 console.log(readFileSync(report, "utf8"))
 process.exit(stopped === "SIGINT" ? 130 : stopped ? 143 : 0)
 
@@ -246,10 +252,13 @@ function readReport(file: string): Report | null {
 async function drive(arm: Arm, probe: Probe, dir: string, base: string, env: Env): Promise<{ ended: string; error: string }> {
   const command = [...arm.command, "-c", dir, "-m", spec, "--no-color", "--permission", probe.mode, "--report", join(base, "metrics.json"), ...(probe.args ?? [])]
   const limit = Math.max(timeout ?? 600, probe.timeoutSeconds ?? 0) * 1_000
-  let screen = "", late = false
+  let screen = "", ready = false, late = false
   const oneShot = probe.turns.length === 1 && !probe.attended
   const child = probe.attended
-    ? Bun.spawn(command, { cwd: dir, env: { ...env, TERM: "xterm-256color" }, terminal: { cols: 120, rows: 40, data: (_terminal, data) => { screen = (screen + Buffer.from(data).toString()).slice(-20_000) } } })
+    ? Bun.spawn(command, { cwd: dir, env: { ...env, TERM: "xterm-256color" }, terminal: { cols: 120, rows: 40, data: (_terminal, data) => {
+      screen = (screen + Buffer.from(data).toString()).slice(-20_000)
+      ready ||= screen.includes(KEYS_READ)
+    } } })
     : Bun.spawn([...command, ...(oneShot ? ["-p", probe.turns[0]!] : [])], { cwd: dir, env, detached: true, stdin: oneShot ? "ignore" : new Blob([probe.turns.map((turn) => `${turn}\n`).join("")]), stdout: "pipe", stderr: "pipe" })
   // Its group: the shells it started are in there. Background jobs end with alfa itself
   const stop = (signal: NodeJS.Signals) => { try { process.kill(-child.pid, signal) } catch { child.kill(signal) } }
@@ -264,7 +273,7 @@ async function drive(arm: Arm, probe: Probe, dir: string, base: string, env: Env
   const printed = Promise.all([child.stdout, child.stderr].map((stream) => stream instanceof ReadableStream ? new Response(stream).text() : "")).then((texts) => texts.join("\n"))
   try {
     if (probe.attended) {
-      await converse(child, probe.turns, store(base), () => late || stopped !== undefined)
+      await converse(child, probe.turns, store(base), () => ready, () => late || stopped !== undefined)
       await end()
     }
     const code = await child.exited
@@ -277,20 +286,23 @@ async function drive(arm: Arm, probe: Probe, dir: string, base: string, env: Env
 }
 
 /** In a terminal, because only there a version of any age behaves as if somebody were present */
-async function converse(child: Bun.Subprocess, turns: string[], database: string, given_up: () => boolean): Promise<void> {
-  const over = () => given_up() || child.exitCode !== null
-  // Until the input box is there. A key pressed before that is lost on some terminals
-  await Bun.sleep(1_500)
+async function converse(child: Bun.Subprocess, turns: string[], database: string, ready: () => boolean, givenUp: () => boolean): Promise<void> {
+  const over = () => givenUp() || child.exitCode !== null
+  while (!over() && !ready()) await Bun.sleep(50)
   for (const [at, turn] of turns.entries()) {
-    child.terminal!.write(turn)
-    await Bun.sleep(200)
-    child.terminal!.write("\r")
-    let quiet = 0, before = ""
+    let typed = -Infinity, quiet = 0, before = ""
     while (!over() && quiet < QUIET_MS) {
-      await Bun.sleep(250)
       const run = readSession(database), now = JSON.stringify(run)
+      if ((run?.asked ?? 0) <= at && performance.now() - typed > RETYPE_MS) {
+        // Ctrl-U first: half of it may be standing there
+        child.terminal!.write(`\x15${turn}`)
+        await Bun.sleep(200)
+        child.terminal!.write("\r")
+        typed = performance.now()
+      }
       quiet = run && run.asked > at && run.idle && now === before ? quiet + 250 : 0
       before = now
+      await Bun.sleep(250)
     }
   }
 }
