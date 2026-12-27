@@ -7,6 +7,7 @@
  * others.
  */
 import { JsonRpcClient, RpcError, type RpcOptions } from "./protocol.ts"
+import { objectSchema } from "./schema.ts"
 import type { Transport } from "./transport.ts"
 import { VERSION } from "../update/release.ts"
 
@@ -32,6 +33,8 @@ export interface McpToolInfo {
   description?: string
   /** The JSON Schema as-is. **Not converted to zod** — see the note in tools.ts */
   inputSchema: unknown
+  /** The server wants it in the model's tool list from the start. See ToolDef.alwaysLoad */
+  alwaysLoad?: boolean
 }
 
 export interface McpCallResult {
@@ -74,6 +77,25 @@ export class McpClient {
   /** Whether it's disconnected, and why. The UI must be able to give the reason */
   get closed(): string | undefined {
     return this.closedWhy
+  }
+
+  onClose(handler: (why: string) => void): void {
+    this.transport.onClose(handler)
+  }
+
+  /** See Transport.lastWords */
+  lastWords(): string | undefined {
+    return this.transport.lastWords?.()
+  }
+
+  /** Whether it still answers. An error is an answer: servers may not know `ping` */
+  async ping(timeoutMs: number): Promise<boolean> {
+    try {
+      await this.rpc.request("ping", undefined, { timeoutMs })
+      return true
+    } catch (error) {
+      return error instanceof RpcError
+    }
   }
 
   /**
@@ -131,13 +153,15 @@ export class McpClient {
       )) as { tools?: unknown; nextCursor?: unknown }
 
       for (const raw of Array.isArray(result?.tools) ? result.tools : []) {
-        const one = raw as { name?: unknown; title?: unknown; description?: unknown; inputSchema?: unknown }
+        if (raw === null || typeof raw !== "object") continue
+        const one = raw as { name?: unknown; title?: unknown; description?: unknown; inputSchema?: unknown; _meta?: Record<string, unknown> | null }
         if (typeof one.name !== "string" || one.name.length === 0) continue
         tools.push({
           name: one.name,
           ...(typeof one.title === "string" ? { title: one.title } : {}),
           ...(typeof one.description === "string" ? { description: one.description } : {}),
-          inputSchema: one.inputSchema ?? { type: "object", properties: {} },
+          inputSchema: objectSchema(one.inputSchema),
+          ...(one._meta?.["anthropic/alwaysLoad"] === true ? { alwaysLoad: true } : {}),
         })
       }
 
@@ -166,7 +190,8 @@ export class McpClient {
     const parts: string[] = []
     let nonText = 0
     for (const raw of Array.isArray(result?.content) ? result.content : []) {
-      const block = raw as { type?: unknown; text?: unknown; resource?: { text?: unknown; uri?: unknown } }
+      if (raw === null || typeof raw !== "object") continue
+      const block = raw as { type?: unknown; text?: unknown; resource?: { text?: unknown; uri?: unknown }; uri?: unknown; name?: unknown }
       if (block.type === "text" && typeof block.text === "string") {
         parts.push(block.text)
         continue
@@ -174,6 +199,11 @@ export class McpClient {
       // An embedded text resource is still text; use it if we can get it
       if (block.type === "resource" && typeof block.resource?.text === "string") {
         parts.push(String(block.resource.text))
+        continue
+      }
+      // Only an address, and one the model may be able to use elsewhere
+      if (block.type === "resource_link" && typeof block.uri === "string") {
+        parts.push(`[link${typeof block.name === "string" ? ` ${block.name}` : ""}: ${block.uri}]`)
         continue
       }
       nonText++

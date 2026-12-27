@@ -335,6 +335,11 @@ export interface ToolDef<Args = unknown> {
    */
   outputSource?: "command"
   /**
+   * Belongs into the tool list itself, also where the tools of its server only stand behind
+   * more_tools. An MCP server says so with `_meta: {"anthropic/alwaysLoad": true}`.
+   */
+  alwaysLoad?: boolean
+  /**
    * What a model with the compact profile sees instead (ModelInfo.profile). `parameters`
    * must accept no more than the full one does: execute() is the same.
    */

@@ -10,12 +10,15 @@
 import { jsonSchema, tool, type ToolSet } from "ai"
 import { openai } from "@ai-sdk/openai"
 import type { ZodError } from "zod"
+import { plainSchema } from "../mcp/schema.ts"
 import type { ToolContext, ToolDef } from "../tool/types.ts"
 
 export interface AdaptOptions {
   tools: ToolDef<any>[]
   makeToolContext(call: { callID: string; abortSignal: AbortSignal }): ToolContext
   nativeApplyPatch?: boolean
+  /** See ResolvedModel.plainSchemas */
+  plainSchemas?: boolean
 }
 
 /**
@@ -86,7 +89,7 @@ export function adaptTools(options: AdaptOptions): ToolSet {
       return [def.id, tool({
         description,
         // MCP schemas bypass the lossy zod round trip; see rawSchema in tool/types.ts.
-        inputSchema: def.rawSchema !== undefined ? (jsonSchema(def.rawSchema as never) as never) : (def.parameters as never),
+        inputSchema: def.rawSchema !== undefined ? (jsonSchema((options.plainSchemas ? plainSchema(def.rawSchema) : def.rawSchema) as never) as never) : (def.parameters as never),
         execute,
       })] as const
     })

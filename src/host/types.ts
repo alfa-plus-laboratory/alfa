@@ -378,6 +378,12 @@ export interface HostSession {
   skillSet(): SkillSet
   /** MCP status and approval. See mcp/manager.ts */
   mcpStatuses(): McpStatus[]
+  /** The same after asking every connected server whether it still answers; a few seconds at most */
+  mcpCheck(): Promise<McpStatus[]>
+  /** Start a server again and ask for its tools anew. True = it is ready */
+  mcpReconnect(name: string): Promise<boolean>
+  /** For this session. False = no such server, or it still needs approval */
+  mcpSetEnabled(name: string, enabled: boolean): Promise<boolean>
   mcpShelf(): string[]
   /**
    * The config entries that couldn't be read. **Someone must speak them out loud** — see

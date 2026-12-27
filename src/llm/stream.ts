@@ -133,6 +133,7 @@ export function stream(registry: LLMRegistry, request: LLMRequest): StreamHandle
     tools: request.tools,
     makeToolContext: request.makeToolContext,
     nativeApplyPatch,
+    ...(resolved.plainSchemas ? { plainSchemas: true } : {}),
   })
 
   const messages: ModelMessage[] = toModelMessages(request.messages, resolved.replayReasoning ?? "signed", resolved.replayResponses === true, nativeApplyPatch, resolved.info.images !== false)

@@ -355,6 +355,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     isTrusted: (entry) => mcpTrusted.has(entry.name),
   })
   mcp.start()
+  /** The first request waits this long for servers still connecting. See McpManager.settled */
+  const MCP_PATIENCE_MS = 5_000
+  let awaitServers = true
+  let stopWaiting = (): void => {}
 
   /**
    * Skills: the catalogue goes into system (one line each); the body is fetched by name
@@ -1082,6 +1086,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     rewindNote = undefined
     view.turnStart?.()
     const attachments = [...(input?.attachments ?? []), ...(text !== undefined ? await attachImages(text) : [])]
+    let stopped = false
+    if (awaitServers) {
+      awaitServers = false
+      await Promise.race([mcp.settled(MCP_PATIENCE_MS), new Promise<void>((resolve) => { stopWaiting = () => { stopped = true; resolve() } })])
+      stopWaiting = () => {}
+    }
     if (closing) return { interrupted: true }
     const run = runner.start({
       sessionID: session.id,
@@ -1094,6 +1104,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       ...(effort ? { effort } : {}),
     })
     turnSignal = run.controller.signal
+    // Interrupted before there was a turn: it still records what was asked, and stops there
+    if (stopped) void runner.cancel(session.id)
     const outcome: TurnOutcome = {}
     try {
       const result = await run.promise
@@ -1515,6 +1527,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       })
     },
     interrupt: () => {
+      stopWaiting()
       void runner.cancel(session.id)
       compaction?.abort()
       manualCheck?.abort()
@@ -1729,6 +1742,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     },
     skillSet: () => visibleSkills(),
     mcpStatuses: () => mcp.statuses(),
+    mcpCheck: () => mcp.check(),
+    mcpReconnect: (name) => mcp.reconnect(name),
+    mcpSetEnabled: (name, enabled) => mcp.setEnabled(name, enabled),
     // What's on the shelf but not named this time. See shelf in mcp/config.ts — a shelf you
     // can't browse might as well not exist
     mcpShelf: () => mcpConfig.shelf,

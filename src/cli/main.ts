@@ -100,6 +100,7 @@ import { Tips } from "./tips.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { displayWidth, padToWidth } from "./width.ts"
 import { brandMark, clearInteractiveViewport } from "./brand.ts"
+import { terminalText } from "./terminal-text.ts"
 import { setColorEnabled, theme, setTheme, currentTheme, type ThemeName } from "./theme.ts"
 
 /**
@@ -1234,7 +1235,7 @@ async function slashCommand(
     return true
   }
   if (text === "/mcp" || text.startsWith("/mcp ")) {
-    mcpCommand(arg("/mcp"), deps)
+    await mcpCommand(arg("/mcp"), deps)
     return true
   }
   if (text === "/rewind" || text.startsWith("/rewind ")) {
@@ -2176,10 +2177,15 @@ function skillsCommand(deps: InteractiveDeps): void {
  * path. So the default is **not to start them**; the banner says how many are waiting,
  * and `/mcp` lays them out, command lines included, for the user to see.
  */
-function mcpCommand(arg: string, deps: InteractiveDeps): void {
+async function mcpCommand(arg: string, deps: InteractiveDeps): Promise<void> {
   const words = arg.split(/\s+/).filter((one) => one.length > 0)
-  const statuses = deps.mcpStatuses()
 
+  if (words[0] === "reconnect" && words.length > 1) {
+    const name = words.slice(1).join(" ")
+    if (await deps.mcpReconnect(name)) deps.reply(theme.green(`  ${t.mcpReconnected(name)}`))
+    else deps.reply(theme.red(`  ${deps.mcpStatuses().some((one) => one.name === name && one.state === "failed") ? t.mcpNotReconnected(name) : t.mcpNotThere(name)}`))
+    return
+  }
   if (words[0] === "trust" || words[0] === "allow") {
     const name = words.slice(1).join(" ")
     if (name.length === 0) {
@@ -2199,6 +2205,8 @@ function mcpCommand(arg: string, deps: InteractiveDeps): void {
     return
   }
 
+  // Asked now, not remembered: "ready" has to be true at the moment somebody reads it
+  const statuses = await deps.mcpCheck()
   const shelf = deps.mcpShelf()
   const problems = deps.mcpProblems()
   /**
@@ -2235,9 +2243,10 @@ function mcpCommand(arg: string, deps: InteractiveDeps): void {
             ? theme.yellow("●")
             : theme.dim("○")
     const head = `  ${mark} ${theme.bold(one.name)} ${theme.dim(one.origin)}`
-    if (one.state === "ready") return `${head}  ${theme.dim(t.mcpTools(one.tools))}`
-    if (one.state === "failed") return `${head}\n      ${theme.red(one.why ?? "failed")}`
-    if (one.state === "needs-approval") return `${head}\n      ${theme.yellow(t.mcpPending(one.source))}`
+    const unknown = one.unknownTools ? `\n      ${theme.yellow(t.mcpUnknownTools(terminalText(one.unknownTools.join(", "))))}` : ""
+    if (one.state === "ready") return `${head}  ${theme.dim(t.mcpTools(one.tools))}${unknown}`
+    if (one.state === "failed") return `${head}\n      ${theme.red(terminalText(one.why ?? "failed"))}${one.tools > 0 ? `\n      ${theme.dim(t.mcpAgain)}` : ""}`
+    if (one.state === "needs-approval") return `${head}\n      ${theme.yellow(t.mcpPending(one.source))}${one.shown ? `\n      ${theme.dim(terminalText(one.shown))}` : ""}`
     if (one.state === "connecting") return `${head}  ${theme.dim(t.mcpConnecting)}`
     return `${head}  ${theme.dim(t.mcpOff)}`
   })

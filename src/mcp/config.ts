@@ -30,18 +30,28 @@
  */
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { registerSecret } from "../util/redact.ts"
 
 /** Location of the project's config. Relative to the repo root. */
 export const PROJECT_MCP_PATH = join(".alfa", "mcp.json")
 
+/** A program to start (`command`) or an address to call (`url`), never both. validate() sees to it */
 export interface McpServerConfig {
-  /** The executable to run. The only way to start a stdio server */
-  command: string
+  /** The executable to run; it speaks MCP on stdin and stdout */
+  command?: string
   args?: string[]
   /** Vars added to the child's environment. Values may use ${NAME} to reference ours */
   env?: Record<string, string>
   /** Working directory. Defaults to the repo root */
   cwd?: string
+  /** Address of a server that speaks streamable HTTP */
+  url?: string
+  /** Sent with every request to `url`. Values may use ${NAME}, and are never shown or logged */
+  headers?: Record<string, string>
+  /** Which of its tools are offered, by the server's own names; `*` stands for anything. exclude wins */
+  tools?: { include?: string[]; exclude?: string[] }
+  /** Seconds one call may take without a sign of life. Default 120 */
+  timeout?: number
   /**
    * false means "keep the definition but don't connect this time". Deleting the config and
    * switching it off for now are two different things
@@ -64,6 +74,8 @@ export interface McpServerEntry extends McpServerConfig {
   origin: "global" | "project" | "library"
   /** The file holding the definition; errors must be able to say which one */
   source: string
+  /** The command line or address as it was written, ${NAME} and all: for showing, never for running */
+  shown?: string
 }
 
 /**
@@ -137,12 +149,13 @@ export function loadMcpConfig(input: {
         problems.push({ name, source, why: checked })
         continue
       }
-      const expanded = expand(checked, env)
+      // One that isn't connected doesn't need its variables
+      const expanded = checked.enabled === false ? checked : expand(checked, env)
       if (typeof expanded === "string") {
         problems.push({ name, source, why: expanded })
         continue
       }
-      byName.set(name, { ...expanded, name, origin, source })
+      byName.set(name, { ...expanded, name, origin, source, shown: shownAs(checked) })
     }
   }
 
@@ -248,41 +261,96 @@ function readProjectFile(path: string): { servers: Record<string, McpServerConfi
   }
 }
 
+/** One line saying what the definition starts or calls. Header values stay out: one may hold a token in plain text */
+function shownAs(config: McpServerConfig): string {
+  if (config.url === undefined) return [config.command ?? "", ...(config.args ?? [])].join(" ")
+  const headers = Object.entries(config.headers ?? {}).map(([name, value]) => {
+    const variables = value.match(PLACEHOLDER)
+    return variables ? `${name}: ${variables.join(" ")}` : name
+  })
+  return config.url + (headers.length > 0 ? ` (${headers.join(", ")})` : "")
+}
+
+const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every((one) => typeof one === "string")
+
+function stringMap(value: unknown, key: string): string | undefined {
+  if (value === undefined) return undefined
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return `"${key}" must be an object of NAME → value`
+  for (const [name, one] of Object.entries(value)) if (typeof one !== "string") return `"${key}.${name}" must be a string`
+  return undefined
+}
+
+/** What other agents write into "type". The older transport of the same purpose is not spoken here */
+const HTTP_TYPES = ["http", "streamable-http", "streamableHttp"]
+
 /** Whether one definition is itself valid. A returned string is "what's wrong". */
 function validate(name: string, raw: unknown, source: string): McpServerConfig | string {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return "must be an object"
   const value = raw as Record<string, unknown>
-  const command = value["command"]
-  if (typeof command !== "string" || command.trim().length === 0) {
-    return `needs a "command" — the executable to run (${source} defines ${name} without one)`
+  const { type, command, args, env, cwd, url, headers, tools, timeout, enabled } = value
+  if (type === "sse") return `"type": "sse" is the older transport, which alfa does not speak — most servers offer streamable HTTP too, usually under /mcp`
+  if (type !== undefined && type !== "stdio" && !HTTP_TYPES.includes(type as string)) return `"type" must be "stdio" or "http"`
+  if (command !== undefined && url !== undefined) return `has both a "command" and a "url" — a server is one or the other`
+  // Only switches off a server of the same name from further out, e.g. a global one in this project
+  if (enabled === false && command === undefined && url === undefined) return { enabled: false }
+  if (command === undefined && url === undefined) {
+    return `needs a "command" (the executable to run) or a "url" (the address to call) — ${source} defines ${name} without either`
   }
-  const args = value["args"]
-  if (args !== undefined && (!Array.isArray(args) || args.some((one) => typeof one !== "string"))) {
-    return `"args" must be an array of strings`
-  }
-  const cwd = value["cwd"]
-  if (cwd !== undefined && typeof cwd !== "string") return `"cwd" must be a string`
-  const enabled = value["enabled"]
   if (enabled !== undefined && typeof enabled !== "boolean") return `"enabled" must be true or false`
-  const envValue = value["env"]
-  if (envValue !== undefined) {
-    if (envValue === null || typeof envValue !== "object" || Array.isArray(envValue)) {
-      return `"env" must be an object of NAME → value`
-    }
-    for (const [key, one] of Object.entries(envValue)) {
-      if (typeof one !== "string") return `"env.${key}" must be a string`
+  if (timeout !== undefined && (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0 || timeout > 1_800)) {
+    return `"timeout" must be a number of seconds, at most 1800`
+  }
+  if (tools !== undefined) {
+    if (tools === null || typeof tools !== "object" || Array.isArray(tools)) return `"tools" must be an object with "include" and/or "exclude"`
+    for (const [key, list] of Object.entries(tools)) {
+      if (key !== "include" && key !== "exclude") return `"tools.${key}" is unknown — use "include" and "exclude"`
+      if (!isStringArray(list)) return `"tools.${key}" must be an array of tool names`
     }
   }
+  const common = {
+    ...(tools ? { tools: tools as NonNullable<McpServerConfig["tools"]> } : {}),
+    ...(typeof timeout === "number" ? { timeout } : {}),
+    ...(typeof enabled === "boolean" ? { enabled } : {}),
+  }
+
+  if (url !== undefined) {
+    if (type === "stdio") return `"type" is "stdio", which needs a "command", not a "url"`
+    if (typeof url !== "string" || url.trim().length === 0) return `"url" must be a string`
+    for (const key of ["args", "env", "cwd"]) if (value[key] !== undefined) return `"${key}" belongs to a server with a "command", not one with a "url"`
+    const wrong = stringMap(headers, "headers")
+    if (wrong) return wrong
+    for (const header of Object.keys(headers ?? {})) if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(header)) return `"${header}" is not a valid header name`
+    return { url: url.trim(), ...(headers ? { headers: headers as Record<string, string> } : {}), ...common }
+  }
+
+  if (HTTP_TYPES.includes(type as string)) return `"type" is "${String(type)}", which needs a "url", not a "command"`
+  if (typeof command !== "string" || command.trim().length === 0) return `"command" must be the executable to run`
+  if (headers !== undefined) return `"headers" belong to a server with a "url", not one with a "command"`
+  if (args !== undefined && !isStringArray(args)) return `"args" must be an array of strings`
+  if (cwd !== undefined && typeof cwd !== "string") return `"cwd" must be a string`
+  const wrong = stringMap(env, "env")
+  if (wrong) return wrong
   return {
     command,
     ...(args ? { args: args as string[] } : {}),
-    ...(envValue ? { env: envValue as Record<string, string> } : {}),
+    ...(env ? { env: env as Record<string, string> } : {}),
     ...(typeof cwd === "string" ? { cwd } : {}),
-    ...(typeof enabled === "boolean" ? { enabled } : {}),
+    ...common,
   }
 }
 
+/** Checked once the variables are in: `${HOST}/mcp` is a fine thing to write */
+function badUrl(url: string): string | undefined {
+  // The value itself stays out of the message, it may hold a token by now
+  let parsed: URL
+  try { parsed = new URL(url) } catch { return `"url" is not a valid address` }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return `"url" must start with http:// or https://`
+  if (parsed.username || parsed.password) return `"url" must not carry a user name or password — put them into "headers"`
+  return undefined
+}
+
 const PLACEHOLDER = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g
+const SECRET_NAME = /token|key|secret|pass|auth|credential|cookie/i
 
 /**
  * Expand `${NAME}`.
@@ -302,20 +370,30 @@ function expand(
   env: Record<string, string | undefined>,
 ): McpServerConfig | string {
   const missing = new Set<string>()
-  const one = (text: string): string =>
+  const one = (text: string, secret = false): string =>
     text.replace(PLACEHOLDER, (whole, name: string) => {
       const value = env[name]
       if (value === undefined) {
         missing.add(name)
         return whole
       }
+      // A server's error text can repeat what it was sent
+      if (secret || SECRET_NAME.test(name)) registerSecret(value)
       return value
     })
 
   const result: McpServerConfig = {
     ...config,
-    command: one(config.command),
-    ...(config.args ? { args: config.args.map(one) } : {}),
+    ...(config.command !== undefined ? { command: one(config.command) } : {}),
+    ...(config.url !== undefined ? { url: one(config.url) } : {}),
+    ...(config.headers
+      ? { headers: Object.fromEntries(Object.entries(config.headers).map(([key, value]) => {
+          const full = one(value, true)
+          if (SECRET_NAME.test(key)) registerSecret(full.replace(/^(Bearer|Basic|Token)\s+/i, ""))
+          return [key, full]
+        })) }
+      : {}),
+    ...(config.args ? { args: config.args.map((arg) => one(arg)) } : {}),
     ...(config.env
       ? { env: Object.fromEntries(Object.entries(config.env).map(([key, value]) => [key, one(value)])) }
       : {}),
@@ -325,5 +403,8 @@ function expand(
     const names = [...missing].join(", ")
     return `refers to ${names}, which ${missing.size > 1 ? "are" : "is"} not set in this environment`
   }
-  return result
+  for (const [name, value] of Object.entries(result.headers ?? {})) {
+    if (/[\r\n\0]/.test(value)) return `the value of the header "${name}" has a line break in it`
+  }
+  return (result.url !== undefined && badUrl(result.url)) || result
 }

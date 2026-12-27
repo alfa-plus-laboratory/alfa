@@ -117,6 +117,7 @@ export function openAICompatProvider(options: {
          *   choice for us that doesn't exist.
          */
         singleSystem: true,
+        plainSchemas: true,
         info: {
           ref: { providerID: id, modelID },
           limit: declared ?? { context: DEFAULT_CONTEXT_LIMIT, output: DEFAULT_OUTPUT },
