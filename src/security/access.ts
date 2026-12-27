@@ -59,7 +59,7 @@ export class AccessManager {
   scratch(): string { return this.scratchPath ??= canonicalPath(mkdtempSync(join(tmpdir(), "alfa-shell-"))) }
   dispose(): void { if (this.scratchPath) rmSync(this.scratchPath, { recursive: true, force: true }) }
   constructor(readonly root: string, private prompt: PromptFn, private file?: string, private auto: () => boolean = () => false, private outside?: OutsideReads,
-    private policy?: FilePolicy, private options: { persist?: boolean; bypass?: () => boolean } = {}) {
+    private policy?: FilePolicy, private options: { bypass?: () => boolean } = {}) {
     this.root = canonicalPath(root)
     if (file && existsSync(file)) {
       const entries: unknown = JSON.parse(readFileSync(file, "utf8"))
@@ -89,7 +89,7 @@ export class AccessManager {
     this.save()
   }
   private save(): void {
-    if (!this.file || this.options.persist === false) return
+    if (!this.file) return
     ensureDirSync(dirname(this.file), { mode: 0o700 })
     const tmp = `${this.file}.tmp-${process.pid}`
     writeFileSync(tmp, JSON.stringify(this.grants.filter(g => g.persistent)), { mode: 0o600 })

@@ -1,7 +1,8 @@
 /** Permissions as a host program sets them up: rules, nobody to ask, and what is written to disk. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { approvalsPath } from "../src/permission/approvals.ts"
 import type { AskInput } from "../src/tool/types.ts"
 import { stubServer, type StubReply, type StubServer } from "./helpers/cli.ts"
 import { hostBench, type HostBench } from "./helpers/host.ts"
@@ -20,7 +21,7 @@ const stored = (): string[] => {
   return ["config", "data"].flatMap((name) => (existsSync(join(dir, name)) ? (readdirSync(join(dir, name), { recursive: true }) as string[]) : [])).map((path) => path.split("/").at(-1)!)
 }
 
-test("★ persist: false keeps approvals and path grants out of the user's files", async () => {
+test("★ an always is kept also where settings are not; a server of the project is not approved for good by it", async () => {
   mkdirSync(join(bench.root, ".alfa"))
   writeFileSync(join(bench.root, ".alfa", "mcp.json"), JSON.stringify({ servers: { fixture: { command: "sh", args: ["-c", "cat > /dev/null"] } } }))
   const approve = async (persist: boolean) => {
@@ -34,9 +35,8 @@ test("★ persist: false keeps approvals and path grants out of the user's files
     await host.close()
     return stored().filter((name) => /^(?:access-|approvals)/.test(name))
   }
-  expect(await approve(false)).toEqual([])
-  // The same without it, so that this test can't pass by looking in the wrong place
-  expect((await approve(true)).length).toBe(2)
+  expect((await approve(false)).length).toBe(2)
+  expect(readFileSync(approvalsPath(), "utf8")).not.toContain("fixture")
 })
 
 test("★ the approval of a project's MCP server ends when its command changes", async () => {

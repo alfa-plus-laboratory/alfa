@@ -1,0 +1,80 @@
+# Running alfa from another program
+
+Three ways, from small to large: one prompt (`-p`), a session over stdin and stdout, and `alfa host` for everything outside a session.
+
+## One prompt
+
+```sh
+alfa -p "Which tests cover the parser?"
+git diff | alfa -p "Review this" --output-format json
+```
+
+- `text` (default): the answer on stdout and nothing else. Tool calls, notes and errors go to stderr.
+- `json`: one line, the `result` line described below.
+- `stream-json`: every step as a line, then the result.
+
+Text that is piped in follows the prompt. The exit code is 0 for a finished turn, 1 for a failed one, 2 for a wrong command line and 130 for an interrupted run. Nobody can approve anything in such a run: what would ask is refused, and the model is told so. Pick the mode with `--permission-mode`.
+
+## A session over stdin and stdout
+
+```sh
+alfa --input-format stream-json --output-format stream-json [options]
+```
+
+Both directions are JSON, one object per line, in the shapes of Claude Code's `stream-json`, so a program that drives Claude Code this way can drive alfa. Lines are at most 7 MB. stderr is for people; its last lines say why a process ended.
+
+| Option | |
+|---|---|
+| `--session-id <uuid>` | id of the new session |
+| `--resume <id>` | go on with that session; with `--fork-session` in a copy |
+| `--model <provider/model>`, `--effort <level>` | for this session, nothing is saved |
+| `--permission-mode <mode>` | `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`, `dontAsk` |
+| `--append-system-prompt <text>` | added to the end of the system prompt |
+| `--trust` | use the instruction files of the folder, for this run |
+| `--max-turns <n>` | model requests per message at most |
+| `--endpoint-stdin` | the first line names the model server, see below |
+
+### Lines in
+
+- `{"type":"user","uuid":"…","message":{"role":"user","content":"…"}}`. Content is text or a list of `text` and `image` blocks. A message sent during a turn is taken in between two steps.
+- `{"type":"control_request","request_id":"…","request":{"subtype":"…"}}`. Each one is answered, an unknown one with an error: `initialize`, `interrupt` (`send_now`, `spare_background_tasks`), `set_model`, `set_permission_mode`, `set_max_thinking_tokens`, `apply_flag_settings`, `get_context_usage`, `cancel_async_message`, `rename_session`, `rewind_files`, `stop_task`, `background_tasks`, `mcp_status`.
+- `{"type":"control_response",…}`: the answer to a request of alfa's.
+
+When stdin closes, the running turn is finished and the process ends. SIGTERM stops the turn first. Both still write its result.
+
+### Lines out
+
+- `system/init` first, and again when the model, the mode or the tools have changed.
+- `user` and `assistant`, one content block per line. A message keeps the `uuid` it was sent with. The ids are the same in the stored transcript.
+- `result`, once per turn, however it ended: `success` (`is_error` tells a failed one), `error_during_execution` after an interrupt, `error_max_turns`.
+- `control_request` with `can_use_tool`: may this call run? Questions to the user come as the tool `AskUserQuestion`, a finished plan as `ExitPlanMode`. `control_cancel_request` withdraws one. `mcp_message` calls a tool the host offered in `initialize`.
+- `command_lifecycle`: a message was `queued`, `started`, `completed` or `cancelled`.
+- `system/task_started`, `task_progress`, `task_notification`, `background_tasks_changed`: subagents and commands in the background. A process with tasks in that list is still working, also between two turns.
+- `system/status`, `compact_boundary`, `api_retry`.
+- `system/partial`: what is being written right now, at most twice a second. `phase` is `prefill` (the server reads the prompt: `processed`, `total`, `cached`), `text` or `tool` (`tool_name`, `target`). For display only; the finished block replaces it.
+
+### A model for one run
+
+With `--endpoint-stdin` the first line of stdin is
+
+```json
+{"kind":"llm_endpoint","base_url":"http://127.0.0.1:8080/v1","protocol":"openai-chat","auth_style":"bearer","key":"…","model":"name","context":32768}
+```
+
+This server is the only one the run knows; the configuration and the environment of the machine are not a second choice. The key stays in memory. It is on no command line, in no log, and no command of the model can read it from its environment.
+
+## `alfa host <op>`
+
+Arguments as JSON on stdin, one line `{"ok":true,"data":…}` or `{"ok":false,"error":"code: detail"}` on stdout.
+
+| Op | Arguments | |
+|---|---|---|
+| `probe` | | version, the configured model, its window as the server reports it |
+| `discover` | `type`, `base_url`, `api_key` | what answers at an address: models, windows, images |
+| `configure` | `provider`, `model`, `context`, `max_output`, `vision` | store a provider and make its model the default |
+| `list_sessions` | `limit`, `include` | newest first, without subagents |
+| `read_transcript` | `path`, `before`, `max_bytes`, `subagents` | a page of a session, the last one without `before` |
+| `rename_session`, `delete_session` | `session_id`, `title` | an open session is not deleted |
+| `usage_scan` | `budget_ms` | tokens per session, hour and model |
+
+A key can go in and never comes out: `key_set` says whether there is one. `discover` never sends a stored key, and `configure` forgets it when the address changes.

@@ -141,7 +141,7 @@ Its report arrives later as a message: do not do that job yourself and do not ch
       ...(args.effort ? { effort: args.effort } : {}),
       ...(args.tools ? { tools: args.tools } : {}),
     })
-    ctx.metadata({ job: job.id, description: job.command })
+    ctx.metadata({ job: job.id, session: job.sessionID, description: job.command })
 
     // The queued ones, too, must **say right away what they are waiting for**. Reply with
     // just "it has been dispatched" and a little later the model notices in `job list` that

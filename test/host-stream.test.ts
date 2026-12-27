@@ -1,0 +1,283 @@
+/** A session driven over stdin and stdout, with the real process and a scripted model */
+import { describe, expect, setDefaultTimeout, test } from "bun:test"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import type { StubReply } from "./helpers/cli.ts"
+import { allow, asks, blocks, deny, drive, hostOp, isTitle, lastText, opened, scripted, type Wire } from "./helpers/driver.ts"
+
+// Every test starts processes, and the machine may be busy
+setDefaultTimeout(40_000)
+
+describe("start", () => {
+  test("initialize answers with models and capabilities, then init, and no turn starts", async () => {
+    const { server, bench } = scripted(() => ({ text: "hi" }))
+    const id = crypto.randomUUID(), d = drive(bench, ["--session-id", id])
+    const { response } = await d.control({ subtype: "initialize" })
+    expect(response.models).toEqual([{ value: "stub/m", displayName: "m", description: expect.any(String), supportedEffortLevels: expect.any(Array), images: true }])
+    expect(response.capabilities).toContain("alfa_partial_v1")
+    const init = await opened(d)
+    expect(init).toMatchObject({ session_id: id, model: "stub/m", permissionMode: "default", cwd: bench.root })
+    expect(init["tools"]).toContain("Bash")
+    expect((await d.end()).exit).toBe(0)
+    expect(server.requests).toHaveLength(0)
+    expect(d.lines.some((line) => line["type"] === "result")).toBe(false)
+    // Hosts look for these bytes, not for these fields
+    for (const line of d.raw) expect(line).toMatch(/^\{"type":"/)
+  })
+
+  test("an unknown session ends the start with a reason and an exit code", async () => {
+    const { bench } = scripted(() => ({ text: "hi" }))
+    const run = await bench.run(["--input-format", "stream-json", "--output-format", "stream-json", "--resume", crypto.randomUUID()])
+    expect(run.exit).toBe(1)
+    expect(run.stdout).toBe("")
+    expect(run.stderr).toContain("No session")
+  })
+
+  test("every control request is answered, known or not", async () => {
+    const { bench } = scripted(() => ({ text: "hi" }))
+    const d = drive(bench)
+    for (const subtype of ["get_usage", "mcp_status", "get_context_usage", "interrupt"]) expect((await d.control({ subtype }))["subtype"]).toBe("success")
+    for (const subtype of ["generate_session_title", "get_memory_dialog", "mcp_toggle", "whatever"]) expect((await d.control({ subtype }))["subtype"]).toBe("error")
+    d.send({ type: "nonsense" })
+    expect((await d.control({ subtype: "get_usage" }))["response"]).toEqual({ rate_limits_available: false })
+    await d.end()
+  })
+})
+
+describe("a turn", () => {
+  test("lines carry the driver's id, share their message, and end with one result", async () => {
+    const { bench } = scripted((_body, turn) => turn < 2
+      ? { reasoning: "Look first.", text: "Reading.", tools: [{ name: "read", args: { filePath: "a.txt" }, id: "call_0" }], promptTokens: 100 }
+      : { text: "It says hello.", promptTokens: 150 })
+    writeFileSync(join(bench.root, "a.txt"), "hello\nworld\n")
+    const id = crypto.randomUUID(), d = drive(bench, ["--session-id", id])
+    const message = d.user("what is in a.txt?")
+    const result = await d.result()
+    expect(result).toMatchObject({ subtype: "success", is_error: false, num_turns: 3, result: "It says hello.", total_cost_usd: 0, user_message_uuids: [message] })
+    expect(result["usage"]).toEqual({ input_tokens: 350, output_tokens: 15, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+    expect(result["modelUsage"]["stub/m"].inputTokens).toBeGreaterThanOrEqual(350)
+    expect(d.lines.find((line) => line["type"] === "user")).toMatchObject({ uuid: message, message: { content: [{ type: "text", text: "what is in a.txt?" }] } })
+
+    // The server sent call_0 twice; to the host these are two calls
+    const calls = blocks(d.lines, "tool_use"), results = blocks(d.lines, "tool_result")
+    expect(calls.map((one) => one["name"])).toEqual(["Read", "Read"])
+    expect(calls[0]!["input"]).toEqual({ file_path: join(bench.root, "a.txt") })
+    expect(new Set(calls.map((one) => one["id"])).size).toBe(2)
+    expect(results.map((one) => one["tool_use_id"])).toEqual(calls.map((one) => one["id"]))
+    expect(results[0]!["content"]).toBe("     1\thello\n     2\tworld")
+
+    const first = d.lines.filter((line) => line["type"] === "assistant").slice(0, 3)
+    expect(first.map((line) => line["message"].content[0].type)).toEqual(["thinking", "text", "tool_use"])
+    expect(new Set(first.map((line) => line["message"].id)).size).toBe(1)
+    expect(new Set(d.lines.map((line) => line["uuid"])).size).toBe(d.lines.length)
+    expect((await d.end()).exit).toBe(0)
+
+    // What a host reads back later has the same ids, or it shows everything twice
+    const [listed] = (await hostOp(bench, "list_sessions")).data
+    expect(listed).toMatchObject({ session_id: id, cwd: bench.root, last_prompt: "what is in a.txt?", entrypoint: expect.any(String) })
+    const { data } = await hostOp(bench, "read_transcript", { path: listed.path })
+    const live = d.lines.filter((line) => line["type"] === "user" || line["type"] === "assistant")
+    expect(data.records.map((line: Wire) => line["uuid"])).toEqual(live.map((line) => line["uuid"]))
+    expect(data.records.map((line: Wire) => line["message"].content)).toEqual(live.map((line) => line["message"].content))
+    expect(data.has_more).toBe(false)
+  })
+
+  test("a failed request is an error line and a result, never an interrupt", async () => {
+    const { bench } = scripted(() => new Response(JSON.stringify({ error: { message: "Invalid API key provided" } }), { status: 401 }))
+    const d = drive(bench)
+    d.user("hi")
+    const result = await d.result()
+    expect(result).toMatchObject({ subtype: "success", is_error: true })
+    const error = d.lines.find((line) => line["type"] === "assistant")!
+    expect(error).toMatchObject({ error: "authentication_failed", isApiErrorMessage: true, message: { model: "<synthetic>" } })
+    expect((await d.end()).exit).toBe(1)
+  })
+
+  test("pictures reach the model and come back in the echo", async () => {
+    const { server, bench } = scripted(() => ({ text: "A dot." }))
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    const d = drive(bench)
+    d.user([{ type: "image", source: { type: "base64", media_type: "image/png", data } }, { type: "text", text: "what is this?" }])
+    await d.result()
+    expect(JSON.stringify(server.requests.find((body) => !isTitle(body)))).toContain(data)
+    expect(blocks(d.lines, "image")).toEqual([{ type: "image", source: { type: "base64", media_type: "image/png", data } }])
+    await d.end()
+  })
+
+  test("messages during a turn go in between two steps, and can be taken back until then", async () => {
+    const { server, bench } = scripted((body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "sleep 1" } }], text: "Wait." } : { text: lastText(body).includes("also b") ? "both" : "one" }, { permission: "auto", classifier: { enabled: false } })
+    const d = drive(bench)
+    const first = d.user("do a")
+    await d.wait((line) => blocks([line], "tool_use").length > 0)
+    const second = d.user("also b"), third = d.user("zebra")
+    expect((await d.control({ subtype: "cancel_async_message", message_uuid: third }))["response"]).toEqual({ cancelled: true })
+    const result = await d.result()
+    expect(result).toMatchObject({ result: "both", user_message_uuids: [first, second] })
+    const states = (id: string) => d.lines.filter((line) => line["type"] === "command_lifecycle" && line["command_uuid"] === id).map((line) => line["state"])
+    expect(states(second)).toEqual(["queued", "started", "completed"])
+    expect(states(third)).toEqual(["queued", "cancelled"])
+    expect((await d.control({ subtype: "cancel_async_message", message_uuid: second }))["response"]).toEqual({ cancelled: false })
+    // Behind the tool's result, where the model saw it
+    const order = d.lines.filter((line) => line["type"] === "user").map((line) => line["uuid"])
+    expect(order.indexOf(second)).toBe(2)
+    expect(JSON.stringify(server.requests)).not.toContain("zebra")
+    await d.end()
+  })
+})
+
+describe("permission", () => {
+  const bash = (command: string): StubReply => ({ tools: [{ name: "bash", args: { command }, id: "call_0" }] })
+
+  test("asked after the call's line; allowed once, for the session, and with a change", async () => {
+    const { bench } = scripted((_body, turn) => [bash("install -d one"), bash("install -d two"), bash("install -d three"), { text: "done" }, bash("truncate -s 0 old"), bash("truncate -s 0 new"), { text: "ok" }][turn]!)
+    const d = drive(bench)
+    d.user("go")
+    const first = await d.wait(asks)
+    expect(first["request"]).toMatchObject({ tool_name: "Bash", input: { command: "install -d one" } })
+    const at = d.lines.findIndex((line) => blocks([line], "tool_use").some((one) => one["id"] === first["request"].tool_use_id))
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(at).toBeLessThan(d.lines.indexOf(first))
+    d.send(allow(first))
+    const second = await d.wait(asks, { from: d.lines.indexOf(first) + 1 })
+    const rule = second["request"].permission_suggestions.find((one: Wire) => one["type"] === "addRules" && one["destination"] === "session")
+    expect(rule.rules).toEqual([{ toolName: "Bash", ruleContent: "install:*" }])
+    // The third one is covered by the answer to the second
+    d.send(allow(second, { updatedPermissions: [rule] }))
+    expect((await d.result())["result"]).toBe("done")
+    expect(["one", "two", "three"].every((name) => existsSync(join(bench.root, name)))).toBe(true)
+    expect(d.lines.filter(asks)).toHaveLength(2)
+
+    d.user("again")
+    const third = await d.wait(asks, { from: d.lines.indexOf(second) + 1 })
+    d.send(allow(third, { updatedInput: { command: "truncate -s 0 new" } }))
+    await d.result(2)
+    // Not what the model asked for, but what the user made of it, and asked about once
+    expect(existsSync(join(bench.root, "old"))).toBe(false)
+    expect(existsSync(join(bench.root, "new"))).toBe(true)
+    expect(d.lines.filter(asks)).toHaveLength(3)
+    await d.end()
+  })
+
+  test("a refusal reaches the model with the user's words, and hosts read it as one", async () => {
+    const { server, bench } = scripted((_body, turn) => turn === 0 ? bash("install -d x") : { text: "ok" })
+    const d = drive(bench)
+    d.user("go")
+    d.send(deny(await d.wait(asks), "use tmp instead"))
+    await d.result()
+    const [result] = blocks(d.lines, "tool_result")
+    expect(result).toMatchObject({ is_error: true })
+    expect(result!["content"]).toMatch(/denied|rejected/)
+    expect(JSON.stringify(server.requests.at(-1))).toContain("use tmp instead")
+    expect(existsSync(join(bench.root, "x"))).toBe(false)
+    await d.end()
+  })
+
+  test("dontAsk refuses instead of asking, and says it isn't the user", async () => {
+    const { server, bench } = scripted((_body, turn) => turn === 0 ? bash("install -d x") : { text: "ok" })
+    const d = drive(bench, ["--permission-mode", "dontAsk"])
+    expect((await (async () => { await d.control({ subtype: "initialize" }); return opened(d) })())["permissionMode"]).toBe("dontAsk")
+    d.user("go")
+    await d.result()
+    expect(d.lines.some(asks)).toBe(false)
+    expect(JSON.stringify(server.requests.at(-1))).toContain("This is not a user rejection")
+    await d.end()
+  })
+
+  test("a mode the gate doesn't know is refused, a known one is confirmed", async () => {
+    const { bench } = scripted(() => ({ text: "ok" }))
+    const d = drive(bench)
+    expect((await d.control({ subtype: "set_permission_mode", mode: "auto" }))["subtype"]).toBe("success")
+    expect(await d.wait((line) => line["subtype"] === "status")).toMatchObject({ permissionMode: "auto" })
+    expect((await d.control({ subtype: "set_permission_mode", mode: "yolo" }))["subtype"]).toBe("error")
+    await d.end()
+    // One session's mode is not what the user wants for all others
+    expect(JSON.parse(readFileSync(join(bench.dir, "config", "alfa", "config.json"), "utf8")).permission).toBe("default")
+  })
+
+  test("questions go out as one card; choices, own words and silence come back apart", async () => {
+    const questions = [
+      { question: "Which DB?", options: [{ label: "Postgres" }, { label: "SQLite", recommended: true, description: "one file" }] },
+      { question: "Which parts?", multiple: true, options: [{ label: "API, public" }, { label: "UI" }, { label: "Docs" }] },
+      { question: "Which name?", options: [{ label: "a" }, { label: "b" }] },
+      { question: "Which day?", options: [{ label: "Mon" }, { label: "Tue" }] },
+    ]
+    const { server, bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "ask", args: { questions } }] } : { text: "ok" })
+    const d = drive(bench)
+    d.user("go")
+    const request = await d.wait(asks)
+    expect(request["request"]).toMatchObject({ tool_name: "AskUserQuestion", input: { questions: [
+      { question: "Which DB?", header: "Which DB", multiSelect: false, options: [{ label: "SQLite (Recommended)", description: "one file" }, { label: "Postgres", description: "" }] },
+      { multiSelect: true }, {}, {},
+    ] } })
+    d.send(allow(request, { updatedInput: {
+      questions: request["request"].input.questions,
+      answers: { "Which DB?": "SQLite (Recommended)", "Which parts?": "API, public, Docs", "Which name?": "call it zed", "Which day?": "The user skipped this question." },
+      annotations: { "Which day?": { unanswered: "skipped" } },
+    } }))
+    await d.result()
+    const [result] = blocks(d.lines, "tool_result")
+    expect(result!["content"]).toContain('"Which DB?"="SQLite", "Which parts?"="API, public, Docs", "Which name?"="call it zed", "Which day?"="The user skipped this question."')
+    const seen = JSON.stringify(server.requests.at(-1).messages.at(-1))
+    expect(seen).toContain("API, public / Docs")
+    expect(seen).toContain("(in their own words) call it zed")
+    expect(seen).toContain("dismissed without answering")
+    expect(d.lines.filter(asks)).toHaveLength(1)
+    await d.end()
+  })
+})
+
+describe("interrupt", () => {
+  test("withdraws what was asked, closes the call and ends the turn as interrupted", async () => {
+    const { bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "install -d x" } }] } : { text: "ok" })
+    const d = drive(bench)
+    d.user("go")
+    const request = await d.wait(asks)
+    expect((await d.control({ subtype: "interrupt" }))["subtype"]).toBe("success")
+    const result = await d.result()
+    expect(result).toMatchObject({ subtype: "error_during_execution", is_error: true })
+    expect(d.lines.find((line) => line["type"] === "control_cancel_request")).toMatchObject({ request_id: request["request_id"] })
+    expect(blocks(d.lines, "tool_result")).toHaveLength(1)
+    // An answer that was on its way changes nothing any more
+    d.send(allow(request))
+    d.user("next")
+    expect(await d.result(2)).toMatchObject({ subtype: "success", result: "ok" })
+    expect(existsSync(join(bench.root, "x"))).toBe(false)
+    await d.end()
+  })
+
+  test("a running command is stopped, and 'stop and send' goes straight on", async () => {
+    const { bench } = scripted((body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "sleep 30" } }] } : { text: lastText(body).includes("other") ? "changed" : "?" }, { permission: "auto", classifier: { enabled: false } })
+    const d = drive(bench)
+    d.user("go")
+    await d.wait((line) => blocks([line], "tool_use").length > 0)
+    const id = d.user("do the other thing")
+    await d.control({ subtype: "interrupt", send_now: true })
+    expect(await d.result()).toMatchObject({ subtype: "error_during_execution" })
+    expect(await d.result(2)).toMatchObject({ subtype: "success", result: "changed", user_message_uuids: [id] })
+    expect(blocks(d.lines, "tool_result")[0]!["content"]).toStartWith("[Request interrupted by user")
+    await d.end()
+  })
+})
+
+describe("the end", () => {
+  test("stdin closing lets the turn finish, and refuses what nobody can answer now", async () => {
+    const { bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "bash", args: { command: "install -d x" } }] } : { text: "left out" })
+    const d = drive(bench)
+    d.user("go")
+    await d.wait(asks)
+    const { exit } = await d.end()
+    expect(exit).toBe(0)
+    expect(d.lines.at(-1)).toMatchObject({ type: "result", result: "left out" })
+    expect(existsSync(join(bench.root, "x"))).toBe(false)
+  })
+
+  test("SIGTERM still sends the result of the turn, and the command is gone", async () => {
+    const { bench } = scripted(() => ({ tools: [{ name: "bash", args: { command: "sleep 30; touch survived" } }] }), { permission: "auto", classifier: { enabled: false } })
+    const d = drive(bench)
+    d.user("go")
+    await d.wait((line) => blocks([line], "tool_use").length > 0)
+    d.kill("SIGTERM")
+    expect(await d.exited).toBe(143)
+    expect(await d.result()).toMatchObject({ subtype: "error_during_execution" })
+  })
+})

@@ -46,7 +46,7 @@ import { CACHE_ADAPTERS } from "../llm/cache/protocols.ts"
 import { Diagnostics } from "../llm/diagnostics.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { aggregateExecutionUsage } from "../llm/execution-usage.ts"
-import { parseModelRef, resolveTypedModel } from "../llm/registry.ts"
+import { parseModelRef, resolveTypedModel, type LLMRegistry } from "../llm/registry.ts"
 import { streamWithRetry } from "../llm/retry.ts"
 import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import { stream } from "../llm/stream.ts"
@@ -95,7 +95,7 @@ import { redact } from "../util/redact.ts"
 import { configDir, dataDir, startToolOutputGC } from "../util/xdg.ts"
 import { collectImages, hasDataImage, imageReferences, saveDataImages, type ImageProblem } from "./attachments.ts"
 import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyText, trustReviewPrompt } from "./trust.ts"
-import { ContextTooSmallError, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
+import { ContextTooSmallError, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type LimitCaps, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
 
 /** A sentence for the user if the model's window can't hold a session at all */
 function windowTooSmall(spec: string, info: Pick<ModelInfo, "limit">): string | undefined {
@@ -106,6 +106,14 @@ function windowTooSmall(spec: string, info: Pick<ModelInfo, "limit">): string | 
     `${spec} 的上下文窗口为 ${context} tokens，${PRODUCT} 至少需要 ${MIN_CONTEXT}。Ollama 可这样启动：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
     `${spec} のコンテキストウィンドウは ${context} トークンです。${PRODUCT} には ${MIN_CONTEXT} 以上が必要です。Ollama の場合：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
   )
+}
+
+function capLimit(limit: ModelInfo["limit"], caps: LimitCaps): ModelInfo["limit"] {
+  const context = Math.min(limit.context, caps.context ?? Infinity)
+  return {
+    context, output: Math.min(limit.output, caps.output ?? Infinity),
+    ...(caps.compactPercent !== undefined ? { compactAt: Math.floor(context * caps.compactPercent / 100) } : {}),
+  }
 }
 
 export async function openSession(options: HostOptions, view: HostView): Promise<HostSession> {
@@ -128,7 +136,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     save(() => saveConfig(next))
     config = next
   }
-  let { config, registry } = options
+  let { config } = options
+  /** See HostSession.models.cap. In the registry, so that requests and subagents keep to them too */
+  let caps: LimitCaps = {}
+  const capped = (one: LLMRegistry): LLMRegistry => one.seenAs((info) => ({ ...info, limit: capLimit(info.limit, caps) }))
+  let registry = capped(options.registry)
   let model = { ...options.model, info: probed }
   const reachable = options.reachable !== false
   const invocationStarted = Date.now()
@@ -283,7 +295,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const access = new AccessManager(root, request => gate.put(request), join(configDir(), `access-${createHash("sha256").update(root).digest("hex")}.json`), () => runsFreely(gate.permissionMode), {
     allowed: () => { try { return (persist ? loadConfig() : config).autoOutsideReads === true } catch { return false } },
     remember: () => { try { save(rememberAutoOutsideReads) } catch { /* not saved: the next session asks again */ } },
-  }, (path, mode, owner) => gate.checkFile(path, mode, owner), { persist, bypass: () => gate.permissionMode === "bypass" })
+  }, (path, mode, owner) => gate.checkFile(path, mode, owner), { bypass: () => gate.permissionMode === "bypass" })
   access.sandboxEnabled = config.sandbox === true
   const sshAccess = new SshHostAccess()
   /**
@@ -333,7 +345,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       open: (path) => access.readable(path),
       ask: async (path, input) => { await access.authorize(path, cwd, "read", input.signal, typeof input.metadata?.["job"] === "string" ? input.metadata["job"] : undefined) },
     },
-    remember: (rules) => save(() => rememberApprovals(root, rules)),
+    // Also where settings are not kept: somebody picked "always", and was told that it stays
+    remember: (rules) => rememberApprovals(root, rules),
   })
   // auto is the product's main path. That is decided here, in the assembly, so constructing
   // the bare PermissionGate doesn't also grant full host permission: tests and standalone
@@ -1836,8 +1849,22 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       changeConfig((next) => { next.sandbox = enabled })
       access.sandboxEnabled = enabled
     },
+    toolIDs: () => activeTools().map((tool) => tool.id).toSorted(),
     models: {
       limit: () => ({ ...model.info.limit }),
+      cap: (next) => {
+        const before = caps
+        caps = next
+        const { info } = registry.resolve(model.spec), small = windowTooSmall(model.spec, info)
+        if (small) {
+          caps = before
+          return small
+        }
+        model = { ...model, info }
+        meter.retarget(model.info)
+        remeasure()
+        return undefined
+      },
       setLimit: limit => {
         if (![limit.context, limit.output].every(n => Number.isSafeInteger(n) && n > 0) || limit.output > limit.context) throw new Error(uiText(
           "Use positive integer token limits; output must not exceed context.",
@@ -1855,13 +1882,13 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           provider.models ??= {}
           provider.models[ref.modelID] = { ...provider.models[ref.modelID], limit: { ...limit } }
         })
-        registry = buildRegistry({ config, auth: auth() })
+        registry = capped(buildRegistry({ config, auth: auth() }))
         model = { ...model, info: registry.resolve(model.spec).info }
         meter.retarget(model.info)
         remeasure()
         view.modelsChanged?.(registry.catalog())
       },
-      reload: () => { if (persist) config = loadConfig(); registry = buildRegistry({ config, auth: auth() }); view.modelsChanged?.(registry.catalog()); model = { ...model, info: registry.resolve(model.spec).info }; meter.retarget(model.info); remeasure(); void refreshModel() },
+      reload: () => { if (persist) config = loadConfig(); registry = capped(buildRegistry({ config, auth: auth() })); view.modelsChanged?.(registry.catalog()); model = { ...model, info: registry.resolve(model.spec).info }; meter.retarget(model.info); remeasure(); void refreshModel() },
       choices: () => registry.catalog(),
       supportsThinking: () => model.info.supportsThinking,
       // The only reason it can't be remembered. The environment variable overrides config

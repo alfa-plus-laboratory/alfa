@@ -33,7 +33,7 @@ import { closeSync, openSync } from "node:fs"
 import { join } from "node:path"
 import { dataDir, ensureDataDir, ownerOnly } from "../util/xdg.ts"
 import { newMessageID, newPartID } from "./id.ts"
-import { MessageSchema, PartSchema, type Message, type MessageWithParts, type Part } from "./schema.ts"
+import { MessageSchema, PartSchema, type Message, type MessageWithParts, type Part, type ToolPart } from "./schema.ts"
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS session (
@@ -46,7 +46,11 @@ CREATE TABLE IF NOT EXISTS session (
   -- full (the main loop re-reads history from here every turn), but they **don't count
   -- as "sessions you can resume"**: the user wants to pick up their own session, not a
   -- small job sent out ten minutes ago to count three files. So listing filters on this
-  parent_id     TEXT
+  parent_id     TEXT,
+  -- Where the title is from: 'ai', 'custom' (somebody chose it), '' = the first message
+  title_source  TEXT NOT NULL DEFAULT '',
+  -- 'host' = a program ran it over stdin and stdout, '' = the terminal
+  origin        TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS session_updated_idx ON session(time_updated DESC);
@@ -122,6 +126,27 @@ export interface SessionInfo {
   messages: number
   /** The user's first message. How the session is recognized */
   preview: string
+}
+
+export interface SessionRow {
+  id: string
+  parentID: string | null
+  title: string
+  titleSource: "" | "ai" | "custom"
+  origin: "" | "host"
+  directory: string
+  timeCreated: number
+  timeUpdated: number
+}
+
+export interface UsageRow {
+  row: number
+  sessionID: string
+  at: number
+  /** The stored step-finish part */
+  data: string
+  providerID: string
+  modelID: string
 }
 
 /**
@@ -233,7 +258,8 @@ export class Store {
         this.db.exec("PRAGMA synchronous = NORMAL")
         this.db.exec("PRAGMA foreign_keys = ON")
         this.db.exec(DDL)
-        this.migrate()
+        // Two processes may find the same column missing; only one of them can add it
+        this.db.transaction(() => this.migrate()).immediate()
         break
       } catch (error) {
         if (attempt >= SETUP_ATTEMPTS || !isBusy(error)) throw error
@@ -259,6 +285,9 @@ export class Store {
     // exactly right: an all-NULL column means the "continue" list loses not one entry
     if (!columns.some((column) => column.name === "parent_id")) {
       this.db.exec(`ALTER TABLE session ADD COLUMN parent_id TEXT`)
+    }
+    for (const name of ["title_source", "origin"]) {
+      if (!columns.some((column) => column.name === name)) this.db.exec(`ALTER TABLE session ADD COLUMN ${name} TEXT NOT NULL DEFAULT ''`)
     }
     const presence = this.db.query(`PRAGMA table_info(presence)`).all() as Array<{ name: string }>
     if (!presence.some((column) => column.name === "reachable")) {
@@ -298,7 +327,16 @@ export class Store {
   }
 
   finishTitle(id: string, fallback: string, title: string): void {
-    this.db.query("UPDATE session SET title = $title WHERE id = $id AND title = $fallback").run({ id, fallback, title })
+    this.db.query("UPDATE session SET title = $title, title_source = 'ai' WHERE id = $id AND title = $fallback AND title_source = ''").run({ id, fallback, title })
+  }
+
+  /** A title somebody chose. The model's own never replaces it */
+  renameSession(id: string, title: string): void {
+    this.db.query("UPDATE session SET title = $title, title_source = 'custom' WHERE id = $id").run({ id, title })
+  }
+
+  markHosted(id: string): void {
+    this.db.query("UPDATE session SET origin = 'host' WHERE id = $id").run({ id })
   }
 
   touchSession(id: string): void {
@@ -515,6 +553,60 @@ export class Store {
     } catch (error) {
       return error instanceof Error ? error.message : String(error)
     }
+  }
+
+  // ─────────────────────────────────────────────── For host programs (host/ops.ts)
+
+  /** Every session, subagents' included, without reading any message */
+  sessionRows(): SessionRow[] {
+    return this.db.query(
+      `SELECT id, parent_id AS parentID, title, title_source AS titleSource, origin, directory, time_created AS timeCreated, time_updated AS timeUpdated
+       FROM session ORDER BY time_updated DESC`,
+    ).all() as SessionRow[]
+  }
+
+  /** Oldest first */
+  messageIDs(sessionID: string): string[] {
+    return (this.db.query(`SELECT id FROM message WHERE session_id = $sessionID ORDER BY time_created ASC, id ASC`).all({ sessionID }) as Array<{ id: string }>).map((row) => row.id)
+  }
+
+  /** Subagents' sessions, in the order they were sent out */
+  childSessions(sessionID: string): string[] {
+    return (this.db.query(`SELECT id FROM session WHERE parent_id = $sessionID ORDER BY time_created ASC, rowid ASC`).all({ sessionID }) as Array<{ id: string }>).map((row) => row.id)
+  }
+
+  /** The calls of some tools, oldest first */
+  toolParts(sessionID: string, tools: readonly string[]): ToolPart[] {
+    const rows = this.db.query(
+      `SELECT data FROM part WHERE session_id = $sessionID AND type = 'tool' AND tool_name IN (${tools.map((_, at) => `$tool${at}`).join(", ")}) ORDER BY time_created ASC, id ASC`,
+    ).all({ sessionID, ...Object.fromEntries(tools.map((tool, at) => [`tool${at}`, tool])) }) as Array<{ data: string }>
+    return rows.map((row) => PartSchema.parse(JSON.parse(row.data)) as ToolPart)
+  }
+
+  /** What the user typed first and last, and how much is stored */
+  sessionDigest(sessionID: string): { messages: number; first: string; last: string; bytes: number } {
+    const typed = (order: "ASC" | "DESC"): string => {
+      const row = this.db.query(
+        `SELECT json_extract(p.data, '$.text') AS text FROM part p JOIN message m ON m.id = p.message_id
+         WHERE p.session_id = $sessionID AND m.role = 'user' AND p.type = 'text'
+           AND COALESCE(json_extract(p.data, '$.synthetic'), 0) = 0 AND json_extract(p.data, '$.text') <> ''
+         ORDER BY m.time_created ${order}, m.id ${order}, p.id ASC LIMIT 1`,
+      ).get({ sessionID }) as { text: string } | null
+      return row?.text ?? ""
+    }
+    const { messages } = this.db.query(`SELECT COUNT(*) AS messages FROM message WHERE session_id = $sessionID`).get({ sessionID }) as { messages: number }
+    const { bytes } = this.db.query(`SELECT COALESCE(SUM(octet_length(data)), 0) AS bytes FROM part WHERE session_id = $sessionID`).get({ sessionID }) as { bytes: number }
+    return { messages, first: typed("ASC"), last: typed("DESC"), bytes }
+  }
+
+  /** What every finished request reported, oldest first, from requests after a row id */
+  usageRows(after: number, limit: number): UsageRow[] {
+    return this.db.query(
+      `SELECT p.rowid AS row, p.session_id AS sessionID, p.time_created AS at, p.data AS data,
+              json_extract(m.data, '$.providerID') AS providerID, json_extract(m.data, '$.modelID') AS modelID
+       FROM part p JOIN message m ON m.id = p.message_id
+       WHERE p.type = 'step-finish' AND p.rowid > $after ORDER BY p.rowid ASC LIMIT $limit`,
+    ).all({ after, limit }) as UsageRow[]
   }
 
   /** The most recently active session in a directory. That is what `--continue` resumes. */

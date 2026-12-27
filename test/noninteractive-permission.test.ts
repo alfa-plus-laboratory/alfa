@@ -35,8 +35,8 @@ test("noninteractive approval failure reaches the model as unavailable without r
     const stdout = new Response(child.stdout).text(), stderr = new Response(child.stderr).text()
     const timeout = setTimeout(() => child.kill(), 15_000)
     try {
-      expect({ exit: await child.exited, stderr: await stderr }).toEqual({ exit: 0, stderr: "" })
-      expect(await stdout).toContain("needs approval, and nobody can give it")
+      expect({ exit: await child.exited, answer: await stdout }).toEqual({ exit: 0, answer: "Fixture finished.\n" })
+      expect(await stderr).toContain("needs approval, and nobody can give it")
     } finally { clearTimeout(timeout); if (child.exitCode === null) child.kill() }
     expect(existsSync(join(root, "marker"))).toBe(false)
     expect(bodies).toHaveLength(2)

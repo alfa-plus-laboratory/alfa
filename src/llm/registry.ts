@@ -120,6 +120,16 @@ export interface Provider {
 export class LLMRegistry {
   private providers = new Map<string, Provider>()
 
+  /** This registry, with every model described as `view` sees it, e.g. with less room */
+  seenAs(view: (info: ModelInfo) => ModelInfo): LLMRegistry {
+    const seen = Object.create(this) as LLMRegistry
+    seen.resolve = (spec, options) => {
+      const resolved = this.resolve(spec, options)
+      return { ...resolved, info: view(resolved.info) }
+    }
+    return seen
+  }
+
   register(provider: Provider): this {
     this.providers.set(provider.id, provider)
     return this

@@ -39,7 +39,7 @@ export const LOCAL_CONTEXT_LIMIT = 32_768
 export interface ModelInfo {
   ref: ModelRef
   /** Context and output budget. Defaults if unknown; see DEFAULT_CONTEXT_LIMIT. */
-  limit: { context: number; output: number }
+  limit: { context: number; output: number; compactAt?: number }
   /**
    * Where the limit above came from: the model's own metadata / what the user wrote in
    * config / what the server says it runs with / the fallback default.
