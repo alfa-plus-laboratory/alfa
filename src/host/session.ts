@@ -44,7 +44,7 @@ import { CACHE_ADAPTERS } from "../llm/cache/protocols.ts"
 import { Diagnostics } from "../llm/diagnostics.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { aggregateExecutionUsage } from "../llm/execution-usage.ts"
-import { parseModelRef, resolveTypedModel } from "../llm/registry.ts"
+import { parseModelRef, resolveTypedModel, type LLMRegistry } from "../llm/registry.ts"
 import { streamWithRetry } from "../llm/retry.ts"
 import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import { stream } from "../llm/stream.ts"
@@ -124,10 +124,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     save(() => saveConfig(next))
     config = next
   }
-  let { config, registry, model } = options
-  /** See HostSession.models.cap */
+  let { config, model } = options
+  /** See HostSession.models.cap. In the registry, so that requests and subagents keep to them too */
   let caps: LimitCaps = {}
-  const capped = (info: ModelInfo): ModelInfo => ({ ...info, limit: capLimit(info.limit, caps) })
+  const capped = (one: LLMRegistry): LLMRegistry => one.seenAs((info) => ({ ...info, limit: capLimit(info.limit, caps) }))
+  let registry = capped(options.registry)
   const reachable = options.reachable !== false
   const invocationStarted = Date.now()
   const usageRecords: UsageRecord[] = []
@@ -1607,11 +1608,14 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     models: {
       limit: () => ({ ...model.info.limit }),
       cap: (next) => {
-        const info = registry.resolve(model.spec).info, limit = capLimit(info.limit, next)
-        const small = windowTooSmall(model.spec, { limit })
-        if (small) return small
+        const before = caps
         caps = next
-        model = { ...model, info: capped(info) }
+        const { info } = registry.resolve(model.spec), small = windowTooSmall(model.spec, info)
+        if (small) {
+          caps = before
+          return small
+        }
+        model = { ...model, info }
         meter.retarget(model.info)
         remeasure()
         return undefined
@@ -1633,13 +1637,13 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           provider.models ??= {}
           provider.models[ref.modelID] = { ...provider.models[ref.modelID], limit: { ...limit } }
         })
-        registry = buildRegistry({ config, auth: auth() })
-        model = { ...model, info: capped(registry.resolve(model.spec).info) }
+        registry = capped(buildRegistry({ config, auth: auth() }))
+        model = { ...model, info: registry.resolve(model.spec).info }
         meter.retarget(model.info)
         remeasure()
         view.modelsChanged?.(registry.catalog())
       },
-      reload: () => { if (persist) config = loadConfig(); registry = buildRegistry({ config, auth: auth() }); view.modelsChanged?.(registry.catalog()); model = { ...model, info: capped(registry.resolve(model.spec).info) }; meter.retarget(model.info); remeasure() },
+      reload: () => { if (persist) config = loadConfig(); registry = capped(buildRegistry({ config, auth: auth() })); view.modelsChanged?.(registry.catalog()); model = { ...model, info: registry.resolve(model.spec).info }; meter.retarget(model.info); remeasure() },
       choices: () => registry.catalog(),
       supportsThinking: () => model.info.supportsThinking,
       // The only reason it can't be remembered. The environment variable overrides config
@@ -1653,7 +1657,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           //   it) not a single field may change — a half-switched model is far worse than
           //   none: spec shows the new one while every turn's request still goes to the
           //   old one, or every turn reports the same credential error
-          info = capped(registry.resolve(next).info)
+          info = registry.resolve(next).info
         } catch (error) {
           if (error instanceof NoCredentialsError || error instanceof UnknownModelError) return error.message
           throw error
