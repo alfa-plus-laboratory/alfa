@@ -156,5 +156,8 @@ test("a subagent stopped with the turn, spared, or woken by a message", async ()
   expect(woken).toMatchObject({ task_id: first["task_id"], tool_use_id: blocks(d.lines, "tool_use").at(-1)!["id"] })
   expect(woken["tool_use_id"]).not.toBe(first["tool_use_id"])
   await d.wait((line) => line["isSynthetic"] === true && line["message"].content.includes("Second report."), { from: again })
+  // The end comes first, then what was found: that way round hosts put the two together
+  const order = d.lines.slice(from).flatMap((line) => system("task_notification")(line) ? ["end"] : line["isSynthetic"] === true ? ["report"] : [])
+  expect(order).toEqual(["end", "report", "end", "report"])
   await d.end()
 })

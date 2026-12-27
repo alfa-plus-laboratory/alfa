@@ -730,6 +730,8 @@ export class Driver {
         if (typed) this.send(userLine(message, this.echoes.get(message.clientID ?? "") ?? typed))
         else {
           const text = syntheticText(parts), done = reportOf(text)
+          // Hosts add a report to the end they have already heard of
+          if (done) this.tasks.sync()
           this.send({ ...userLine(message, done ? handBack(this.tasks.taskID(done.job) ?? done.job, done.report) : text), isSynthetic: true })
         }
         this.owesResult = true
