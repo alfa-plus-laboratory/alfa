@@ -110,10 +110,10 @@ export function userVoice(history: MessageWithParts[]): ClassifierState["user"] 
   }
 }
 
-/** A subagent's brief: the first message of its own session. */
+/** A subagent's brief: the first message of its own session, without the notes in front of it */
 export function delegatedTask(history: MessageWithParts[]): string | undefined {
   const first = history.find(({ info }) => info.role === "user")
-  const text = first?.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n").trim()
+  const text = first?.parts.flatMap((part) => (part.type === "text" && !part.synthetic ? [part.text] : [])).join("\n").trim()
   return text ? clip(text, TASK_CHARS) : undefined
 }
 
