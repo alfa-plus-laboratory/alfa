@@ -264,9 +264,36 @@ describe("config file", () => {
     expect(loadConfig(conf).model).toBe("minimax/M3")
   })
 
-  test("★ unrecognized permission modes all fall back to auto, no special case for any old name", () => {
-    writeFileSync(conf, JSON.stringify({ permission: "future-old-name" }))
-    expect(loadConfig(conf).permission).toBe("auto")
+  // It used to become auto, so a typing mistake for something strict switched the questions off
+  test("★ an unrecognized permission mode becomes the strictest one, never a looser one", () => {
+    for (const permission of ["future-name", "confrim", "", "yolo"]) {
+      writeFileSync(conf, JSON.stringify({ permission }))
+      expect(loadConfig(conf).permission).toBe("confirm")
+    }
+    writeFileSync(conf, JSON.stringify({ permission: "AcceptEdits" }))
+    expect(loadConfig(conf).permission).toBe("acceptEdits")
+  })
+
+  test("permission rules are read, and a mistake in them stops the start instead of being skipped", () => {
+    const permissions = { allow: ["Bash(npm test)"], ask: ["Bash(git push *)"], deny: ["Read(~/.ssh/**)", "Edit(//etc/**)", "mcp__mail"] }
+    writeFileSync(conf, JSON.stringify({ permissions }))
+    expect(loadConfig(conf).permissions).toEqual(permissions)
+    for (const [wrong, why] of [
+      [["Bash"], /must be an object/], [{ denied: ["Bash"] }, /no "denied"/], [{ deny: "Bash" }, /list of strings/],
+      [{ deny: ["Bash(rm *"] }, /is not a rule/], [{ deny: ["Edit()"] }, /nothing between/], [{ deny: ["mcp__mail(send)"] }, /no pattern/],
+    ] as const) {
+      writeFileSync(conf, JSON.stringify({ permissions: wrong }))
+      expect(() => loadConfig(conf)).toThrow(why)
+    }
+  })
+
+  test("the classifier's time limit is seconds in a sensible range", () => {
+    writeFileSync(conf, JSON.stringify({ classifier: { timeout: 90 } }))
+    expect(loadConfig(conf).classifier?.timeout).toBe(90)
+    for (const timeout of [0, 601, "20"]) {
+      writeFileSync(conf, JSON.stringify({ classifier: { timeout } }))
+      expect(() => loadConfig(conf)).toThrow(/timeout/)
+    }
   })
 
   test("a permission mode that isn't a string still errors", () => {

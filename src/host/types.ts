@@ -21,6 +21,7 @@ import type { McpProblem } from "../mcp/config.ts"
 import type { McpStatus } from "../mcp/manager.ts"
 import type { PermissionGate, PromptRequest } from "../permission/gate.ts"
 import type { PermissionMode } from "../permission/mode.ts"
+import type { PermissionRules } from "../permission/user-rules.ts"
 import type { SkillSet } from "../prompt/skills.ts"
 import type { AccessManager } from "../security/access.ts"
 import type { SshHostAccess } from "../security/ssh-access.ts"
@@ -71,6 +72,12 @@ export interface HostOptions {
   model: { spec: string; ref: ModelRef; info: ModelInfo }
   /** Default: what the configuration remembers, and "auto" without that */
   mode?: PermissionMode
+  /** Refuse whatever the mode would ask about. A host calls default with this "dontAsk" */
+  dontAsk?: boolean
+  /** Nobody can answer a question or approve a call in this run: a pipe, `-p`, CI */
+  unattended?: boolean
+  /** Rules on top of the user's own, e.g. files the host protects. They hold in every mode */
+  permissions?: PermissionRules
   thinking?: boolean
   /** null = send none, even if the configuration remembers one */
   effort?: ReasoningEffort | null
@@ -290,7 +297,13 @@ export interface HostSession {
    * source of truth.
    */
   gate: PermissionGate
-  setMode(mode: PermissionMode): Promise<void>
+  setMode(mode: PermissionMode, options?: { dontAsk?: boolean }): Promise<void>
+  /**
+   * Rules on top of the user's own and those of HostOptions.permissions; they replace the ones
+   * set here before. In force from the next call on. Throws if one can't be read, and then
+   * nothing has changed.
+   */
+  setPermissions(rules: PermissionRules): void
   /** Is extended thinking on right now. Read by `/think` */
   thinking(): boolean
   /** Toggle extended thinking and remember it. Effective next turn — no restart needed */

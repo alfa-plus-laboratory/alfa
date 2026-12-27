@@ -1,8 +1,12 @@
 /**
- * Default permission rules. Layers are last-wins: user configuration and remembered
- * approvals can override these defaults. There is deliberately no separate hard-deny
- * table; exact command-string matches were bypassable and made the advertised modes
- * disagree with the access the user had selected.
+ * Default permission rules. Last match wins, and a remembered approval overrides them. The
+ * rules the user writes are a layer of their own, above all of this (user-rules.ts).
+ *
+ * There is deliberately no hard-deny table; exact command-string matches were bypassable
+ * and made the advertised modes disagree with the access the user had selected.
+ *
+ * Read-only shell commands aren't listed here either. They used to be, by name, and a name
+ * alone let `cat .env`, `git branch -D` and `date 0101…` through; see shell.ts.
  */
 import { match } from "./wildcard.ts"
 
@@ -15,35 +19,6 @@ export interface Rule {
 }
 
 export type Ruleset = Rule[]
-
-/**
- * Side-effect-free read-only commands that, if not allowed, would cause approval
- * fatigue within the first minute.
- *
- * ⚠ The test for getting into this table is "a command **by this name** has no side
- *   effects", not "its common usage has no side effects". Two entries used to be here
- *   and were removed, because they fail that test:
- *
- *     awk    — it is a language. `awk 'BEGIN{system("…")}'` is its normal usage, not a
- *              bypass.
- *     sed -n — GNU sed's `e` command and `s///e` flag **really do execute** (verified),
- *              and `w` really writes files. `-n` only turns off auto-print; it stops
- *              neither.
- *
- *   A few names remain in the table but start other programs when given a certain flag
- *   (find -exec, rg --pre, sort --compress-program …). Removing the name can't fix
- *   those — without those flags they genuinely are read-only commands used every day.
- *   They are blocked by EXEC_FLAGS in scan(): a hit means forceAsk, bypassing the allow
- *   here. **The test lives in two places because one is about the name and the other
- *   about the arguments.**
- */
-const READONLY_BASH = [
-  "ls *", "pwd *", "cat *", "head *", "tail *", "wc *", "file *", "stat *", "which *", "echo *",
-  "date *", "env *", "printenv *", "whoami *", "hostname *", "uname *", "df *", "du *", "tree *",
-  "grep *", "rg *", "find *", "sort *", "uniq *", "diff *", "cmp *", "basename *", "dirname *",
-  "git status *", "git diff *", "git log *", "git show *", "git branch *", "git remote *",
-  "git rev-parse *", "git blame *", "git describe *", "git ls-files *", "git stash list *",
-]
 
 /**
  * The project's own work: build, test, check, format.
@@ -96,6 +71,11 @@ const PROJECT_BASH_EXCEPTIONS = [
   "cargo publish*", "go install*",
 ]
 
+const SOURCE_FILES = [
+  ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs", ".java", ".kt", ".swift", ".rb", ".php", ".cs", ".c", ".h", ".cc", ".cpp", ".hpp",
+  ".scala", ".ex", ".exs", ".vue", ".svelte", ".css", ".scss",
+]
+
 /**
  * The default rules table. Order is priority (later overrides earlier).
  *
@@ -123,6 +103,10 @@ export const DEFAULTS: Ruleset = [
     "*.pem", "*.key", "*.p12", "*.pfx", "*.jks",
     "*id_rsa*", "*id_ed25519*", "*id_ecdsa*", "*id_dsa*",
   ].map((pattern): Rule => ({ permission: "read", pattern, action: "ask" })),
+  // Code that handles secrets isn't one: a search of a repository left out dozens of files.
+  // A script called just `secrets` is where the values themselves are kept, though
+  ...["*secret*", "*credential*"].flatMap((name) => SOURCE_FILES.map((ending): Rule => ({ permission: "read", pattern: `${name}${ending}`, action: "allow" }))),
+  ...["secret", "secrets", "credential", "credentials"].flatMap((name) => [".py", ".js", ".php", ".rb"].flatMap((ending) => ["", "*/"].map((folder): Rule => ({ permission: "read", pattern: `${folder}${name}${ending}`, action: "ask" })))),
   // Template files hold no real values; blocking them is pure harassment
   ...["*.env.example", "*.env.sample", "*.env.template", "*.pem.example"].map(
     (pattern): Rule => ({ permission: "read", pattern, action: "allow" }),
@@ -137,9 +121,8 @@ export const DEFAULTS: Ruleset = [
     (pattern): Rule => ({ permission: "edit", pattern, action: "ask" }),
   ),
 
-  // ── bash: ask by default; read-only commands + the project's own work are allowed ──
+  // ── bash: ask by default; the project's own work is allowed, and what only reads (shell.ts) ──
   { permission: "bash", pattern: "*", action: "ask" },
-  ...READONLY_BASH.map((pattern): Rule => ({ permission: "bash", pattern, action: "allow" })),
   ...PROJECT_BASH.map((pattern): Rule => ({ permission: "bash", pattern, action: "allow" })),
   // last-wins: the lines above allowed whole categories; this pulls the ones among them
   // that reach outside the project back to asking.
@@ -232,12 +215,8 @@ export const DEFAULTS: Ruleset = [
 // ════════════════════════════════════════════════ Evaluation
 
 /**
- * Several rulesets layered in order; **the last matching rule wins**.
- *
- * Why last-wins rather than first-wins / most-specific-wins:
- * user config written later is guaranteed to override the built-in defaults, with no
- * need to understand an implicit notion like "specificity". The cost is that write order
- * within a single ruleset matters — wildcards first, exceptions after.
+ * Several rulesets layered in order; **the last matching rule wins**: wildcards first,
+ * exceptions after, and no implicit notion like "specificity" to understand.
  */
 export function evaluate(permission: string, pattern: string, ...rulesets: Ruleset[]): Action {
   let result: Action | undefined
@@ -249,26 +228,4 @@ export function evaluate(permission: string, pattern: string, ...rulesets: Rules
     }
   }
   return result ?? "ask" // fallback: stay conservative when no rule matches
-}
-
-/**
- * Normalize the config's `{ bash: "ask", read: { "*": "allow", "*.env": "deny" } }` into
- * an ordered Ruleset.
- *
- * ⚠ Preserving order is a hard requirement. The engine hoists numeric keys of JS
- *   objects, so the caller must first get the written order via Object.entries, and
- *   must not stuff it back into an object in some middle layer.
- */
-export function fromConfig(config: Record<string, Action | Record<string, Action>>): Ruleset {
-  const rules: Ruleset = []
-  for (const [permission, value] of Object.entries(config)) {
-    if (typeof value === "string") {
-      rules.push({ permission, pattern: "*", action: value })
-      continue
-    }
-    for (const [pattern, action] of Object.entries(value)) {
-      rules.push({ permission, pattern, action })
-    }
-  }
-  return rules
 }

@@ -1,16 +1,43 @@
-/** Permissions as a host program sets them up, and what is written to disk. */
+/** Permissions as a host program sets them up: rules, nobody to ask, and what is written to disk. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { mkdirSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { stubServer, type StubServer } from "./helpers/cli.ts"
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import type { AskInput } from "../src/tool/types.ts"
+import { stubServer, type StubReply, type StubServer } from "./helpers/cli.ts"
 import { hostBench, type HostBench } from "./helpers/host.ts"
 
-let server: StubServer, bench: HostBench
-beforeEach(() => { server = stubServer(() => ({ text: "done" })); bench = hostBench(server) })
+let server: StubServer, bench: HostBench, reply: (body: any) => StubReply
+beforeEach(() => { reply = () => ({ text: "done" }); server = stubServer((body) => reply(body)); bench = hostBench(server) })
 afterEach(async () => { await bench.close(); await server.stop() })
 
+const bash = (command: string): AskInput => ({ permission: "bash", patterns: [command], metadata: { command, workdir: bench.root, shellPosix: true } })
+const tools = (body: any): string[] => body.tools.map((tool: any) => tool.function.name)
 /** Until a server has read its first line */
 const STARTED = 100
+/** Every file of alfa's own, by name */
+const stored = (): string[] => {
+  const dir = dirname(bench.root)
+  return ["config", "data"].flatMap((name) => (existsSync(join(dir, name)) ? (readdirSync(join(dir, name), { recursive: true }) as string[]) : [])).map((path) => path.split("/").at(-1)!)
+}
+
+test("★ persist: false keeps approvals and path grants out of the user's files", async () => {
+  mkdirSync(join(bench.root, ".alfa"))
+  writeFileSync(join(bench.root, ".alfa", "mcp.json"), JSON.stringify({ servers: { fixture: { command: "sh", args: ["-c", "cat > /dev/null"] } } }))
+  const approve = async (persist: boolean) => {
+    const host = await bench.open({ mode: "default", persist }, { permission: async () => "always" })
+    await host.gate.ask(bash("docker build ."))
+    await host.access.authorize(join(dirname(bench.root), "elsewhere"), bench.root, "read")
+    expect(host.mcpApprove("fixture")).toBe(true)
+    await Bun.sleep(STARTED)
+    // In force for this run all the same
+    expect(host.gate.listApproved().map((rule) => rule.pattern)).toContain("docker build *")
+    await host.close()
+    return stored().filter((name) => /^(?:access-|approvals)/.test(name))
+  }
+  expect(await approve(false)).toEqual([])
+  // The same without it, so that this test can't pass by looking in the wrong place
+  expect((await approve(true)).length).toBe(2)
+})
 
 test("★ the approval of a project's MCP server ends when its command changes", async () => {
   const define = (server: object) => { mkdirSync(join(bench.root, ".alfa"), { recursive: true }); writeFileSync(join(bench.root, ".alfa", "mcp.json"), JSON.stringify({ servers: { db: server } })) }
@@ -37,4 +64,45 @@ test("★ the approval of a project's MCP server ends when its command changes",
       expect(await waiting()).toBe(true)
     }
   } finally { delete process.env["ALFA_TEST_TOKEN"] }
+})
+
+test("a host's rules hold in bypass, for the file tools too, and can be replaced while it runs", async () => {
+  const guarded = join(dirname(bench.root), "host-settings")
+  const host = await bench.open({ mode: "bypass", permissions: { deny: [`Edit(/${guarded}/**)`, "WebFetch"] } })
+  await expect(host.gate.ask(bash(`echo x > ${guarded}/a`))).rejects.toThrow("is set to deny")
+  await expect(host.access.authorize(`${guarded}/a`, bench.root, "write")).rejects.toThrow("is set to deny")
+  await host.access.authorize(`${guarded}/a`, bench.root, "read")
+  await host.gate.ask(bash("mv a b"))
+  host.setPermissions({ deny: ["Bash(mv *)"] })
+  await expect(host.gate.ask(bash("mv a b"))).rejects.toThrow("is set to deny")
+  await expect(host.gate.ask(bash(`echo x > ${guarded}/a`))).rejects.toThrow("is set to deny")
+  await host.runTurn({ text: "hi" })
+  expect(tools(server.requests.at(-1))).not.toContain("webfetch")
+})
+
+test("the user's own rules come from config.json", async () => {
+  await bench.close()
+  bench = hostBench(server, { permissions: { deny: ["Bash(git push *)"] }, permission: "bypass" })
+  const host = await bench.open({ mode: undefined })
+  expect(host.gate.permissionMode).toBe("bypass")
+  await expect(host.gate.ask(bash("git push origin main"))).rejects.toThrow("is set to deny")
+})
+
+test("★ unattended: nothing asks, and the model reads that nobody can answer", async () => {
+  let asked = 0
+  const host = await bench.open({ mode: "default", unattended: true }, { permission: async () => { asked++; return "once" }, ask: async () => { asked++; return { kind: "cancelled" } } })
+  reply = (body) => (body.messages.at(-1).role === "tool" ? { text: "done" } : { tools: [{ name: "bash", args: { command: "docker run x", description: "run it" } }] })
+  await host.runTurn({ text: "go" })
+  const result = server.requests.at(-1).messages.findLast((message: any) => message.role === "tool").content
+  expect(result).toContain("nobody can give it in this run")
+  await expect(host.access.authorize("/etc/hosts", bench.root, "read")).rejects.toThrow("nobody can give it in this run")
+  expect(asked).toBe(0)
+})
+
+test("plan mode is not carried into the next session, the others are", async () => {
+  const host = await bench.open({ mode: "default" })
+  await host.setMode("acceptEdits")
+  await host.setMode("plan")
+  expect(host.gate.permissionMode).toBe("plan")
+  expect(bench.config().permission).toBe("acceptEdits")
 })

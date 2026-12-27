@@ -242,30 +242,70 @@ describe("gate in auto mode", () => {
     expect(prompts).toBe(1)
     await expect(gate.ask(bash("rm -rf e"))).rejects.toThrow("Blocked by the auto-mode classifier")
     answer = "reject"
-    await expect(gate.ask(bash("rm -rf f"))).rejects.toThrow("the user rejected this operation")
+    await expect(gate.ask(bash("rm -rf f"))).rejects.toThrow("the user rejected bash")
     expect(gate.listApproved()).toEqual([])
   })
 
-  test("an allowed action breaks the streak, and failed reviews don't count as blocks", async () => {
-    let failing = false
-    const classifier: Classifier = { id: "flaky", async score(state) { if (failing) throw new Error("down"); return String(state.operation.targets[0]).startsWith("rm") ? scores(1, 3) : scores(0, 0) } }
-    let prompts = 0
-    const gate = new PermissionGate(async () => { prompts++; return "once" }, { auto: createAutoDecider({ root: ROOT, classifier: () => classifier, context: noUser }) })
-    gate.setMode("auto")
+  test("an action the classifier allows breaks the streak", async () => {
+    const classifier = fixed((state) => (String(state.operation.targets[0]).startsWith("rm") ? scores(1, 3) : scores(0, 0)))
+    const { gate, prompts } = autoGate(classifier)
     for (let round = 0; round < 3; round++) {
       await expect(gate.ask(bash("rm -rf a"))).rejects.toThrow("Blocked")
       await expect(gate.ask(bash("rm -rf b"))).rejects.toThrow("Blocked")
       await gate.ask(bash("npm test"))
     }
+    expect(prompts()).toBe(0)
+  })
+
+  // An agent looks at a file or two between its attempts, and the question never came
+  test("★ a call that needed no check doesn't break it", async () => {
+    const { gate, prompts } = autoGate(fixed(scores(1, 3)))
+    for (const name of ["a", "b"]) {
+      await expect(gate.ask(bash(`rm -rf ${name}`))).rejects.toThrow("Blocked")
+      await gate.ask({ permission: "read", patterns: ["src/a.ts"] })
+      await gate.ask(bash("ls -la"))
+    }
+    await gate.ask(bash("rm -rf c"))
+    expect(prompts()).toBe(1)
+  })
+
+  // With a server that never answered, every check failed and nothing asked anybody
+  test("★ after two failed checks in a row the user decides, and a check that works starts the count again", async () => {
+    let failing = true
+    const classifier: Classifier = { id: "flaky", async score() { if (failing) throw new Error("down"); return scores(0, 0) } }
+    const causes: unknown[] = []
+    const gate = new PermissionGate(async (request) => { causes.push(request.cause); return "once" }, { auto: createAutoDecider({ root: ROOT, classifier: () => classifier, context: noUser }) })
+    gate.setMode("auto")
+    await expect(gate.ask(bash("rm -rf a"))).rejects.toThrow("not a risk verdict")
+    await gate.ask(bash("rm -rf a"))
+    expect(causes).toEqual(["auto-failed"])
+    failing = false
+    await gate.ask(bash("npm test"))
     failing = true
-    for (let i = 0; i < 4; i++) await expect(gate.ask(bash("rm -rf c"))).rejects.toThrow("not a risk verdict")
-    expect(prompts).toBe(0)
+    await expect(gate.ask(bash("rm -rf b"))).rejects.toThrow("not a risk verdict")
+    expect(causes).toHaveLength(1)
+  })
+
+  test("where nobody can answer, both are refused and say so", async () => {
+    const broken: Classifier = { id: "llm:test/broken", async score() { throw new Error("down") } }
+    const refused = async (classifier: Classifier, times: number) => {
+      const gate = new PermissionGate(async () => { throw new Error("nobody may be asked") }, { unattended: true, auto: createAutoDecider({ root: ROOT, classifier: () => classifier, context: noUser }) })
+      gate.setMode("auto")
+      let last: unknown
+      for (let i = 0; i < times; i++) last = await gate.ask(bash("rm -rf a")).then(() => undefined, (error: unknown) => error)
+      return last as Error & { who?: string }
+    }
+    for (const [classifier, times] of [[broken, 3], [fixed(scores(0, 3)), 5]] as const) {
+      const error = await refused(classifier, times)
+      expect(error.who).toBe("nobody")
+      expect(error.message).not.toContain("ask the user")
+    }
   })
 
   test("a deny rule holds in auto, before any classifier call", async () => {
     const classifier = fixed(scores(3, 0))
     const { gate } = autoGate(classifier)
-    gate.setUserRules([{ permission: "bash", pattern: "git push*", action: "deny" }])
+    gate.setHostRules({ deny: ["Bash(git push*)"] })
     await expect(gate.ask(bash("git push origin main"))).rejects.toThrow("set to deny")
     expect(classifier.seen).toEqual([])
     expect(gate.disabled("bash")).toBe(false)
@@ -276,7 +316,7 @@ describe("gate in auto mode", () => {
     let on = false, prompts = 0
     const gate = new PermissionGate(async () => { prompts++; return "once" }, { auto: createAutoDecider({ root: ROOT, classifier: () => classifier, context: noUser, enabled: () => on }) })
     gate.setMode("auto")
-    gate.setUserRules([{ permission: "bash", pattern: "git push*", action: "deny" }])
+    gate.setHostRules({ deny: ["Bash(git push*)"] })
     // More than the pause threshold: off must never trip the confirmation box either
     for (let i = 0; i < 5; i++) await gate.ask(bash(`rm -rf dir${i}`))
     await gate.ask({ permission: "webfetch", patterns: ["https://example.com/"] })

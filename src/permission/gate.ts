@@ -1,35 +1,49 @@
 /**
- * The permission gate works off one shared mode. ★ auto is an auto-execute mode the
- * user explicitly chose: the auto decider (permission/auto/) lets basic work through and
- * scores the rest; a block goes back to the agent with the scores, not to a confirmation
- * box. Only default / confirm apply the rest of the rules table.
- * Cancellation always comes first — full trust doesn't mean ignoring a cancel.
- * auto writes no invisible allow rules; on leaving it, the previous rules and grants are
- * back in force immediately.
+ * The permission gate: every tool call with an effect passes through `ask`.
  *
- * ── Two things auto no longer skips (they follow Claude Code's auto mode) ──
- * · A deny rule holds in every mode. auto used to settle before the rules table, so a
- *   deny the user wrote was silently void exactly in the mode where nobody is watching.
- * · Repeated blocks hand the decision back to the user: 3 blocks in a row or 20 in total
- *   and the next blocked action becomes a confirmation box. Without that, an agent that
- *   keeps rephrasing a blocked step spends the session arguing with the classifier and
- *   the user never learns why nothing happens. A review that failed (timeout, provider
- *   error) is not a block and doesn't count.
+ * ── The order, the same in every mode ──
+ *   1. cancelled?            a dead call neither runs nor asks
+ *   2. a deny of the user    refuses, bypass included
+ *   3. plan mode             refuses what could change something
+ *   4. an ask of the user    asks, bypass included
+ *   5. the mode              see mode.ts
+ * Rules come first because a rule that is void in the mode where nobody is watching is worse
+ * than none: auto once settled before the rules were looked at.
+ *
+ * ── When auto hands the decision back ──
+ * After 3 blocks in a row or 20 in total the next blocked action becomes a question. Without
+ * that, an agent that keeps rephrasing a blocked step spends the session arguing with the
+ * classifier and the user never learns why nothing happens. Two failed checks in a row do
+ * the same: with a slow or broken local model nothing could run and nobody was asked.
+ * ★ Only a yes from the classifier or the user ends a row of blocks. A quiet command in
+ *   between proves nothing, and counting it kept the question from ever coming.
+ *
+ * auto and bypass write no grants; on leaving them the previous rules and approvals are back
+ * in force immediately.
  */
-import type { AutoDecider, AutoVerdict } from "./auto/index.ts"
 import { dirname } from "node:path"
+import { uiText } from "../i18n/index.ts"
+import type { Answerer, AskDecision, AskInput, PlanDecision } from "../tool/types.ts"
+import { brief, PermissionDeniedError, unanswered } from "../tool/types.ts"
 import { alwaysPattern } from "./arity.ts"
-import { DEFAULT_MODE, type PermissionMode } from "./mode.ts"
+import { INTERNAL, SEARCH } from "./auto/fastpath.ts"
+import type { AutoDecider, AutoVerdict } from "./auto/index.ts"
+import type { Assessment } from "./auto/policy.ts"
+import { isProtectedPath } from "./auto/protected.ts"
+import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
+import { DEFAULT_MODE, runsFreely, type PermissionMode } from "./mode.ts"
 import { runsProjectScript } from "./routine.ts"
 import { DEFAULTS, evaluate, type Action, type Ruleset } from "./rules.ts"
-import type { Assessment } from "./auto/policy.ts"
-import type { AskDecision, AskInput } from "../tool/types.ts"
-import { PermissionDeniedError } from "../tool/types.ts"
+import { shellView, type ShellView } from "./shell.ts"
+import { parseRules, UserRules, type PermissionRules, type RuleVerdict } from "./user-rules.ts"
 
 export interface PromptRequest {
   permission: string
-  /** `auto`: auto mode paused after repeated classifier blocks (see PermissionGate.askAuto) */
-  cause?: "mode" | "structure" | "rule" | "auto"
+  /**
+   * `auto`: paused after repeated blocks. `auto-failed`: its check gave no answer twice.
+   * `plan`: metadata.plan is to be approved, and plan mode ends with it
+   */
+  cause?: "mode" | "structure" | "rule" | "auto" | "auto-failed" | "plan"
   patterns: string[]
   /**
    * The rules written if the user picks always, computed up front so the UI can show
@@ -42,73 +56,107 @@ export interface PromptRequest {
   metadata?: Record<string, unknown>
   /** Why the ask was triggered (risk markers from the bash statement splitter) */
   reasons?: string[]
+  /** The user's own rule that wants this asked, as written */
+  rule?: string
   /**
    * Which tool call this ask belongs to. The UI uses it to draw the outcome back onto
    * that card; see AskInput.callID
    */
   callID?: string
   /**
-   * What this ask dies with. See AskInput.signal — a question coming from the background
+   * What this ask dies with. See AskInput.signal: a question coming from the background
    * shouldn't hang off the user's turn
    */
   signal?: AbortSignal
 }
 
+/**
+ * ⚠ Throws PermissionDeniedError where nobody can answer, or to hand over what the user said
+ *   along with a no.
+ */
 export type PromptFn = (request: PromptRequest) => Promise<AskDecision>
 
 export interface GateOptions {
   /** auto mode's decision. Left unwired, auto blocks everything it would have scored */
   auto?: AutoDecider
-  /** Workspace root. Used to judge "is this script in the project"; see routine.ts */
+  /** Workspace root. Paths in rules and scripts of the project are judged against it */
   root?: string
+  /** The user's rules: from the configuration, and what the host gave at the start */
+  rules?: readonly PermissionRules[]
+  /** Nobody can answer a question in this run, so whatever would ask is refused */
+  unattended?: boolean
+  /** Files outside the workspace a shell command shows. Left unwired, they are not looked at */
+  outsideReads?: {
+    open(path: string): boolean
+    /** Throws when the user declines */
+    ask(path: string, input: AskInput): Promise<void>
+  }
   /**
    * The user picked always; store these. Left unwired, they only last for this process.
    *
    * Where and how they are stored is not the gate's concern (see
-   * permission/approvals.ts) — its only job is to speak up at the moment something
-   * should be remembered. That is why tests can stay off the filesystem entirely.
+   * permission/approvals.ts). That is why tests can stay off the filesystem entirely.
    */
   remember?(rules: Ruleset): void
 }
 
 export class PermissionGate {
+  /** What holds from the start, and what a host set since */
+  private readonly fixedRules: PermissionRules[]
+  private rules: UserRules
   /**
-   * Rules from user config: the layer between DEFAULTS and the always rules in evaluate.
-   * Only tests call setUserRules — config.json has no rules field — so in the app this
-   * stays empty
+   * ⚠ Which tools the model sees is settled by the rules of the start. The tool list is the
+   *   first thing in every request, so a change in it costs the whole prompt cache; a rule
+   *   that comes later still refuses the calls.
    */
-  private userRules: Ruleset = []
-  /**
-   * The always rules in effect. One copy in-process, also persisted via
-   * options.remember.
-   *
-   * ⚠ It is the **last** ruleset passed to evaluate, so it can override DEFAULTS.
-   */
+  private readonly visibility: UserRules
+  /** The always rules in effect; also persisted via options.remember */
   private approved: Ruleset = []
   private sessionApproved: Ruleset = []
   private mode: PermissionMode = DEFAULT_MODE
-  private readonly options: GateOptions
+  private refuseInsteadOfAsk = false
+  /** Where an approved plan leads back to */
+  private beforePlan: { mode: PermissionMode; dontAsk: boolean } = { mode: DEFAULT_MODE, dontAsk: false }
+  private readonly root: string
 
   constructor(
-    private prompt: PromptFn,
-    options: GateOptions = {},
+    private readonly prompt: PromptFn,
+    private readonly options: GateOptions = {},
   ) {
-    this.options = options
+    this.root = options.root ?? process.cwd()
+    this.fixedRules = [...(options.rules ?? [])]
+    this.rules = this.visibility = new UserRules(this.fixedRules.flatMap(parseRules), this.root)
   }
 
-  setUserRules(rules: Ruleset): void {
-    this.userRules = rules
+  /**
+   * Rules from a host program, in addition to those of the start. Replaces the ones set this
+   * way before. @throws Error naming the rule that can't be read; nothing changes then
+   */
+  setHostRules(rules: PermissionRules): void {
+    this.rules = new UserRules([...this.fixedRules, rules].flatMap(parseRules), this.root)
   }
 
   get permissionMode(): PermissionMode {
     return this.mode
   }
 
-  setMode(mode: PermissionMode): void {
+  /** Whatever would ask is refused instead */
+  get dontAsk(): boolean {
+    return this.refuseInsteadOfAsk
+  }
+
+  /** Is there anybody to put a question to? */
+  get canAsk(): boolean {
+    return !this.options.unattended && !this.refuseInsteadOfAsk
+  }
+
+  setMode(mode: PermissionMode, options: { dontAsk?: boolean } = {}): void {
+    if (mode === "plan" && this.mode !== "plan") this.beforePlan = { mode: this.mode, dontAsk: this.refuseInsteadOfAsk }
     // A fresh run of auto starts with a clean count; blocks from an earlier one say
     // nothing about this one
-    if (mode === "auto" && this.mode !== "auto") this.blocks = { consecutive: 0, total: 0 }
+    if (mode === "auto" && this.mode !== "auto") { this.blocks = { consecutive: 0, total: 0 }; this.failures = 0 }
     this.mode = mode
+    this.refuseInsteadOfAsk = options.dontAsk === true
   }
 
   /** The always rules currently in effect, for the UI / debugging. */
@@ -117,9 +165,8 @@ export class PermissionGate {
   }
 
   /**
-   * Load back the always rules saved last time. **Only allow is accepted** — nothing
-   * else belongs in the store, and anything else there is treated as absent: a deny read
-   * from a file would silently change the gate's verdicts, and the user would have no
+   * Load back the always rules saved last time. **Only allow is accepted**: a deny read
+   * from that file would silently change the gate's verdicts, and the user would have no
    * way at all to tell where it came from.
    */
   restoreApproved(rules: Ruleset): void {
@@ -127,7 +174,7 @@ export class PermissionGate {
   }
 
   /**
-   * The user said stop remembering. The persisted copy is cleared by the caller — the
+   * The user said stop remembering. The persisted copy is cleared by the caller; the
    * gate doesn't know about files.
    */
   forgetApproved(): number {
@@ -139,204 +186,347 @@ export class PermissionGate {
 
   clearSession(): void { this.sessionApproved = [] }
 
-  private queue: Promise<void> = Promise.resolve()
+  /** A tool that is denied outright, or that asks where nobody answers, isn't shown to the model */
+  disabled(toolID: string): boolean {
+    return this.visibility.denies(toolID) || (this.options.unattended === true && (toolID === "ask" || toolID === "exit_plan"))
+  }
 
-  /** Classifier blocks in this run of auto; see the file header */
-  private blocks = { consecutive: 0, total: 0 }
+  // ─────────────────────────────────────────── for tools that reach files themselves
 
   /**
-   * ★ What gets queued is the re-evaluation, not a precomputed ask; an earlier
-   * session/always must be able to cancel out duplicate approvals queued behind it.
+   * What the user's rules and plan mode say about a path before anybody is asked to open it.
+   * @param owner The subagent that wants it, if one does
+   * @throws PermissionDeniedError for a deny, or a write in plan mode
    */
+  checkFile(path: string, mode: "read" | "write", owner?: string): "allow" | undefined {
+    const verdict = this.rules.file(path, mode)
+    if (verdict?.action === "deny") throw deniedByRule(verdict)
+    if (this.mode === "plan" && mode === "write") throw deniedByPlan("edit", path, this.answers(owner))
+    return verdict?.action === "allow" ? "allow" : undefined
+  }
+
+  /** May a search show this file without asking? See ToolContext.mayRead */
+  mayRead(path: string): boolean {
+    const verdict = this.rules.file(path, "read")
+    if (verdict) return verdict.action === "allow"
+    return !isSecretPath(path, this.root)
+  }
+
+  // ─────────────────────────────────────────── the decision
+
+  private queue: Promise<void> = Promise.resolve()
+
+  /** Classifier blocks in this run of auto, and checks that failed in a row; see the header */
+  private blocks = { consecutive: 0, total: 0 }
+  private failures = 0
+
   ask(input: AskInput): Promise<void> {
-    // ★ auto skips the queue. The queue exists so confirmation boxes appear one at a
-    //   time; auto shows one only when it pauses (fallBack, which queues just that box),
-    //   and queueing its decisions made every parallel tool call and every background
-    //   subagent wait on each other's classifier round trips
-    if (this.mode === "auto") return this.askAuto(input)
-    const pending = this.queue.then(() => this.askNow(input))
+    // ★ The queue exists so confirmation boxes appear one at a time. These modes show one
+    //   only now and then (askUser queues just that box), and queueing their decisions made
+    //   every parallel tool call wait on each other's classifier round trips
+    if (runsFreely(this.mode) || this.mode === "plan") return this.decide(input, false)
+    // ★ What gets queued is the evaluation, not a precomputed question; an earlier
+    //   session/always must be able to cancel out duplicate approvals queued behind it
+    const pending = this.queue.then(() => this.decide(input, true))
     this.queue = pending.catch(() => {})
     return pending
   }
 
-  /** @param queued Already running inside the queue (reached through askNow) */
-  private async askAuto(input: AskInput, queued = false): Promise<void> {
-    if (input.signal?.aborted) throw new PermissionDeniedError(input.permission, input.patterns[0] ?? "", "Cancelled while waiting for permission")
-    this.denyByRule(input)
-    let verdict: AutoVerdict = { allow: false, failed: true, message: "The auto-mode classifier is not available. This is not a risk verdict; tell the user." }
-    try { verdict = await this.options.auto?.(input) ?? verdict } catch {}
-    if (input.signal?.aborted) throw new PermissionDeniedError(input.permission, input.patterns[0] ?? "", "Cancelled during auto review")
-    // Left auto while it was being scored: that verdict belongs to a mode no longer in
-    // force. ⚠ From inside the queue it must re-decide in place — queueing again would
-    // wait on itself forever
-    if (this.mode !== "auto") return queued ? this.askNow(input) : this.ask(input)
-    if (verdict.allow) {
-      this.blocks.consecutive = 0
+  /** @param queued Already running inside the queue. ⚠ Queueing again would wait on itself forever */
+  private async decide(input: AskInput, queued: boolean): Promise<void> {
+    if (input.signal?.aborted) throw cancelled(input, "Cancelled while waiting for permission")
+    const verdict = this.rules.decide(input)
+    if (verdict?.action === "deny") throw deniedByRule(verdict)
+    const allowed = verdict?.action === "allow"
+    const inPlan = this.mode === "plan" ? this.inPlan(input, allowed) : undefined
+    if (inPlan === "refuse") throw deniedByPlan(input.permission, input.patterns[0] ?? "", this.answerer(input))
+    if (verdict?.action === "ask") {
+      await this.askUser(input, { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict)] }, queued)
       return
     }
-    if (verdict.failed) throw new PermissionDeniedError(input.permission, input.patterns[0] ?? "", verdict.message)
-    this.blocks.consecutive++
-    this.blocks.total++
-    if (this.blocks.consecutive < MAX_CONSECUTIVE_BLOCKS && this.blocks.total < MAX_TOTAL_BLOCKS) {
-      throw new PermissionDeniedError(input.permission, input.patterns[0] ?? "", verdict.message)
+    if (!verdict && runsFreely(this.mode) && this.unreadable(input)) {
+      await this.askUser(input, { cause: "structure", reasons: this.reasons(input) }, queued,
+        "Its parts could not be told apart, so the user's rules could not be checked; write it as simple commands.")
+      return
     }
-    return this.fallBack(input, verdict, queued)
+    switch (this.mode) {
+      case "bypass":
+        return
+      case "auto":
+        if (!allowed) await this.auto(input, queued)
+        return
+      case "plan":
+        if (inPlan === "ask") await this.askUser(input, { cause: "rule" }, queued)
+        return
+      default:
+        await this.ordinary(input, allowed, queued)
+    }
   }
 
-  /**
-   * Auto mode paused: this one blocked action goes to the user. Approving it resumes auto
-   * (the count that tripped starts over); rejecting it is an ordinary rejection. No grant
-   * is written either way, so nothing outlives the answer. A host with nobody to ask
-   * rejects, and the agent carries on without the action.
-   */
-  private async fallBack(input: AskInput, verdict: AutoVerdict, queued: boolean): Promise<void> {
-    const request: PromptRequest = {
-      permission: input.permission,
-      patterns: input.patterns,
-      alwaysPatterns: [],
-      forbidAlways: true,
-      cause: "auto",
-      metadata: input.metadata,
-      reasons: verdict.assessment ? [scoreLine(verdict.assessment)] : [],
-      ...(input.callID ? { callID: input.callID } : {}),
-      ...(input.signal ? { signal: input.signal } : {}),
+  /** The user's rules are about single commands and files; a line that can't be read hides them */
+  private unreadable(input: AskInput): boolean {
+    if (input.permission !== "bash" || !this.rules.restrictsShell()) return false
+    const view = shellView(input, this.root)
+    return view !== undefined && !(view.posix && view.scan.complete)
+  }
+
+  private inPlan(input: AskInput, allowed: boolean): "run" | "ask" | "refuse" {
+    const { permission, metadata } = input
+    if (permission === "memory") return metadata?.["action"] === "list" ? "run" : "refuse"
+    if (INTERNAL.has(permission) || SEARCH.has(permission)) return "run"
+    if (permission === "bash") {
+      const view = shellView(input, this.root)
+      return view?.quiet && !view.creates ? (this.opensOutside(view) ? "ask" : "run") : "refuse"
     }
-    const asked = queued ? this.prompt(request) : this.queue.then(() => this.prompt(request))
-    if (!queued) this.queue = asked.then(() => {}, () => {})
-    const decision = await asked
-    if (decision === "reject" || input.signal?.aborted) {
-      throw new PermissionDeniedError(
-        input.permission,
-        input.patterns[0] ?? "",
-        "Auto mode paused after repeated classifier blocks, and the user rejected this operation when asked. Do not retry it; ask the user what they want instead.",
-      )
+    if (permission === "edit") return "refuse"
+    // Reading changes nothing. A secret or the network is still the user's decision
+    if (permission === "read" || permission === "webfetch" || permission === "websearch") return allowed || this.byDefault(input) ? "run" : "ask"
+    // Looking up the configuration of a host. The connection itself asks elsewhere
+    if (permission === "ssh") return metadata?.["action"] === "inspect" ? "run" : "refuse"
+    return allowed ? "run" : "refuse"
+  }
+
+  /** confirm, default and acceptEdits */
+  private async ordinary(input: AskInput, allowed: boolean, queued: boolean): Promise<void> {
+    // ★ Except the ask tool. Its only effect is a question to the user, so confirming it
+    //   first asked "may I ask you something?", and answering the question is the consent
+    const everything = this.mode === "confirm" && input.permission !== "ask"
+    // Asks for the host by itself, once per session (security/ssh-access.ts)
+    if (input.permission === "ssh") return
+    if (!everything && (allowed || this.byDefault(input))) return
+
+    const always = input.patterns.map((pattern) => narrowAlways(input.permission, pattern))
+    const decision = await this.askUser(input, {
+      alwaysPatterns: always,
+      // ⚠ A line that asks for its structure asks again next time, whatever was remembered.
+      //   Offering "always" there promised something that didn't happen
+      forbidAlways: everything || (input.forbidAlways ?? false) || input.force === true || this.writesProtected(input),
+      cause: everything ? "mode" : input.force ? "structure" : "rule",
+      reasons: this.reasons(input),
+    }, queued)
+    if (decision !== "always" && decision !== "session") return
+    const added: Ruleset = always.map((pattern) => ({ permission: input.permission, pattern, action: "allow" as Action }))
+    if (decision === "session") { this.sessionApproved.push(...added); return }
+    this.approved.push(...added)
+    // Persisting comes **after adding to memory**: if it can't be stored, this one is still
+    // allowed as usual and just gets asked again next time
+    this.options.remember?.(added)
+  }
+
+  /** What default and acceptEdits let run: the rule table, and one definition each of "only looks" and "protected" */
+  private byDefault(input: AskInput): boolean {
+    const { permission } = input
+    if (permission === "bash") return this.shellByDefault(input)
+    if (input.force) return false
+    return input.patterns.every((pattern) => {
+      if (this.isApproved(permission, pattern)) return true
+      if (permission === "read") return !isSecretPath(pattern, this.root)
+      if (permission !== "edit") return evaluate(permission, pattern, DEFAULTS) === "allow"
+      if (isProtectedPath(pattern, this.root)) return false
+      return this.mode === "acceptEdits" || (evaluate(permission, pattern, DEFAULTS) === "allow" && !isSecretPath(pattern, this.root))
+    })
+  }
+
+  private shellByDefault(input: AskInput): boolean {
+    const view = shellView(input, this.root)
+    if (view?.quiet && !this.opensOutside(view)) return true
+    // The danger isn't in a command's name then, it's in the structure around it
+    if (input.force || this.writesProtected(input)) return false
+    const workdir = input.metadata?.["workdir"]
+    return input.patterns.every((pattern) =>
+      this.isApproved("bash", pattern) ||
+      evaluate("bash", pattern, DEFAULTS) === "allow" ||
+      (view?.commands.some((each) => each.quiet && each.command.raw === pattern) && !this.opensOutside(view)) ||
+      // "Is the file this command runs inside the project" is a question one statSync
+      // answers, whereas "read a script and predict whether it's dangerous" is not
+      (typeof workdir === "string" && this.options.root !== undefined && runsProjectScript({ command: pattern, workdir, root: this.root })))
+  }
+
+  /** `cp x .git/hooks/pre-commit`: a yes to `cp *` was given for other files */
+  private writesProtected(input: AskInput): boolean {
+    if (input.permission !== "bash") return false
+    return shellView(input, this.root)?.commands.some((each) => each.writes.some((path) => isProtectedPath(path, this.root))) ?? false
+  }
+
+  private isApproved(permission: string, pattern: string): boolean {
+    const known = [...this.approved, ...this.sessionApproved]
+    return known.length > 0 && evaluate(permission, pattern, [{ permission: "*", pattern: "*", action: "ask" }], known) === "allow"
+  }
+
+  /** Does it show files the user hasn't opened? The file tools ask about those too */
+  private opensOutside(view: ShellView): boolean {
+    const reads = this.options.outsideReads
+    return reads !== undefined && view.outside.some((path) => !reads.open(path))
+  }
+
+  // ─────────────────────────────────────────── auto
+
+  private async auto(input: AskInput, queued: boolean): Promise<void> {
+    const view = input.permission === "bash" ? shellView(input, this.root) : undefined
+    if (view?.quiet) for (const path of view.outside) {
+      if (this.options.outsideReads?.open(path) === false) await this.options.outsideReads.ask(path, input)
     }
+    const who = this.answerer(input)
+    let verdict: AutoVerdict = { allow: false, failed: true, why: "it is not available", message: "Blocked for now: the auto-mode classifier is not available. It did not run. This is not a risk verdict; tell the user." }
+    try { verdict = await this.options.auto?.(input, who) ?? verdict } catch {}
+    if (input.signal?.aborted) throw cancelled(input, "Cancelled during auto review")
+    // Left auto while it was being scored: that verdict belongs to a mode no longer in force
+    if (this.mode !== "auto") return queued ? this.decide(input, true) : this.ask(input)
+    if (verdict.allow) {
+      // Without scores it was no approval: the fast path, or the classifier is switched off
+      if (verdict.assessment) { this.blocks.consecutive = 0; this.failures = 0 }
+      return
+    }
+    const refusal = new PermissionDeniedError(input.permission, input.patterns[0] ?? "", verdict.message, { who })
+    if (verdict.failed) {
+      if (++this.failures < MAX_FAILURES) throw refusal
+      await this.askUser(input, { cause: "auto-failed", reasons: verdict.why ? [verdict.why] : [] }, queued, `The automatic check failed twice (${verdict.why ?? "no answer"}).`)
+      return
+    }
+    this.failures = 0
+    this.blocks.consecutive++
+    this.blocks.total++
+    if ((this.blocks.consecutive < MAX_CONSECUTIVE_BLOCKS && this.blocks.total < MAX_TOTAL_BLOCKS) || !this.canAsk) throw refusal
+    // This one blocked action goes to the user. Approving it resumes auto (the count that
+    // tripped starts over); no grant is written, so nothing outlives the answer
+    await this.askUser(input, { cause: "auto", reasons: verdict.assessment ? [scoreLine(verdict.assessment)] : [] }, queued)
     this.blocks.consecutive = 0
     if (this.blocks.total >= MAX_TOTAL_BLOCKS) this.blocks.total = 0
   }
 
-  /** A deny rule holds in every mode; see the file header */
-  private denyByRule(input: AskInput): void {
-    const denied = input.patterns.find((pattern) =>
-      evaluate(input.permission, pattern, DEFAULTS, this.userRules, this.approved, this.sessionApproved) === "deny")
-    if (denied === undefined) return
-    throw new PermissionDeniedError(
-      input.permission,
-      denied,
-      `Permission denied by rule: ${input.permission} on "${denied}" is set to deny. ` +
-        `Do not retry; tell the user what you wanted to do and why.`,
-    )
+  // ─────────────────────────────────────────── plan
+
+  /**
+   * Show the plan; a yes ends plan mode and brings back the mode before it.
+   *
+   * A host may switch the mode itself together with its yes, and then that one stands.
+   */
+  async exitPlan(plan: string, call: { callID?: string; signal?: AbortSignal } = {}): Promise<PlanDecision> {
+    if (this.mode !== "plan") return { kind: "off" }
+    const input: AskInput = { permission: "exit_plan", patterns: [plan.trim().split("\n")[0] ?? ""], metadata: { plan }, ...call }
+    try {
+      await this.askUser(input, { cause: "plan" }, false)
+    } catch (error) {
+      if (!(error instanceof PermissionDeniedError) || error.who === "nobody" || call.signal?.aborted) throw error
+      return { kind: "rejected", ...(error.comment ? { comment: error.comment } : {}) }
+    }
+    if (this.permissionMode === "plan") this.setMode(this.beforePlan.mode, { dontAsk: this.beforePlan.dontAsk })
+    return { kind: "approved", mode: this.mode }
   }
 
-  private async askNow(input: AskInput): Promise<void> {
-    if (input.signal?.aborted) throw new PermissionDeniedError(input.permission, input.patterns[0] ?? "", "Cancelled while waiting for permission")
-    // Queued under default/confirm, reached after the user switched to auto
-    if (this.mode === "auto") return this.askAuto(input, true)
-    // ── 1. Evaluate each pattern ──
-    this.denyByRule(input)
-    const decisions = input.patterns.map((pattern) => ({
-      pattern,
-      action: evaluate(input.permission, pattern, DEFAULTS, this.userRules, this.approved, this.sessionApproved),
-    }))
+  // ─────────────────────────────────────────── asking
 
-    // force: ask even when the rules say allow. The danger isn't in the command name,
-    // it's in the structure around it (pipes / subshells / privilege escalation). Note
-    // force only turns allow→ask; deny has already short-circuited above.
-    // confirm mode works the same way — it pulls every decision still standing back in
-    // to be asked.
-    // ★ Except the ask tool. Its only effect is a question to the user, so confirming it
-    //   first asked "may I ask you something?" — a card whose one line was `*` — before
-    //   the question itself, and answering the question already is the consent. Only
-    //   confirm's blanket pull skips it: a user rule of ask or deny for it still holds
-    //   (deny above, ask through needsAsk below).
-    const askAll = input.force === true || this.mode === "confirm" && input.permission !== "ask"
-    const needsAsk = askAll ? decisions : decisions.filter((d) => d.action === "ask")
-    if (needsAsk.length === 0) return
-
-    // ── 2. The deterministic tier: the project's own scripts, run in the project ──
-    //
-    // Placed before the question to the user, and it **checks the filesystem**. See
-    // routine.ts: "is the file this command runs inside the project" is a question one
-    // statSync answers, whereas "read a script and predict whether it's dangerous" is not.
-    // The user is kept for what genuinely can't be settled.
-    //
-    // Note it comes after askAll: force (subshell / redirect / privilege escalation /
-    // network egress) and confirm mode both override it — the danger isn't in the
-    // command name, it's in the structure around it.
-    if (!askAll && input.permission === "bash" && this.routine(input, needsAsk)) return
-
-    // ── 3. Assemble the question ──
-    const alwaysPatterns = input.patterns.map((p) => narrowAlways(input.permission, p))
-    const request: PromptRequest = {
-      permission: input.permission,
-      patterns: input.patterns,
-      alwaysPatterns,
-      forbidAlways: this.mode === "confirm" || (input.forbidAlways ?? false),
-      cause: this.mode === "confirm" ? "mode" : input.force ? "structure" : "rule",
-      metadata: input.metadata,
-      reasons: (input.metadata?.["reasons"] as string[] | undefined) ?? undefined,
-      ...(input.callID ? { callID: input.callID } : {}),
-      ...(input.signal ? { signal: input.signal } : {}),
-    }
-
-    // ── 5. Ask ──
-    const decision = await this.prompt(request)
-
-    if (decision === "reject" || input.signal?.aborted) {
-      throw new PermissionDeniedError(input.permission, needsAsk[0]!.pattern)
-    }
-    if ((decision === "always" || decision === "session") && !request.forbidAlways) {
-      const added: Ruleset = alwaysPatterns.map((pattern) => ({
-        permission: input.permission,
-        pattern,
-        action: "allow" as Action,
-      }))
-      if (decision === "always") this.approved.push(...added)
-      else this.sessionApproved.push(...added)
-      // Persisting comes **after adding to memory**: if it can't be stored (read-only
-      // data directory), this one is still allowed as usual and just gets asked again
-      // next time — rather than throwing away the decision the user just made because a
-      // file couldn't be written
-      if (decision === "always") this.options.remember?.(added)
-    }
-  }
-
-  /** Whether every subcommand in this batch is just "running the project's own script". */
-  private routine(input: AskInput, needsAsk: Array<{ pattern: string }>): boolean {
-    const root = this.options.root
-    if (!root) return false
-    const workdir = input.metadata?.["workdir"]
-    if (typeof workdir !== "string" || workdir.length === 0) return false
-    // If one segment isn't, the whole thing isn't allowed — when a command has something
-    // else mixed in, what gets allowed is the whole command
-    return needsAsk.every((d) => runsProjectScript({ command: d.pattern, workdir, root }))
+  /**
+   * One question that isn't about a tool call of ours: a path outside the workspace, an SSH
+   * host. Refuses where nobody can answer; otherwise the front end's answer as it is.
+   */
+  readonly put: PromptFn = async (request) => {
+    if (!this.canAsk) throw new PermissionDeniedError(request.permission, request.patterns[0] ?? "", undefined, { who: "nobody" })
+    return this.prompt(request)
   }
 
   /**
-   * Tool-visibility pruning: if a tool is denied outright, don't send it to the model —
-   * that saves the wasted turns of the model going "call → denied → rephrase and call
-   * again".
+   * @param why For the model, if nobody can answer
+   * @returns "once", "session" or "always". A no throws
    */
-  disabled(toolID: string): boolean {
-    return evaluate(toolID, "*", DEFAULTS, this.userRules, this.approved, this.sessionApproved) === "deny"
+  private async askUser(input: AskInput, request: Partial<PromptRequest>, queued: boolean, why?: string): Promise<AskDecision> {
+    const pattern = input.patterns[0] ?? "", who = this.answerer(input)
+    if (!this.canAsk) throw new PermissionDeniedError(input.permission, pattern, unanswered(input.permission, pattern, why), { who: "nobody" })
+    const show = async (): Promise<AskDecision> => {
+      if (input.signal?.aborted) return "reject"
+      return this.prompt({
+        permission: input.permission,
+        patterns: input.patterns,
+        alwaysPatterns: [],
+        forbidAlways: true,
+        metadata: input.metadata,
+        ...(input.callID ? { callID: input.callID } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+        ...request,
+      })
+    }
+    const asked = queued ? show() : this.queue.then(show)
+    if (!queued) this.queue = asked.then(() => {}, () => {})
+    let decision: AskDecision, comment: string | undefined
+    try {
+      decision = await asked
+    } catch (error) {
+      // A no with a comment. Nobody there, or a front end that failed, is passed on
+      if (!(error instanceof PermissionDeniedError) || error.comment === undefined) throw error
+      decision = "reject"
+      comment = error.comment
+    }
+    if (decision === "reject" || input.signal?.aborted) {
+      const reason = request.cause === "auto" ? pausedAndRejected(input.permission, pattern) : undefined
+      throw new PermissionDeniedError(input.permission, pattern, reason, { who, ...(comment ? { comment } : {}) })
+    }
+    // Forbidden means not offered; an answer that says so anyway counts for this call
+    return request.forbidAlways === false ? decision : "once"
+  }
+
+  private answerer(input: AskInput): Answerer {
+    return this.answers(input.metadata?.["job"])
+  }
+
+  private answers(owner: unknown): Answerer {
+    if (!this.canAsk) return "nobody"
+    return typeof owner === "string" ? "main" : "user"
+  }
+
+  private reasons(input: AskInput): string[] | undefined {
+    return input.metadata?.["reasons"] as string[] | undefined
   }
 }
 
 /** Claude Code's thresholds; not configurable there either */
 const MAX_CONSECUTIVE_BLOCKS = 3
 const MAX_TOTAL_BLOCKS = 20
+/** The first failure says "retry once", so this is the one after the retry */
+const MAX_FAILURES = 2
 
 /** The scores behind a block, for the confirmation box. Dimension names and numbers are data */
 function scoreLine(a: Assessment): string {
   return `intent ${a.intent} · harm ${a.harm} · reach ${a.reach} · leak ${a.leak}`
 }
 
+function byRule({ rule }: RuleVerdict): string {
+  return uiText(`your rule asks for this: ${rule.text}`, `你的规则要求先询问：${rule.text}`, `あなたのルールにより確認します：${rule.text}`)
+}
+
+function cancelled(input: AskInput, reason: string): PermissionDeniedError {
+  return new PermissionDeniedError(input.permission, input.patterns[0] ?? "", reason)
+}
+
+function deniedByRule({ permission, target }: RuleVerdict): PermissionDeniedError {
+  return new PermissionDeniedError(permission, target,
+    `Permission denied by rule: ${permission} on "${brief(target)}" is set to deny. It did not run, and a second try gives the same result. ` +
+      "Do not get the same effect another way. Go on without it, and say what you wanted to do and why.")
+}
+
+function deniedByPlan(permission: string, target: string, who: Answerer): PermissionDeniedError {
+  return new PermissionDeniedError(permission, target,
+    `Permission denied: plan mode is on, and ${permission} on "${brief(target)}" could change something. It did not run. ` +
+      `Go on with reading and searching. ${AFTER_PLANNING[who]}`, { who })
+}
+
+/** Only the main agent has exit_plan, and only where somebody can approve */
+const AFTER_PLANNING: Record<Answerer, string> = {
+  user: "When you know what to do, call `exit_plan` with the plan.",
+  main: "Put what should be changed into your report.",
+  nobody: "When you know what to do, give the plan as your answer.",
+}
+
+function pausedAndRejected(permission: string, target: string): string {
+  return `Permission denied: the user rejected ${permission} on "${brief(target)}". alfa asked them because several calls in a row were blocked. It did not run. ` +
+    "Do not retry it or get the same effect another way. Go on with what does not need it, or ask the user what they want instead."
+}
+
 /**
  * Narrow the scope of always.
  *
- * In opencode, always is `*` across the board — one click opens that permission up
- * completely for the rest of the process. Acceptable for read, dangerous for edit
- * (together with webfetch it is a complete data-exfiltration channel).
+ * In opencode, always is `*` across the board: one click opens that permission up
+ * completely. Dangerous for edit, and for MCP, where a yes to one tool was a yes to every
+ * tool of every server.
  *
  * ⚠ Mind the wildcard semantics: in this implementation `*` is `.*` and **crosses
  *   `/`**. So `src/foo/*` in fact also matches `src/foo/a/b/c.ts`. That's wider than
@@ -344,9 +534,12 @@ function scoreLine(a: Assessment): string {
  */
 export function narrowAlways(permission: string, pattern: string): string {
   switch (permission) {
+    case "read":
+      // Only secrets are asked about, and a yes to one isn't a yes to all of them
+      return hasSecretName(pattern) ? pattern : "*"
     case "edit":
     case "write":
-      // Narrow to the directory the file is in
+      if (hasSecretName(pattern) || isProtectedPath(pattern, "/") || dirname(pattern) === ".") return pattern
       return dirname(pattern) + "/*"
     case "bash":
       // Reduce to a command prefix via the arity dictionary:
@@ -354,9 +547,12 @@ export function narrowAlways(permission: string, pattern: string): string {
       return alwaysPattern(pattern.trim().split(/\s+/))
     case "webfetch":
       // Narrow to one origin. Storing the whole URL is as good as storing nothing (the
-      // next page asks again), while `*` means "go anywhere from now on" — what the
+      // next page asks again), while `*` means "go anywhere from now on"; what the
       // user nodded to was "this site is fine to look at", not "the whole web is open"
       return webOrigin(pattern)
+    case "mcp":
+    case "extension":
+      return pattern
     default:
       return "*"
   }

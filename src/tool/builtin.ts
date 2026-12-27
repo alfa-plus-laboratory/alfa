@@ -13,6 +13,7 @@ import { ApplyPatchTool } from "./apply-patch.ts"
 import { BashTool } from "./bash.ts"
 import { ContextTool } from "./context-window.ts"
 import { EditTool } from "./edit.ts"
+import { ExitPlanTool } from "./exit-plan.ts"
 import { GlobTool } from "./glob.ts"
 import { GrepTool } from "./grep.ts"
 import { JobTool } from "./job.ts"
@@ -47,6 +48,8 @@ export function registerBuiltins(registry: ToolRegistry): ToolRegistry {
     .register(TaskTool)
     // Stop at a fork in the road and ask. See tool/ask.ts
     .register(AskTool)
+    // Ends plan mode with the user's yes. See tool/exit-plan.ts
+    .register(ExitPlanTool)
     // Talk to a subagent, the dispatching agent, or another live session. See
     // tool/message.ts
     .register(MessageTool)
