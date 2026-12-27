@@ -10,6 +10,7 @@
  *   explanation of the very syntax, and running it would let a file give orders.
  */
 import type { ToolDef } from "../tool/types.ts"
+import type { LLMRequest } from "./types.ts"
 import { coerceArguments, parseArguments, resolveToolName, schemaOf } from "./tool-call.ts"
 
 export interface LeakedCall {
@@ -31,23 +32,32 @@ export interface LeakedCalls {
 
 interface Found { from: number; to: number; name: string; input: Record<string, unknown> | undefined }
 
-/** undefined = there is no tool call in it */
-export function findLeakedCalls(reply: { text: string; thinking?: string }, tools: readonly ToolDef<any>[]): LeakedCalls | undefined {
-  const inText = find(reply.text, tools)
+/**
+ * undefined = there is no tool call in it
+ *
+ * @param redirect as in the request: a call of a tool that is only reachable through another
+ */
+export function findLeakedCalls(reply: { text: string; thinking?: string }, tools: readonly ToolDef<any>[], redirect?: LLMRequest["redirectTool"]): LeakedCalls | undefined {
+  const inText = find(reply.text, tools, redirect)
   if (inText.calls.length > 0) return { ...inText, inThinking: false }
-  const inThinking = find(reply.thinking ?? "", tools)
+  const inThinking = find(reply.thinking ?? "", tools, redirect)
   return inThinking.calls.length > 0 ? { calls: inThinking.calls, alone: false, inThinking: true } : undefined
 }
 
-function find(text: string, tools: readonly ToolDef<any>[]): { calls: LeakedCall[]; alone: boolean } {
+function find(text: string, tools: readonly ToolDef<any>[], redirect: LLMRequest["redirectTool"]): { calls: LeakedCall[]; alone: boolean } {
   const names = tools.map((one) => one.id)
   const calls: LeakedCall[] = []
   let rest = "", at = 0
   for (const found of scan(text)) {
-    const id = resolveToolName(found.name, names)
-    if (id === undefined) continue
+    let id = resolveToolName(found.name, names), given = found.input ?? {}
+    if (id === undefined) {
+      const other = redirect?.({ tool: found.name, input: given })
+      if (!other) continue
+      id = other.tool
+      given = other.input as Record<string, unknown>
+    }
     const def = tools.find((one) => one.id === id)!
-    const input = coerceArguments(found.input ?? {}, schemaOf(def))
+    const input = coerceArguments(given, schemaOf(def))
     calls.push({ tool: id, input, valid: found.input !== undefined && def.parameters.safeParse(input).success })
     rest += text.slice(at, found.from)
     at = found.to

@@ -2,8 +2,9 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import type { StubReply } from "./helpers/cli.ts"
+import { workspace, type StubReply } from "./helpers/cli.ts"
 import { allow, asks, blocks, deny, drive, hostOp, isTitle, lastText, opened, scripted, type Wire } from "./helpers/driver.ts"
+import { modelServer } from "./helpers/model-server.ts"
 
 // Every test starts processes, and the machine may be busy
 setDefaultTimeout(40_000)
@@ -23,6 +24,20 @@ describe("start", () => {
     expect(d.lines.some((line) => line["type"] === "result")).toBe(false)
     // Hosts look for these bytes, not for these fields
     for (const line of d.raw) expect(line).toMatch(/^\{"type":"/)
+  })
+
+  test("★ every model of a server of one's own is described by what the server says", async () => {
+    const server = modelServer({ get: { "/v1/models": { object: "list", data: [40_000, 50_000].map((max_model_len, at) => ({ id: `m${at}`, object: "model", owned_by: "vllm", max_model_len })) } } })
+    const bench = workspace(server, { permission: "default", model: "stub/m0", providers: { stub: { type: "openai-chat", baseURL: server.url, noKey: true, models: { m0: {}, m1: {} } } } })
+    try {
+      const d = drive(bench)
+      const { response } = await d.control({ subtype: "initialize" })
+      expect(response.models).toMatchObject([{ value: "stub/m0", description: expect.stringContaining("40k") }, { value: "stub/m1", description: expect.stringContaining("50k") }])
+      await d.end()
+    } finally {
+      server.stop()
+      bench.remove()
+    }
   })
 
   test("an unknown session ends the start with a reason and an exit code", async () => {
@@ -91,6 +106,19 @@ describe("a turn", () => {
     const error = d.lines.find((line) => line["type"] === "assistant")!
     expect(error).toMatchObject({ error: "authentication_failed", isApiErrorMessage: true, message: { model: "<synthetic>" } })
     expect((await d.end()).exit).toBe(1)
+  })
+
+  test("★ an answer cut off at the output limit is one result; a call written as text is shown as the call it is", async () => {
+    const { bench } = scripted((_body, turn) => [
+      { text: '<tool_call>\n{"name": "bash", "arguments": {"command": "echo hi"}}\n</tool_call>' },
+      { text: "The first half, ", finish: "length" }, { text: "and the second." },
+    ][turn]!, { permission: "auto", classifier: { enabled: false } })
+    const d = drive(bench)
+    d.user("go")
+    expect(await d.result()).toMatchObject({ result: "The first half, and the second.", is_error: false })
+    expect(blocks(d.lines, "tool_use")).toMatchObject([{ name: "Bash", input: { command: "echo hi" } }])
+    expect(blocks(d.lines, "text").map((one) => one["text"]).join("|")).not.toContain("tool_call")
+    await d.end()
   })
 
   test("pictures reach the model and come back in the echo", async () => {

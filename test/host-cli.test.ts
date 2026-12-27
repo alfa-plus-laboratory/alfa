@@ -53,6 +53,11 @@ describe("-p", () => {
     expect(stderr).toContain("echo seen")
   })
 
+  test("an answer that was cut off and went on is printed whole", async () => {
+    const { bench } = scripted((_body, turn) => turn === 0 ? { text: "The first half, ", finish: "length" } : { text: "and the second." })
+    expect(await bench.run(["-p", "go"])).toMatchObject({ exit: 0, stdout: "The first half, and the second.\n" })
+  })
+
   test("piped text follows the prompt, and can be the whole prompt", async () => {
     const { server, bench } = scripted(() => ({ text: "ok" }))
     await bench.run(["-p", "Summarize this"], { stdin: "line 1\nline 2\n" })

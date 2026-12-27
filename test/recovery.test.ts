@@ -13,6 +13,7 @@ import { isSettled } from "../src/agent/loop.ts"
 import { EMPTY_NOTE, EndlessWatch, LEAKED_NOTE, NO_STEPS_LEFT, RepeatGuard, truncatedNote } from "../src/agent/recovery.ts"
 import { findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
 import { ContextOverflowError } from "../src/llm/types.ts"
+import { moreTools } from "../src/tool/more_tools.ts"
 import type { ToolContext, ToolDef } from "../src/tool/types.ts"
 import { INFO, MODEL, scripted, tool, type Reply, type Scripted } from "./helpers/scripted.ts"
 
@@ -156,6 +157,18 @@ describe("a tool call written as text", () => {
     // Only the call is left: its own mistake in the history would be an example to follow
     expect(JSON.stringify(h.requests[1]!.messages)).not.toContain("<tool_call>")
     expect(h.recoveries()).toEqual([])
+  })
+
+  test("one for a tool behind more_tools goes the way a call by its own name goes", async () => {
+    const web = tool("webfetch", (args) => `page ${args.url}`)
+    const more = moreTools({ declared: [], deferred: [web], builtin: new Set(["webfetch"]), profile: "compact", ownSkills: [] })
+    const h = setup([{ text: written("webfetch", { url: "https://a" }) }, { text: "ok" }], [tool("bash", () => ""), more])
+    expect(await h.run()).toMatchObject({ verdict: "answered", steps: 2 })
+    expect(h.results()).toEqual(["page https://a"])
+    // Between other words it is still a call that must not run
+    const quoted = setup([{ text: `It says ${written("webfetch", { url: "https://a" })}` }, { text: "ok" }], [tool("bash", () => ""), more])
+    await quoted.run()
+    expect(quoted.notes()).toEqual([LEAKED_NOTE])
   })
 
   test("★ between other words it isn't run: the text may quote a file. Asked for twice, then the turn ends as what it is", async () => {

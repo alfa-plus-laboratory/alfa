@@ -24,6 +24,7 @@ import { outputFile, sweepTaskOutput, Tasks } from "./stream-tasks.ts"
 import { changedInput, wireQuestion, wireTool, wireToolName, type ToolNaming, type WireQuestion } from "./stream-tools.ts"
 import { Partials } from "./stream-partial.ts"
 import type { HostOptions, HostSession, HostView, LimitCaps, TurnInput, TurnOutcome } from "./types.ts"
+import { answerText } from "../agent/answer.ts"
 import type { UIEvent } from "../agent/events.ts"
 import type { Attachment } from "../agent/user-message.ts"
 import { uiText } from "../i18n/index.ts"
@@ -414,7 +415,7 @@ export class Driver {
     } else if (tools) warn("The tools of the host came after the session had started and are not used.")
     const host = await this.open()
     return {
-      models: this.modelList(host),
+      models: await this.modelList(host),
       commands: this.commands(host),
       agents: [],
       capabilities: CAPABILITIES,
@@ -423,11 +424,14 @@ export class Driver {
 
   private hostServers: string[] = []
 
-  private modelList(host: HostSession): Json[] {
-    const current = host.spec(), specs = host.models.choices()
-    // What servers have said about themselves since
+  private async modelList(host: HostSession): Promise<Json[]> {
+    const current = host.spec(), choices = host.models.choices(), specs = [...new Set(choices.includes(current) ? choices : [current, ...choices])]
+    // What the host may offer for a model of one's own is only known to its server. A server
+    // that is off costs a moment, not the start
+    const { registry } = this.options.session
+    await Promise.all(specs.filter((spec) => spec !== current && this.modelInfo(spec)?.local).map((spec) => registry.probe(spec).catch(() => {})))
     this.models.clear()
-    return [...new Set(specs.includes(current) ? specs : [current, ...specs])].map((spec) => {
+    return specs.map((spec) => {
       const info = this.modelInfo(spec)
       return {
         value: spec,
@@ -630,6 +634,8 @@ export class Driver {
     if (failed && !turn.failed) {
       this.failTurn(outcome.error ?? turn.notice ?? verdictText(verdict), verdict === "truncated" ? "max_output_tokens" : verdict === "context-too-small" ? "context_overflow" : undefined)
     }
+    // The last message alone may begin in the middle: a long answer goes on in the next one
+    if (!turn.failed && !outcome.interrupted) turn.text = [answerText(this.host!.store.listLive(this.host!.session.id))]
     this.result({
       subtype: outcome.interrupted ? "error_during_execution" : verdict === "step-limit" ? "error_max_turns" : "success",
       is_error: failed || outcome.interrupted === true,

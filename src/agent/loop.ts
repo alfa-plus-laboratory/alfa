@@ -37,6 +37,7 @@ import {
 } from "../llm/types.ts"
 import { storedError } from "../llm/errors.ts"
 import { findLeakedCalls } from "../llm/leaked-calls.ts"
+import { runTool } from "../llm/tool-call.ts"
 import { MAX_STEPS, maxStepsPrompt } from "../prompt/max-steps.ts"
 import { newMessageID } from "../session/id.ts"
 import type { AssistantMessage, MessageWithParts, ToolPart } from "../session/schema.ts"
@@ -465,7 +466,7 @@ export class Loop {
         break
       }
 
-      const slip = judge(final, tools, known)
+      const slip = judge(final, request, known)
       if (slip === undefined) {
         slips.clear()
       } else {
@@ -509,7 +510,7 @@ export class Loop {
    */
   private async runLeaked(reply: ProcessorOutcome, request: LLMRequest, processor: Processor): Promise<void> {
     if (reply.finishReason === "length") return
-    const found = findLeakedCalls({ text: reply.text }, request.tools)
+    const found = findLeakedCalls({ text: reply.text }, request.tools, request.redirectTool)
     if (!found?.alone || found.calls.some((call) => !call.valid)) return
     const calls = found.calls.map((call) => ({ ...call, callID: `text_${crypto.randomUUID()}` }))
     processor.dropText()
@@ -517,12 +518,8 @@ export class Loop {
     await Promise.all(calls.map(async ({ tool, input, callID }) => {
       const def = request.tools.find((one) => one.id === tool)!
       try {
-        const ctx = request.makeToolContext({ callID, abortSignal: request.abortSignal })
-        ctx.abortSignal.throwIfAborted()
-        const result = await def.execute(def.parameters.parse(input), ctx)
-        ctx.metadata(result.metadata)
-        const extra = ctx.nudge?.(tool)
-        processor.handle({ type: "tool-result", callID, tool, output: extra ? `${result.output}\n\n${extra}` : result.output })
+        const output = await runTool(def, input, () => request.makeToolContext({ callID, abortSignal: request.abortSignal }))
+        processor.handle({ type: "tool-result", callID, tool, output })
       } catch (error) {
         // Left open, it is closed as interrupted with the rest
         if (!request.abortSignal.aborted) processor.handle({ type: "tool-error", callID, tool, error: toError(error).message })
@@ -632,13 +629,13 @@ export class Loop {
 // ─────────────────────────────────────────────── What a reply was worth
 
 /** What went wrong with a finished reply, if anything did */
-function judge(reply: ProcessorOutcome, tools: readonly ToolDef<any>[], info: ModelInfo | undefined): Exclude<RecoveryKind, "repeat" | "thinking"> | undefined {
+function judge(reply: ProcessorOutcome, request: LLMRequest, info: ModelInfo | undefined): Exclude<RecoveryKind, "repeat" | "thinking"> | undefined {
   if (reply.tools > 0) return reply.finishReason === "length" ? "cut-call" : undefined
   // A progress note ends nothing, and the loop goes on by itself (isSettled)
   if (reply.commentary && reply.text.length === 0) return undefined
   // A large model with markup in a code block explains it; a small one tries to call something
   const text = info?.profile === "compact" ? reply.text : withoutCode(reply.text)
-  const leaked = findLeakedCalls({ text, thinking: reply.reasoning }, tools)
+  const leaked = findLeakedCalls({ text, thinking: reply.reasoning }, request.tools, request.redirectTool)
   if (leaked && (!leaked.inThinking || reply.text.length === 0)) return "leaked-call"
   if (reply.finishReason === "length") return "truncated"
   // A refusal by the provider isn't a slip: asking again gets it again

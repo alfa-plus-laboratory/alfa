@@ -9,6 +9,7 @@
 import { isAbsolute, resolve } from "node:path"
 import type { ToolPart } from "../session/schema.ts"
 import { slugName } from "../tool/background.ts"
+import { timeoutMs } from "../tool/bash.ts"
 import { withoutNudge } from "../tool/todo.ts"
 
 export interface WireTool {
@@ -64,10 +65,6 @@ export function innerCall(tool: string, raw: unknown): { tool: string; input: Re
   return innerCall(input["name"], input["arguments"])
 }
 
-/** Seconds and milliseconds are both in use: see the timeout of the bash tool */
-const milliseconds = (value: unknown): number | undefined =>
-  typeof value !== "number" ? undefined : value > 0 && value < 1_000 ? value * 1_000 : value
-
 export function wireTool(tool: string, raw: unknown, naming: ToolNaming): WireTool {
   const { tool: id, input } = innerCall(tool, raw)
   const path = (value: unknown): string => {
@@ -89,7 +86,7 @@ export function wireTool(tool: string, raw: unknown, naming: ToolNaming): WireTo
       return { name, input: given({
         command: workdir && workdir !== naming.cwd ? `cd ${quote(workdir)} && ${command}` : command,
         description: input["description"],
-        timeout: milliseconds(input["timeout"]),
+        timeout: typeof input["timeout"] === "number" ? timeoutMs(input["timeout"]) : undefined,
         run_in_background: input["background"] === true ? true : undefined,
       }) }
     }
@@ -168,7 +165,8 @@ export function wireResult(part: ToolPart, naming: ToolNaming): WireResult | und
   const { state } = part
   if (state.status === "error") return { text: state.metadata["interrupted"] === true ? INTERRUPTED_CALL : state.error, isError: true }
   if (state.status !== "completed") return undefined
-  const { tool } = innerCall(part.tool, state.input), { metadata, output } = state
+  // Without what is written for the model alone: the reminder of its plan, a warning
+  const { tool } = innerCall(part.tool, state.input), { metadata } = state, output = withoutNudge(state.output)
   const job = string(metadata["job"])
   switch (tool) {
     case "read":
@@ -186,7 +184,7 @@ export function wireResult(part: ToolPart, naming: ToolNaming): WireResult | und
       return { text: shown, isError: metadata["timedOut"] === true }
     }
     case "todo":
-      return { text: withoutNudge(output), isError: false }
+      return { text: output, isError: false }
     case "ask":
       return { text: askText(metadata["asked"]) ?? output, isError: false }
     case "exit_plan":

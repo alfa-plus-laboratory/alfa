@@ -28,6 +28,7 @@ import { existsSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, relative, resolve, isAbsolute } from "node:path"
 import { parseArgs } from "node:util"
+import { answerText } from "../agent/answer.ts"
 import type { UIEvent } from "../agent/events.ts"
 import { buildRegistry, defaultModelSpec } from "../llm/setup.ts"
 import { resolveShell } from "../env/shell.ts"
@@ -656,7 +657,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     modelsChanged: setModelChoices,
   }
 
-  const answer = new FinalAnswer((text) => { renderer.newlineIfNeeded(); renderer.write(`${text}\n`) })
+  const answer = new AnswerLast((text) => { renderer.newlineIfNeeded(); renderer.write(`${text}\n`) })
   let host: HostSession
   try {
     host = await openSession(options, oneShot ? { ...view, event: (event) => { if (!answer.take(event)) view.event(event) } } : view)
@@ -717,8 +718,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     const asked = expandOneShot(prompt, { root, receipt, reply })
     queue.submit(await skillTurn(host.skillSet(), asked) ?? { text: asked })
     const result = await queue.drain()
+    const text = result.error === undefined && !result.interrupted ? answerText(host.store.listLive(host.session.id)) : ""
     await shutdown()
-    const text = result.error === undefined && !result.interrupted ? answer.text() : ""
     if (text.length > 0) await new Promise<void>((resolve) => process.stdout.write(`${redact(text)}\n`, () => resolve()))
     return result.interrupted ? 130 : finished(result) ? 0 : 1
   }
@@ -783,10 +784,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 }
 
 /**
- * `-p` prints its answer and nothing else on stdout. Whether a text is the answer shows only
- * when its message is over: "Let me look at the file" is followed by a tool call.
+ * `-p` prints its answer and nothing else on stdout, once the run is over. What the model says
+ * on the way goes to stderr. Which of the two a text is shows only when its message is over:
+ * "Let me look at the file" is followed by a tool call.
  */
-class FinalAnswer {
+class AnswerLast {
   private texts: string[] = []
 
   /** @param aside where text goes that turned out not to be the answer */
@@ -803,10 +805,6 @@ class FinalAnswer {
     if (event.part.type !== "text") return false
     if (event.type === "part.end" && event.part.text.trim().length > 0) this.texts.push(event.part.text)
     return true
-  }
-
-  text(): string {
-    return this.texts.join("\n\n").trim()
   }
 }
 

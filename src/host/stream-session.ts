@@ -19,8 +19,9 @@ export class SessionStream {
   private message: AssistantMessage | undefined
   private usage: WireUsage | undefined
   /**
-   * Finished text and thinking. It waits for the usage of its request, which comes right
-   * behind it, and for the news that the reply broke off and none of it counts
+   * Finished text and thinking. It waits for the next thing that happens in the message, or
+   * its end: by then the usage of the request is known, and whether any of it counts. A reply
+   * can break off, go round in circles, or turn out to be a tool call written as text
    */
   private held: Array<TextPart | ReasoningPart> = []
   /** Estimated output of the blocks sent so far */
@@ -55,12 +56,13 @@ export class SessionStream {
         break
       case "step.finish":
         if (this.message) this.usage = wireUsage(event.part.tokens, this.options.cacheInInput(this.message))
-        this.flush()
         break
       case "message.user":
         this.flush()
         break
       case "message.end":
+        // The history doesn't have it either
+        if (event.message.finish === "discarded") this.held = []
         this.flush()
         if (event.message.error) {
           this.line(errorLine(errorUUID(event.message), errorKind(event.message.error), event.message.error.message, event.message.timeCompleted ?? Date.now()))

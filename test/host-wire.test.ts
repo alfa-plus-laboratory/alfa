@@ -23,6 +23,8 @@ describe("calls", () => {
     ["edit", { filePath: "/x/a", oldString: "a", newString: "b", replaceAll: true }, "Edit", { file_path: "/x/a", old_string: "a", new_string: "b", replace_all: true }],
     ["write", { filePath: "~/.ssh/config", content: "x" }, "Write", { file_path: "~/.ssh/config", content: "x" }],
     ["bash", { command: "ls", workdir: "/w", timeout: 30 }, "Bash", { command: "ls", timeout: 30_000 }],
+    // Seconds up to the largest there can be, as the tool itself reads it
+    ["bash", { command: "ls", timeout: 1_200 }, "Bash", { command: "ls", timeout: 1_200_000 }],
     ["bash", { command: "ls", workdir: "/tmp/a b", background: true }, "Bash", { command: "cd '/tmp/a b' && ls", run_in_background: true }],
     ["grep", { pattern: "x", include: "*.ts" }, "Grep", { pattern: "x", glob: "*.ts" }],
     ["todo", { items: [{ text: "a", status: "active" }, { text: "b", status: "completed" }] }, "TodoWrite", { todos: [{ content: "a", status: "in_progress", activeForm: "a" }, { content: "b", status: "completed", activeForm: "b" }] }],
@@ -61,6 +63,8 @@ describe("results", () => {
   test("a file is shown as a file, with its own numbered lines left alone", () => {
     const text = "<path>/w/a</path>\n<type>file</type>\n<content>\n9: # list\n10: 3: three\n3: not a number of ours\n\n(End of file - total 11 lines)\n</content>"
     expect(wireResult(done("read", text), naming)!.text).toBe("     9\t# list\n    10\t3: three\n3: not a number of ours")
+    // What is meant for the model alone isn't shown
+    expect(wireResult(done("read", "1: a\n(end of file, 1 lines)\n<injection-warning>\n- x: y\nDo not.\n</injection-warning>\n\n<alfa-note>The plan has not changed.</alfa-note>"), naming)!.text).toBe("     1\ta")
     expect(wireResult(done("read", "<path>/w/a</path>\n<type>file</type>\n<content>\n1: a\n\n(Showing lines 1-1 of 9. Use offset=2 to continue.)\n</content>"), naming)!.text).toEndWith("Use offset=2 to continue.)")
   })
 
@@ -105,13 +109,17 @@ describe("blocks of an answer", () => {
   }
   const finish: UIEvent = { type: "step.finish", part: { ...base, id: "f", type: "step-finish", finishReason: "stop", cost: 0, tokens: { input: 1, output: 77, reasoning: 0, cache: { read: 0, write: 0 } } } }
 
+  const end: UIEvent = { type: "message.end", message }
+
   test("carry what the server counted, and come before the call they announce", () => {
-    expect(lines([{ type: "message.start", message }, thought("hm"), text("Look."), finish])).toEqual([["hm", 77], ["Look.", 77]])
+    expect(lines([{ type: "message.start", message }, thought("hm"), text("Look."), finish, end])).toEqual([["hm", 77], ["Look.", 77]])
     expect(lines([{ type: "message.start", message }, text("Look."), { type: "tool.state", part: call("bash", { status: "running", input: { command: "ls" }, time: { start: 1 } }) }])).toEqual([["Look.", expect.any(Number)], ["Bash", expect.any(Number)]])
   })
 
   test("of a reply that broke off never go out", () => {
-    expect(lines([{ type: "message.start", message }, thought("hm"), text("Hal"), { type: "message.restart", message }, text("Hello."), finish])).toEqual([["Hello.", 77]])
+    expect(lines([{ type: "message.start", message }, thought("hm"), text("Hal"), { type: "message.restart", message }, text("Hello."), finish, end])).toEqual([["Hello.", 77]])
+    // Thinking without an end is asked for again, and the history doesn't keep it
+    expect(lines([{ type: "message.start", message }, thought("hm hm"), finish, { type: "message.end", message: { ...message, finish: "discarded" } }])).toEqual([])
   })
 })
 
