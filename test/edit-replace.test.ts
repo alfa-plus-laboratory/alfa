@@ -1,13 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import {
-  ERR_DISPROPORTIONATE,
-  ERR_EMPTY_OLD,
-  ERR_IDENTICAL,
-  ERR_MULTIPLE,
-  ERR_NOT_FOUND,
-  isDisproportionateMatch,
-  replace,
-} from "../src/tool/edit/replace.ts"
+import { IDENTICAL, NoMatchError, replace } from "../src/tool/edit/replace.ts"
 import {
   bomJoin,
   bomSplit,
@@ -15,163 +7,172 @@ import {
   decodeWithBom,
   decodeWithBomStrict,
   detectLineEnding,
+  keepLineEndings,
   normalizeLineEndings,
 } from "../src/tool/edit/line-ending.ts"
+
+const all = { replaceAll: true, path: "a.txt" }
+const text = (...lines: string[]) => lines.join("\n") + "\n"
 
 describe("preconditions", () => {
   test("the identical check comes before the empty check", () => {
     // when both hold, it must report identical — with the order reversed the model gets a
     // misleading hint
-    expect(() => replace("x", "", "")).toThrow(ERR_IDENTICAL)
+    expect(() => replace("x", "", "")).toThrow(IDENTICAL)
   })
 
-  test("empty oldString reports empty", () => {
-    expect(() => replace("x", "", "y")).toThrow(ERR_EMPTY_OLD)
+  test("empty oldString says what it is for", () => {
+    expect(() => replace("x", "", "y", { path: "a.txt" })).toThrow("a.txt exists, and an empty oldString only creates a new file")
   })
 
-  // ⚠ This guards against **an empty candidate produced by the cascade itself**, not an
-  //    empty argument from the user — the test above already covers the latter.
-  //    When LineTrimmedReplacer trims "\t" and compares line by line, a blank line's
-  //    "".trim() equals it, so every blank line "matches" and the candidate handed over
-  //    is "". And "".indexOf is always 0, and replaceAll("", x) inserts a copy of x
-  //    between every two characters.
-  //    What it once did for real: the whole file got scattered, with "Replacements: 18"
-  //    reported back.
+  // An empty candidate scattered a whole file once: "".indexOf is always 0, and
+  // replaceAll("", x) puts a copy of x between every two characters
   test("★ whitespace oldString + replaceAll must report not found, never scatter the file", () => {
     const file = "line one\n\nline two\n"
-    expect(() => replace(file, "\t", "  ", true)).toThrow(ERR_NOT_FOUND)
-    expect(() => replace(file, " ", "  ", true)).not.toThrow() // real spaces: still replaces
+    expect(() => replace(file, "\t", "  ", all)).toThrow("oldString is only white space, and a.txt has none like it")
+    expect(replace(file, " ", "  ", all).content).toBe("line  one\n\nline  two\n") // real spaces: still replaces
   })
 
   test("★ when the file really has tabs, replacement works as usual", () => {
-    const file = "\tindented\n"
-    expect(replace(file, "\t", "  ", true).content).toBe("  indented\n")
+    expect(replace("\tindented\n", "\t", "  ", all).content).toBe("  indented\n")
   })
 })
 
-describe("level 1 SimpleReplacer", () => {
-  test("exact unique match", () => {
-    const r = replace("const a = 1\nconst b = 2\n", "const a = 1", "const a = 42")
-    expect(r.content).toBe("const a = 42\nconst b = 2\n")
-    expect(r.replacerIndex).toBe(0)
-    expect(r.replacements).toBe(1)
+describe("exact match", () => {
+  test("a unique one, with the lines it changed", () => {
+    expect(replace("const a = 1\nconst b = 2\n", "const b = 2", "const b = 3\nconst c = 4")).toEqual({
+      content: "const a = 1\nconst b = 3\nconst c = 4\n", match: "exact", replacements: 1, lines: { from: 2, to: 3 },
+    })
   })
 
-  test("exact but not unique → multiple (not not found)", () => {
-    expect(() => replace("dup\ndup\n", "dup", "x")).toThrow(ERR_MULTIPLE)
+  test("several of them are listed with their lines", () => {
+    expect(() => replace("dup\nx\ndup\n", "dup", "y", { path: "a.txt" })).toThrow(
+      "oldString occurs 2 times in a.txt, at lines 1 and 3. To change one, add the line above or below it to oldString and newString. To change all, set replaceAll to true.",
+    )
+    expect(() => replace(text(...Array<string>(14).fill("dup")), "dup", "y")).toThrow("at lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 4 more")
   })
 
-  test("replaceAll skips the uniqueness check", () => {
-    const r = replace("dup\ndup\n", "dup", "x", true)
-    expect(r.content).toBe("x\nx\n")
-    expect(r.replacements).toBe(2)
+  test("replaceAll changes them all", () => {
+    const result = replace("dup\ndup\n", "dup", "x", all)
+    expect(result).toMatchObject({ content: "x\nx\n", replacements: 2, lines: { from: 1, to: 2 } })
   })
 
-  test("no match at all → not found", () => {
-    expect(() => replace("abc", "zzz", "y")).toThrow(ERR_NOT_FOUND)
+  // `$$`, `$&`, "$`" and `$'` are patterns to String.replaceAll. A shell script lost a dollar
+  // and `$'` pasted the rest of the file into the line, both reported as success
+  test("★ newString is taken as it is, also with dollar signs in it", () => {
+    expect(replace("echo PID\nkill PID\n", "PID", "$$", all).content).toBe("echo $$\nkill $$\n")
+    expect(replace('a = "X"\nb = "X"\n', "X", "cost: $'5 $& $` $1", all).content).toBe('a = "cost: $\'5 $& $` $1"\nb = "cost: $\'5 $& $` $1"\n')
+    expect(replace("kill PID\n", "PID", "$$").content).toBe("kill $$\n")
+  })
+
+  test("an exact match wins over one with other white space", () => {
+    expect(replace("a\n  hello   \nb\n", "hello", "world")).toMatchObject({ content: "a\n  world   \nb\n", match: "exact" })
   })
 })
 
-describe("level 2 LineTrimmedReplacer", () => {
-  test("matches a multi-line block whose indentation differs, replacing the original text", () => {
+describe("only the indentation differs", () => {
+  const python = text("class A:", "    def f(self):", "        if self.x:", "            return 1", "        return 2")
+
+  // newString went in as it was sent, so a method body landed in column 0, and the model was
+  // told that the edit had been applied
+  test("★ newString moves with oldString", () => {
+    const result = replace(python, "if self.x:\n    return 1\nreturn 2", "if self.x:\n    return 10\nreturn 20")
+    expect(result.content).toBe(text("class A:", "    def f(self):", "        if self.x:", "            return 10", "        return 20"))
+    expect(result).toMatchObject({ match: "indentation", fitted: "was indented by 8 spaces more", lines: { from: 3, to: 5 } })
+  })
+
+  test("too much indentation is taken off again", () => {
+    expect(replace("a()\nb()\n", "    a()\n    b()", "    a()\n    if x:\n        c()")).toMatchObject({ content: "a()\nif x:\n    c()\n", fitted: "was indented by 4 spaces less" })
+  })
+
+  test("two spaces per level where the file has four, and spaces where it has tabs", () => {
+    const four = text("def f():", "    if a:", "        b", "    c")
+    expect(replace(four, "  if a:\n    b\n  c", "  if a:\n    if x:\n      B\n  c").content).toBe(text("def f():", "    if a:", "        if x:", "            B", "    c"))
+    const tabs = "func f() {\n\tif a {\n\t\tb()\n\t}\n}\n"
+    expect(replace(tabs, "    if a {\n        b()\n    }", "    if a {\n        c()\n    }").content).toBe("func f() {\n\tif a {\n\t\tc()\n\t}\n}\n")
+  })
+
+  test("a newString that is already right for the file stays as it is", () => {
     const content = "function f() {\n    const a = 1\n    return a\n}\n"
-    // the model gave 2-space indentation, the file has 4 spaces — no verbatim match
-    const find = "  const a = 1\n  return a"
-    const r = replace(content, find, "    return 1")
-    expect(r.content).toBe("function f() {\n    return 1\n}\n")
-    expect(r.replacerIndex).toBe(1)
+    const result = replace(content, "  const a = 1\n  return a", "    return 1")
+    expect(result.content).toBe("function f() {\n    return 1\n}\n")
+    expect(result.fitted).toBeUndefined()
   })
 
-  test("single line: when an exact match exists level 1 wins first, original whitespace kept", () => {
-    // this deliberately checks the short-circuit order — "hello" exists verbatim, so
-    // level 2 never gets a turn
-    const content = "a\n  hello   \nb\n"
-    const r = replace(content, "hello", "world")
-    expect(r.content).toBe("a\n  world   \nb\n")
-    expect(r.replacerIndex).toBe(0)
+  test("★ where the shift isn't clear, nothing is changed and the place is shown", () => {
+    // The two lines are off by different amounts, so there is no one way to move newString
+    const content = text("def f():", "    a()", "       b()")
+    expect(() => replace(content, "a()\nb()", "a()\nc()", { path: "a.py" })).toThrow(
+      "Nothing changed: oldString is not in a.py. The closest text is at lines 2-3:\n2:     a()\n3:        b()\nCopy oldString from there exactly, without the numbers. Only the indentation differs.",
+    )
   })
 
-  test("notFound is sticky: located but never unique → multiple", () => {
-    // verbatim "  x" exists in two places → level 1 already lands on multiple, not on
-    // not found
-    const content = "  x  \n  x  \n"
-    expect(() => replace(content, "x", "y")).toThrow(ERR_MULTIPLE)
+  test("tabs against spaces are named", () => {
+    const content = "f() {\n\ta()\n\t  b()\n}\n"
+    expect(() => replace(content, "    a()\n    b()", "x")).toThrow("Only the indentation differs (tabs in the file, spaces in oldString).")
   })
 
-  test("sticky across levels: no hit at level 1, multiple hits at a later level → multiple, not not found", () => {
-    // find has leading and trailing spaces and doesn't exist verbatim in the original
-    // (which is tab-indented); after trimming both lines match → notFound is set to false
-    // → it must end up reporting multiple
-    const content = "\tfoo()\n\tfoo()\n"
-    expect(() => replace(content, "  foo()  ", "bar()")).toThrow(ERR_MULTIPLE)
-  })
-})
-
-describe("level 3 BlockAnchorReplacer", () => {
-  test("first and last lines as anchors match even when the middle lines were rewritten from memory", () => {
-    const content = ["function calc(a, b) {", "  const sum = a + b", "  return sum", "}", ""].join("\n")
-    // the model wrote the middle two lines differently, but the first/last anchors match
-    // and so does the line count
-    const find = ["function calc(a, b) {", "  const total = a + b", "  return total", "}"].join("\n")
-    const r = replace(content, find, "function calc(a, b) {\n  return a + b\n}")
-    expect(r.content).toBe("function calc(a, b) {\n  return a + b\n}\n")
-    expect(r.replacerIndex).toBe(2)
+  // With a trailing line break in both texts, one was left behind or one too many was added
+  test("line breaks at the ends of both texts keep the number of lines right", () => {
+    const content = "  a()\n  b()\n  c()\n"
+    expect(replace(content, "a()\nb()\n", "a()\nB()\n").content).toBe("  a()\n  B()\n  c()\n")
+    expect(replace("x\n    a()\n    b()\ny\n", "a()\nb()\n", "").content).toBe("x\ny\n")
+    expect(replace("foo\nbar\n", "\n\nfoo\nbar\n\n", "baz").content).toBe("baz\n")
   })
 
-  test("fewer than 3 lines never reach this level", () => {
-    expect(() => replace("aaa\nbbb\n", "aaa\nzzz\n", "q")).toThrow(ERR_NOT_FOUND)
+  test("found twice: said, with both lines, instead of a guess", () => {
+    expect(() => replace("\tfoo()\n\tfoo()\n", "  foo()  ", "bar()", { path: "a.go" })).toThrow(
+      "oldString is not in a.go as it is, but 2 places differ from it only in white space, at lines 1 and 2.",
+    )
+  })
+
+  // It changed the one place that happened to match and reported success for "all"
+  test("★ replaceAll never settles for some of the places", () => {
+    const content = "  foo(a)\n  bar(b)\n---\n    foo(a)\n    bar(b)\n"
+    expect(() => replace(content, "foo(a)\nbar(b)", "baz()\nqux()", all)).toThrow(NoMatchError)
   })
 })
 
-describe("level 4 WhitespaceNormalizedReplacer", () => {
-  test("still matches when in-line whitespace was normalized", () => {
-    const content = "call(  a,   b )\nother()\n"
-    // the model squeezed out the extra spaces within the line — none of the first three
-    // levels match
-    const r = replace(content, "call( a, b )", "call(a, b)")
-    expect(r.content).toBe("call(a, b)\nother()\n")
-    expect(r.replacerIndex).toBe(3)
+describe("other white space differs", () => {
+  test("runs of spaces inside a line", () => {
+    expect(replace("call(  a,   b )\nother()\n", "call( a, b )", "call(a, b)")).toMatchObject({ content: "call(a, b)\nother()\n", match: "spacing" })
+    expect(replace("x = call(  a,   b ) + 1\n", "call( a, b )", "call(a)").content).toBe("x = call(a) + 1\n")
   })
 })
 
-describe("level 5 TrimmedBoundaryReplacer", () => {
-  test("multi-line find with blank lines on both ends — the blind spot level 4 can't reach", () => {
-    // level 4 also folds \n into spaces, so a multi-line find normalized to one line
-    // matches no window; only level 5, which keeps the internal line structure, can hit
-    const content = "foo\nbar\n"
-    const r = replace(content, "\n\nfoo\nbar\n\n", "baz")
-    expect(r.content).toBe("baz\n")
-    expect(r.replacerIndex).toBe(4)
-  })
-})
-
-describe("isDisproportionateMatch guards against accidental deletion", () => {
-  test("line-count blowup is caught", () => {
-    expect(isDisproportionateMatch("a\nb\nc\nd\ne\nf", "a\nb")).toBe(true)
+describe("★ similar text is shown, never changed", () => {
+  // A block with the same first and last line used to be taken for the one that was meant
+  test("a line the model left out isn't deleted", () => {
+    const body = ["function save(u) {", "  validate(u)", "  normalize(u)", "  hash(u)", "  open()", "  write(u)", "  close()", "  audit(u)", "  refund(u.unpaid)", "  return true", "}"]
+    const wanted = body.filter((line) => !/audit|refund/.test(line)).join("\n")
+    expect(() => replace(text(...body), wanted, wanted.replace("write", "await write"), { path: "b.ts" })).toThrow(/closest text is at lines 1-11:\n1: function save[^]*8:   audit\(u\)\n9:   refund/)
   })
 
-  test("a single-line oldString skips the character-count criterion", () => {
-    expect(isDisproportionateMatch("x".repeat(5000), "y")).toBe(false)
+  test("another condition isn't taken for the same", () => {
+    const content = "if (user.isAdmin) {\n  allowDelete(user.id)\n}\n"
+    expect(() => replace(content, "if (user.isAdmin) {\n  allowUpdate(user.id)\n}", "x")).toThrow("2:   allowDelete(user.id)")
   })
 
-  test("multi-line character-count blowup is caught", () => {
-    const old = "aa\nbb"
-    const search = "aa\n" + "z".repeat(2000)
-    expect(isDisproportionateMatch(search, old)).toBe(true)
+  test("a misremembered middle isn't enough either", () => {
+    const content = text("function calc(a, b) {", "  const sum = a + b", "  return sum", "}")
+    expect(() => replace(content, "function calc(a, b) {\n  const total = a + b\n  return total\n}", "x")).toThrow("2:   const sum = a + b\n3:   return sum")
   })
 
-  test("with a big chunk between first and last anchors, BlockAnchor's maxLineDelta blocks it first", () => {
-    // This guards the outcome "never silently delete dozens of lines", not that some
-    // particular function gets called. With the current cascade the block happens during
-    // candidate collection (line count differs by > 25%) and never even reaches
-    // isDisproportionateMatch — so this asserts not found, not disproportionate.
-    // If a looser level like ContextAware is added later, this should switch to
-    // asserting ERR_DISPROPORTIONATE.
-    const body = Array.from({ length: 40 }, (_, i) => `  line${i}`).join("\n")
-    const content = `{\n${body}\n}\n`
-    const find = "{\n  lineA\n}"
-    expect(() => replace(content, find, "{}")).toThrow(ERR_NOT_FOUND)
-    expect(ERR_DISPROPORTIONATE).toContain("Refusing replacement")
+  test("a big chunk between the same first and last line is never swallowed", () => {
+    const body = Array.from({ length: 40 }, (_, i) => `  line${i}`)
+    expect(() => replace(text("{", ...body, "}"), "{\n  lineA\n}", "{}")).toThrow(NoMatchError)
+  })
+
+  test("of a long block, the part with the first difference is shown, at most 12 lines", () => {
+    const body = Array.from({ length: 40 }, (_, i) => `const value${i} = compute(${i})`)
+    const wanted = body.map((line, i) => (i === 25 ? "const value25 = other(25)" : line)).join("\n")
+    const message = (() => { try { replace(text(...body), wanted, "x"); return "" } catch (error) { return (error as Error).message } })()
+    expect(message).toContain("26: const value25 = compute(25)")
+    expect(message.split("\n").filter((line) => /^\d+: /.test(line))).toHaveLength(12)
+  })
+
+  test("nothing like it: the model is told that this may be the wrong file", () => {
+    expect(() => replace("alpha\nbeta\n", "completely different", "y", { path: "a.txt" })).toThrow("oldString is not in a.txt, and nothing there looks like it. Read the file again; this may be the wrong file.")
   })
 })
 
@@ -190,6 +191,17 @@ describe("line endings and BOM", () => {
     expect(out).toBe("const a = 42\r\nconst b = 2\r\n")
     expect(out.includes("\n\r")).toBe(false)
     expect(out.split("\r\n").length - 1).toBe(2)
+  })
+
+  // One CRLF anywhere turned every line of the file to CRLF, on an edit of one word
+  test("★ in a file that mixes both, only the changed lines are written anew", () => {
+    const original = "a\r\nb\nc\nd\r\ne"
+    expect(keepLineEndings(original, "a\nb\nC\nd\ne")).toBe("a\r\nb\nC\nd\r\ne")
+    expect(keepLineEndings(original, "A\nx\nb\nc\nd\ne")).toBe("A\r\nx\r\nb\nc\nd\r\ne")
+    expect(keepLineEndings(original, "a\nb\nc\nd")).toBe("a\r\nb\nc\nd")
+    expect(keepLineEndings(original, "a\nb\nc\nd\ne\n")).toBe("a\r\nb\nc\nd\r\ne\n")
+    expect(keepLineEndings("a\r\nb\r\n", "a\nB\nc\n")).toBe("a\r\nB\r\nc\r\n")
+    expect(keepLineEndings("a\nb\n", "a\nB\n")).toBe("a\nB\n")
   })
 
   test("BOM survives a round trip", () => {

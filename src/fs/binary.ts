@@ -26,10 +26,21 @@ const SAMPLE_BYTES = 4096
 /** If the share of non-printable bytes exceeds this, it's judged binary. */
 const NONPRINTABLE_RATIO = 0.3
 
+/** Media type of an image from its first bytes. undefined = not one of the four that providers take */
+export function imageType(bytes: Uint8Array): string | undefined {
+  const ascii = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to))
+  if (bytes[0] === 0x89 && ascii(1, 4) === "PNG") return "image/png"
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg"
+  if (ascii(0, 4) === "GIF8") return "image/gif"
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp"
+  return undefined
+}
+
 export function isBinaryPath(path: string): boolean {
   return BINARY_EXTENSIONS.has(extname(path).toLowerCase())
 }
 
+/** ⚠ Only for a regular file: opening a named pipe waits for its other end, for ever */
 export function isBinaryFile(path: string): boolean {
   if (isBinaryPath(path)) return true
 

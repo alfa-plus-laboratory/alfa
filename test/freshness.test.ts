@@ -62,7 +62,7 @@ describe("edit's freshness gate", () => {
     const failed = await edit("a.ts", "const a = 1", "const a = 2").catch((error: Error) => error)
 
     expect(failed).toBeInstanceOf(Error)
-    expect((failed as Error).message).toContain("have not read it yet")
+    expect((failed as Error).message).toContain("in this session. Read it, then send this edit again.")
     expect((failed as Error).message).toContain("read")
     // ★ the most important one: the file was not touched
     expect(text("a.ts")).toBe("const a = 1\n")
@@ -82,7 +82,7 @@ describe("edit's freshness gate", () => {
     put("a.ts", "const a = 1\nconst b = 2\n")
 
     const failed = await edit("a.ts", "const a = 1", "const a = 2").catch((error: Error) => error)
-    expect((failed as Error).message).toContain("changed on disk")
+    expect((failed as Error).message).toContain("is different on disk from what you read")
     expect(text("a.ts")).toBe("const a = 1\nconst b = 2\n")
   })
 
@@ -96,7 +96,7 @@ describe("edit's freshness gate", () => {
     utimesSync(file("a.ts"), now.atime, new Date(now.mtimeMs + 5_000))
 
     const failed = await edit("a.ts", "const a = 1", "const a = 2").catch((error: Error) => error)
-    expect((failed as Error).message).toContain("changed on disk")
+    expect((failed as Error).message).toContain("is different on disk from what you read")
   })
 
   test("consecutive edits to one file: the second isn't judged stale because of its own first", async () => {
@@ -126,7 +126,7 @@ describe("edit's freshness gate", () => {
     put("a.ts", "const a = 1\n")
     await ReadTool.execute({ filePath: file("a.ts"), offset: 999 }, ctx()).catch(() => {})
     const failed = await edit("a.ts", "const a = 1", "const a = 2").catch((error: Error) => error)
-    expect((failed as Error).message).toContain("have not read it yet")
+    expect((failed as Error).message).toContain("in this session. Read it, then send this edit again.")
   })
 })
 
@@ -135,7 +135,7 @@ describe("write's freshness gate", () => {
     put("a.ts", "important\n")
     const failed = await write("a.ts", "replaced\n").catch((error: Error) => error)
 
-    expect((failed as Error).message).toContain("Refusing to overwrite")
+    expect((failed as Error).message).toContain("in this session. Read it, then send this write again.")
     expect(text("a.ts")).toBe("important\n")
   })
 
@@ -156,7 +156,7 @@ describe("write's freshness gate", () => {
     await write("new.ts", "alpha\n")
     put("new.ts", "someone else was here\n")
     const failed = await write("new.ts", "beta\n").catch((error: Error) => error)
-    expect((failed as Error).message).toContain("changed on disk")
+    expect((failed as Error).message).toContain("is different on disk from what you read")
   })
 })
 
@@ -168,7 +168,7 @@ describe("forgetReads: after switching sessions / compaction", () => {
     forgetReads() // = /clear, /resume, /compact
 
     const failed = await edit("a.ts", "const a = 1", "const a = 2").catch((error: Error) => error)
-    expect((failed as Error).message).toContain("have not read it yet")
+    expect((failed as Error).message).toContain("in this session. Read it, then send this edit again.")
 
     // reading it again restores normal behavior; nothing else is needed
     await read("a.ts")
@@ -185,7 +185,7 @@ describe("★ the ledger is per session — a subagent's read isn't the main age
     // the main agent hasn't read it — the gate must block. With one big shared ledger
     // this would be **allowed**, and that's exactly when edit's fuzzy cascade is most
     // likely to change the wrong spot
-    await expect(edit("a.ts", "one", "two", "ses_main")).rejects.toThrow(/have not read it yet/)
+    await expect(edit("a.ts", "one", "two", "ses_main")).rejects.toThrow(/you have not read .* in this session/)
     // once it has read it itself, allow
     await read("a.ts", "ses_main")
     await edit("a.ts", "one", "two", "ses_main")
@@ -197,7 +197,7 @@ describe("★ the ledger is per session — a subagent's read isn't the main age
     await read("b.ts", "ses_a")
     await read("b.ts", "ses_b")
     forgetReads()
-    await expect(edit("b.ts", "one", "two", "ses_a")).rejects.toThrow(/have not read it yet/)
-    await expect(edit("b.ts", "one", "two", "ses_b")).rejects.toThrow(/have not read it yet/)
+    await expect(edit("b.ts", "one", "two", "ses_a")).rejects.toThrow(/you have not read .* in this session/)
+    await expect(edit("b.ts", "one", "two", "ses_b")).rejects.toThrow(/you have not read .* in this session/)
   })
 })

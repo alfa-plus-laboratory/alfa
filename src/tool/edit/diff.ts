@@ -1,24 +1,59 @@
 /**
- * Diff generation.
+ * The diff of a change, for the terminal and for the permission question.
  *
- * ⚠ The diff **does not enter the model's context** — the output the model sees is just
- * "Edit applied successfully." The diff travels in metadata, for terminal rendering and
- * the permission confirmation dialog. The reason: a diff tells the model nothing new (it
- * wrote the newString itself), so it would just burn tokens for nothing.
+ * ⚠ It **does not enter the model's context**: it travels in metadata. A diff tells the
+ * model nothing new (it wrote the text itself), so it would only burn tokens.
  */
-import { createTwoFilesPatch, diffLines } from "diff"
+import { createTwoFilesPatch } from "diff"
 
-export interface DiffStat {
+export interface Change {
+  patch: string
   additions: number
   deletions: number
 }
 
 /**
- * Build a unified patch. Both sides must be normalized to LF first, or the patch is all
- * \r noise.
+ * The search for the shortest diff takes quadratic time where little is shared: a file of
+ * 6,000 lines rewritten from start to end held the whole program for 47 seconds.
  */
-export function createPatch(filePath: string, oldLF: string, newLF: string): string {
-  return trimDiff(createTwoFilesPatch(filePath, filePath, oldLF, newLF))
+const DIFF_TIMEOUT_MS = 400
+
+/** Both sides must be normalized to LF first, or the patch is all \r noise. */
+export function describeChange(filePath: string, oldLF: string, newLF: string): Change {
+  const patch = createTwoFilesPatch(filePath, filePath, oldLF, newLF, undefined, undefined, { timeout: DIFF_TIMEOUT_MS }) ?? wholePatch(filePath, oldLF, newLF)
+  let additions = 0, deletions = 0
+  const lines = patch.split("\n")
+  for (const line of lines.slice(lines.findIndex((one) => one.startsWith("@@")) >>> 0)) {
+    if (line.startsWith("+")) additions++
+    else if (line.startsWith("-")) deletions++
+  }
+  return { patch: trimDiff(patch), additions, deletions }
+}
+
+/** Everything between the first and the last line that differs, as one piece */
+function wholePatch(filePath: string, oldLF: string, newLF: string): string {
+  const before = split(oldLF), after = split(newLF)
+  let head = 0, tail = 0
+  while (head < before.length && head < after.length && before[head] === after[head]) head++
+  while (tail < before.length - head && tail < after.length - head && before.at(-1 - tail) === after.at(-1 - tail)) tail++
+  const from = Math.max(0, head - 3), left = Math.min(3, tail)
+  const context = (lines: string[]) => lines.map((line) => ` ${line}`)
+  const rows = (lines: string[]) => lines.length - tail + left - from
+  return [
+    `Index: ${filePath}`, "=".repeat(67), `--- ${filePath}`, `+++ ${filePath}`,
+    `@@ -${from + 1},${rows(before)} +${from + 1},${rows(after)} @@`,
+    ...context(before.slice(from, head)),
+    ...before.slice(head, before.length - tail).map((line) => `-${line}`),
+    ...after.slice(head, after.length - tail).map((line) => `+${line}`),
+    ...context(before.slice(before.length - tail, before.length - tail + left)),
+    "",
+  ].join("\n")
+}
+
+function split(text: string): string[] {
+  const lines = text.split("\n")
+  if (lines.at(-1) === "") lines.pop()
+  return lines
 }
 
 /**
@@ -43,20 +78,6 @@ export function trimDiff(patch: string): string {
   if (min === Infinity || min === 0) return patch
 
   return lines.map((line) => (isContent(line) ? line[0]! + line.slice(1).slice(min) : line)).join("\n")
-}
-
-/**
- * Count added/removed lines on the **un-normalized** content (for display; plays no part
- * in matching).
- */
-export function diffStat(oldContent: string, newContent: string): DiffStat {
-  let additions = 0
-  let deletions = 0
-  for (const change of diffLines(oldContent, newContent)) {
-    if (change.added) additions += change.count ?? 0
-    else if (change.removed) deletions += change.count ?? 0
-  }
-  return { additions, deletions }
 }
 
 /** Short preview for the terminal / approval card: caps line count and per-line length. */

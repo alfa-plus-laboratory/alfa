@@ -18,12 +18,14 @@ import { dirname, join } from "node:path"
 import { randomUUID } from "node:crypto"
 import { ensureDirSync } from "../fs/dir.ts"
 import { authorizePath, canonicalPath } from "../fs/guard.ts"
-import { assertFresh, noteRead } from "../fs/freshness.ts"
+import { assertFresh, noteEdited, noteRead } from "../fs/freshness.ts"
 import { withFileLock } from "../fs/mutex.ts"
 import { workspacePattern } from "../permission/pattern.ts"
-import { createPatch, diffStat, renderDiffPreview } from "./edit/diff.ts"
-import { bomJoin, convertToLineEnding, decodeWithBomStrict, detectLineEnding, normalizeLineEndings } from "./edit/line-ending.ts"
+import { describeChange, renderDiffPreview } from "./edit/diff.ts"
+import { bomJoin, decodeWithBomStrict, keepLineEndings, normalizeLineEndings } from "./edit/line-ending.ts"
 import { applyV4A } from "./patch/v4a.ts"
+import { missingFile } from "./read.ts"
+import { syntaxReport } from "./syntax.ts"
 import type { ToolDef } from "./types.ts"
 
 const Parameters = z.object({
@@ -32,12 +34,12 @@ const Parameters = z.object({
     z.object({ type: z.literal("create_file"), path: z.string().min(1), diff: z.string() }).strict(),
     z.object({ type: z.literal("update_file"), path: z.string().min(1), diff: z.string() }).strict(),
     z.object({ type: z.literal("delete_file"), path: z.string().min(1) }).strict(),
-  ]),
+  ]).describe("The operation: its type, the path and the diff"),
 })
 
 export const ApplyPatchTool: ToolDef<z.infer<typeof Parameters>> = {
   id: "apply_patch",
-  description: "Apply one create_file, update_file, or delete_file operation using a V4A diff. Read existing files first in this session; unread or stale files are rejected. Update hunks require unique exact context, not line numbers. Create diffs use '+' prefixed lines. File moves and multi-file patch wrappers are unsupported. Every operation uses file authorization and diff approval.",
+  description: 'Creates, changes or deletes one file with a V4A diff. Read an existing file first, and again if it changed on disk. Every hunk needs context lines that match the file exactly and occur once; line numbers are not used. In a new file every line starts with "+". One call changes one file, and moving a file is not supported.',
   parameters: Parameters,
   async execute(input, ctx) {
     const { operation } = Parameters.parse(input)
@@ -51,17 +53,16 @@ export const ApplyPatchTool: ToolDef<z.infer<typeof Parameters>> = {
           throw error
         }
       })()
-      if (creating && stat) throw new Error(`Cannot create ${operation.path}: the file already exists`)
-      if (!creating && !stat) throw new Error(`File not found: ${operation.path}`)
-      if (stat && (!stat.isFile() || stat.nlink > 1)) throw new Error(`apply_patch requires a regular file without hard links: ${operation.path}`)
-      if (!creating) assertFresh(ctx.sessionID, authorized, operation.path, "edit")
+      if (creating && stat) throw new Error(`Nothing changed: Cannot create ${operation.path}: the file already exists`)
+      if (!creating && !stat) throw new Error(missingFile(operation.path, path))
+      if (stat && (!stat.isFile() || stat.nlink > 1)) throw new Error(`Nothing changed: apply_patch requires a regular file without hard links: ${operation.path}`)
+      if (!creating) assertFresh(ctx.sessionID, authorized, operation.path, "apply_patch")
       const snapshot = creating ? undefined : readFileSync(path)
       const source = snapshot ? decodeWithBomStrict(snapshot, operation.path) : { text: "", bom: "" }
-      if (source.text.includes("\u0000")) throw new Error("apply_patch only supports text files without NUL bytes")
+      if (source.text.includes("\u0000")) throw new Error("Nothing changed: apply_patch only supports text files without NUL bytes")
       const before = normalizeLineEndings(source.text)
       const after = operation.type === "delete_file" ? "" : applyV4A(before, operation.diff, creating)
-      const patch = createPatch(path, before, after)
-      const stats = diffStat(before, after)
+      const { patch, ...stats } = describeChange(path, before, after)
       await ctx.ask({
         permission: "edit",
         patterns: [workspacePattern(path, canonicalPath(ctx.root))],
@@ -70,21 +71,21 @@ export const ApplyPatchTool: ToolDef<z.infer<typeof Parameters>> = {
       if (ctx.abortSignal.aborted) throw new Error("Patch aborted before writing")
       // Authorize the original spelling again: a directory symlink may have moved during approval.
       const checked = await authorizePath(operation.path, ctx, "write")
-      if (canonicalPath(checked) !== path) throw new Error("Patch target changed during approval; read it again")
+      if (canonicalPath(checked) !== path) throw new Error("Nothing changed: Patch target changed during approval; read it again")
       if (ctx.abortSignal.aborted) throw new Error("Patch aborted before writing")
       await ctx.checkpoint?.(path)
       if (creating) {
         ensureDirSync(dirname(path))
-        if (canonicalPath(checked) !== path) throw new Error("Patch target changed while creating its parent directory")
+        if (canonicalPath(checked) !== path) throw new Error("Nothing changed: Patch target changed while creating its parent directory")
       }
       if (!creating) {
-        assertFresh(ctx.sessionID, authorized, operation.path, "edit")
+        assertFresh(ctx.sessionID, authorized, operation.path, "apply_patch")
         const current = lstatSync(path)
         if (!current.isFile() || current.ino !== stat!.ino || current.dev !== stat!.dev || current.mode !== stat!.mode || current.uid !== stat!.uid || current.gid !== stat!.gid || current.nlink !== stat!.nlink || !readFileSync(path).equals(snapshot!)) {
-          throw new Error("File changed during patch approval; read it again")
+          throw new Error("Nothing changed: File changed during patch approval; read it again")
         }
       }
-      const text = bomJoin(convertToLineEnding(after, detectLineEnding(source.text)), source.bom)
+      const text = bomJoin(keepLineEndings(source.text, after), source.bom)
       if (operation.type === "delete_file") {
         unlinkSync(path)
       } else {
@@ -104,14 +105,20 @@ export const ApplyPatchTool: ToolDef<z.infer<typeof Parameters>> = {
         }
       }
       if (operation.type !== "delete_file") {
-        noteRead(ctx.sessionID, authorized)
-        if (authorized !== path) noteRead(ctx.sessionID, path)
+        const note = creating ? noteRead : noteEdited
+        note(ctx.sessionID, authorized)
+        if (authorized !== path) note(ctx.sessionID, path)
       }
-      ctx.metadata({ filePath: path, diff: patch, ...stats })
+      const broken = operation.type === "delete_file"
+        ? undefined
+        : await syntaxReport({ sessionID: ctx.sessionID, path, label: operation.path, before: creating ? undefined : before, after, root: ctx.root })
+      const metadata = { filePath: path, diff: patch, ...(broken ? { syntaxError: broken.problem } : {}), ...stats }
+      ctx.metadata(metadata)
+      const done = operation.type === "create_file" ? "Created" : operation.type === "delete_file" ? "Deleted" : "Changed"
       return {
-        output: `${operation.type === "create_file" ? "Created" : operation.type === "delete_file" ? "Deleted" : "Updated"} ${operation.path}`,
+        output: [`${done} ${operation.path}.`, ...(broken ? [broken.text] : [])].join("\n"),
         title: `${operation.path} (+${stats.additions} -${stats.deletions})`,
-        metadata: { truncated: false, filePath: path, diff: patch, ...stats },
+        metadata: { truncated: false, ...metadata },
       }
     }
     // edit/write lock the authorized spelling; also lock the target to serialize aliases.
