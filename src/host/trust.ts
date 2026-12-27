@@ -134,8 +134,6 @@ export interface TrustedTexts {
  *
  * @param reviewed false = the user trusts the folder without a review
  */
-export const trustReadyNote = (texts: TrustedTexts, reviewed = true): string => note(trustReadyText(texts, reviewed))
-
 export function trustReadyText(texts: TrustedTexts, reviewed: boolean): string {
   const head = reviewed ? "The review of this folder found nothing, and the project is now trusted." : "The user trusts this folder now."
   const loaded = texts.instructions.length > 0 || texts.memory.length > 0

@@ -120,10 +120,6 @@ export function parseMode(value: string): ModeChoice | undefined {
   return wire && fromWireMode(wire)
 }
 
-export function isPermissionMode(value: string): value is PermissionMode {
-  return (ALL_MODES as readonly string[]).includes(value)
-}
-
 /** What the user typed → a mode. Capitals don't matter; there are no aliases */
 export function normalizeMode(value: string): PermissionMode | undefined {
   const typed = value.trim().toLowerCase()

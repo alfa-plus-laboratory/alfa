@@ -31,7 +31,7 @@ import { callHint, canCall } from "../tool/hint.ts"
 import { planLines, type TodoItem } from "../tool/todo.ts"
 import { estimateTokens, messageTokens } from "./context.ts"
 import { contextLimits, type ContextLimits } from "./limits.ts"
-import { compactionPoint, liveHistory, summaryNote } from "./to-model-messages.ts"
+import { liveHistory, summaryNote } from "./to-model-messages.ts"
 import { editedFiles, splitTurns, turnLine } from "../session/turns.ts"
 
 /**

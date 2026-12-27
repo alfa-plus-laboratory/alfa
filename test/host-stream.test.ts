@@ -137,6 +137,8 @@ describe("a turn", () => {
     const d = drive(bench)
     const first = d.user("do a")
     await d.wait((line) => blocks([line], "tool_use").length > 0)
+    // Which session it is comes before anything about a message
+    expect(d.lines[0]).toMatchObject({ type: "system", subtype: "init" })
     const second = d.user("also b"), third = d.user("zebra")
     expect((await d.control({ subtype: "cancel_async_message", message_uuid: third }))["response"]).toEqual({ cancelled: true })
     const result = await d.result()

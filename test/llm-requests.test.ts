@@ -16,7 +16,7 @@ import { anthropicProvider } from "../src/llm/providers/anthropic.ts"
 import { toModelMessages } from "../src/llm/to-model-messages.ts"
 import { ContextOverflowError, type LLMEvent, type LLMMessage, type LLMRequest } from "../src/llm/types.ts"
 import type { ToolContext, ToolDef } from "../src/tool/types.ts"
-import { ask, broken, builtins, call, drain, finish, LLAMA_PROPS, modelServer, more, progress, registryFor, sse, text, textOf, thought, type Chunk, type ModelServer } from "./helpers/model-server.ts"
+import { ask, broken, call, drain, finish, LLAMA_PROPS, modelServer, more, progress, registryFor, sse, text, textOf, thought, type Chunk, type ModelServer } from "./helpers/model-server.ts"
 
 let server: ModelServer | undefined
 afterEach(() => { server?.stop(); server = undefined })

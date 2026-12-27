@@ -61,7 +61,7 @@ export async function hostTools(request: HostToolsRequest, send: HostMessenger, 
           const result = await rpc("tools/call", { name, arguments: record(args) }, options)
           return { ...read(result, (images) => pictures.set(key(name, args), images)), isError: result["isError"] === true }
         },
-      }, taken)
+      }, taken, true)
       out.push(...defs.map((def, at) => withPictures(def, infos[at]!.name, pictures)))
     } catch (error) {
       problem(server, error instanceof Error ? error.message : String(error))

@@ -341,7 +341,7 @@ export class Driver {
     this.seen.add(item.id)
     this.waiting.push(item)
     // A reader learns first which session the lines belong to
-    if (this.lastInit === undefined) this.init()
+    if (this.lastInit === "") this.init()
     this.lifecycle(item.id, "queued")
     this.queue!.wake()
   }

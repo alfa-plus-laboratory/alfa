@@ -13,7 +13,6 @@
 import { MAX_FLOW_ALIVE_JOBS } from "../agent/flow.ts"
 import type { ModelProfile } from "../llm/types.ts"
 import { callHint } from "../tool/hint.ts"
-import { note } from "./note.ts"
 
 export interface FlowBlock {
   /** How many run at the same time */
@@ -44,8 +43,6 @@ export function agentflowBlock({ window, total, profile, serial }: FlowBlock): s
  * the block travels in the note; in a long session a message at that moment also counts for
  * more than a change in a text the model has seen since the first request.
  */
-export const agentflowNote = (flow: FlowBlock | false, usual: number): string => note(agentflowChange(flow, usual))
-
 export function agentflowChange(flow: FlowBlock | false, usual: number): string {
   if (flow === false) {
     return `The user switched agentflow off. Work as usual from here: at most ${usual} ${usual === 1 ? "subagent" : "subagents"} at a time, and only where one clearly helps. Nothing that is finished needs redoing.`

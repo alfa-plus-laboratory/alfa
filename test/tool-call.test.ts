@@ -13,7 +13,6 @@ import type { ToolContext, ToolDef } from "../src/tool/types.ts"
 import { builtins } from "./helpers/model-server.ts"
 
 const value = (text: string) => { const parsed = parseArguments(text); return parsed.ok ? parsed.value : parsed }
-const tool = (id: string) => builtins.find((one) => one.id === id)!
 
 describe("ids", () => {
   test("nine letters and digits: some chat templates refuse the conversation over anything else", () => {

@@ -10,7 +10,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { PermissionGate, type GateOptions, type PromptRequest } from "../src/permission/gate.ts"
-import { ALL_MODES, fromWireMode, isPermissionMode, MODE_NAMES, MODES, nextMode, normalizeMode, parseMode, WIRE_MODES, wireMode } from "../src/permission/mode.ts"
+import { ALL_MODES, fromWireMode, MODE_NAMES, MODES, nextMode, normalizeMode, parseMode, WIRE_MODES, wireMode } from "../src/permission/mode.ts"
 import { createToolContext } from "../src/tool/context.ts"
 import { ExitPlanTool } from "../src/tool/exit-plan.ts"
 import { PermissionDeniedError, type AskDecision, type AskInput } from "../src/tool/types.ts"
@@ -29,15 +29,8 @@ describe("Modes", () => {
     expect(nextMode("bypass")).toBe("confirm")
   })
 
-  test("recognizes exact mode names", () => {
-    expect(isPermissionMode("auto")).toBe(true)
-    expect(isPermissionMode("AUTO")).toBe(false)
-    expect(isPermissionMode("yolo")).toBe(false)
-  })
-
   test("★ only current names are accepted; no command compatibility kept for trust", () => {
     expect(normalizeMode(" auto ")).toBe("auto")
-    expect(isPermissionMode("trust")).toBe(false)
     expect(MODES).not.toContain("trust")
     expect(normalizeMode("trust")).toBeUndefined()
     expect(normalizeMode("yolo")).toBeUndefined()

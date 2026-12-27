@@ -41,7 +41,7 @@ const DESCRIPTION = `Replaces one piece of text in a file.
 - Read the file first. If something else changed it after that, read it again.
 - \`oldString\` is copied exactly from the file, with its indentation and without the line numbers, and has to occur once. Take in a neighbouring line or two if it occurs more often, or set \`replaceAll\`.
 - Several small edits are better than one large one. Lines you leave out of \`newString\` are deleted.
-- If only the indentation of \`oldString\` was off, alfa fits both texts to the file and says so.
+- If all of \`oldString\` is indented too little or too much by the same amount, alfa fits both texts to the file and says so.
 - An empty \`oldString\` creates a new file with \`newString\`.`
 
 /** How many edits of a file failed in a row, by session and path */

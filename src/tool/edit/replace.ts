@@ -50,7 +50,8 @@ export function replace(content: string, oldString: string, newString: string, o
     const from = lineAt(content, exact[0]!)
     // ⚠ Not content.replaceAll(old, new): there `$$`, `$&` and `$'` in newString are patterns
     const next = content.split(oldString).join(newString)
-    const last = exact.length === 1 ? from + lineCount(newString) - 1 : lineAt(next, next.length - (content.length - exact.at(-1)! - oldString.length))
+    // A line break at the end belongs to the line before it
+    const last = exact.length === 1 ? from + lineCount(newString.replace(/\n$/, "")) - 1 : lineAt(next, next.length - (content.length - exact.at(-1)! - oldString.length))
     return { content: next, match: "exact", replacements: exact.length, lines: { from, to: Math.max(from, last) } }
   }
   if (exact.length > 1) throw several(path, exact.map((at) => lineAt(content, at)))

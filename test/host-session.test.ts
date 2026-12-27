@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { z } from "zod"
-import { clearSession, compactSession, forkSession, resumeSession } from "../src/host/actions.ts"
+import { clearSession, compactSession, resumeSession } from "../src/host/actions.ts"
 import { SessionExistsError, SessionInUseError, UnknownSessionError } from "../src/host/types.ts"
 import { maxStepsPrompt } from "../src/prompt/max-steps.ts"
 import type { ToolDef } from "../src/tool/types.ts"
@@ -134,16 +134,6 @@ test("★ a session open elsewhere can't be resumed, and nothing changes", async
   expect(host.session.id).toBe(id)
   expect(host.meter.real).toBeDefined()
   other.store.withdraw(process.ppid)
-})
-
-test("fork mid-session copies what came before a message", async () => {
-  const host = await bench.open()
-  await host.runTurn({ text: "one" })
-  await host.runTurn({ text: "two" })
-  const source = host.session.id, second = host.store.listAll(source)[2]!.info.id
-  expect(forkSession(host, { before: second }).history).toHaveLength(2)
-  expect(texts(host)).toEqual(["one", "done"])
-  expect(host.store.listAll(source)).toHaveLength(4)
 })
 
 test("compaction reports its start and its end, whatever becomes of it", async () => {

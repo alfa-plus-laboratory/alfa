@@ -243,6 +243,25 @@ test("tools of the host run over the same pipes", async () => {
   await d.end()
 })
 
+test("the rest of a long result of the host is in a file", async () => {
+  const { server, bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "mcp__desk__dump", args: {} }] } : { text: "ok" }, AUTO)
+  const d = drive(bench)
+  await d.control({
+    subtype: "initialize", sdkMcpServers: ["desk"],
+    sdkMcpServerManifests: { desk: { toolsListResult: { tools: [{ name: "dump", inputSchema: { type: "object", properties: {} } }] } } },
+  })
+  d.user("dump")
+  const call = await d.wait((line) => line["request"]?.subtype === "mcp_message")
+  const text = `${"a line of the dump\n".repeat(20_000)}THE END`
+  d.send({ type: "control_response", response: { subtype: "success", request_id: call["request_id"], response: { mcp_response: { jsonrpc: "2.0", id: call["request"].message.id, result: { content: [{ type: "text", text }] } } } } })
+  await d.result()
+  const seen = JSON.stringify(server.requests.findLast((body) => !isTitle(body)).messages.at(-1))
+  expect(seen.length).toBeLessThan(150_000)
+  const file = /The whole text is in (\S+\.log)/.exec(seen)?.[1]
+  expect(readFileSync(file!, "utf8")).toContain("THE END")
+  await d.end()
+})
+
 test("a session given an endpoint uses that one alone, and its key is nowhere to be seen", async () => {
   const key = "sk-endpoint-0123456789abcdef"
   const other = scripted(() => ({ text: "wrong server" }), AUTO), headers: string[] = []

@@ -25,7 +25,7 @@ import type { ToolPart } from "../src/session/schema.ts"
 import type { UIEvent } from "../src/agent/events.ts"
 import { terminalText } from "../src/cli/terminal-text.ts"
 import { isLiveCommand } from "../src/cli/main.ts"
-import { agentflowNote } from "../src/prompt/agentflow.ts"
+import { agentflowChange } from "../src/prompt/agentflow.ts"
 
 setColorEnabled(false) // assertions compare plain text
 
@@ -733,16 +733,15 @@ describe("when the IME swallows the y", () => {
 })
 
 describe("the agentflow toggle takes effect immediately", () => {
-  test("★ the note handed to the model: from the program, what the state is now, nothing to redo", () => {
-    const on = agentflowNote({ window: 6, total: 100, profile: "full" }, 4)
-    expect(on).toStartWith("<alfa-note>")
+  test("★ the note handed to the model: what the state is now, nothing to redo", () => {
+    const on = agentflowChange({ window: 6, total: 100, profile: "full" }, 4)
     // Both numbers have to be stated. With only the window, the model would split the
     // work to fit 6 — exactly the scale this mode is meant to break
     expect(on).toContain("6 of them running at any moment")
     expect(on).toMatch(/\d+ subagents in flight/)
     expect(on).toContain("nothing that is finished needs redoing")
 
-    const off = agentflowNote(false, 4)
+    const off = agentflowChange(false, 4)
     expect(off).toContain("switched agentflow off")
     expect(off).toContain("at most 4 subagents")
     expect(off).toContain("Nothing that is finished needs redoing")

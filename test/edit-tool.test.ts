@@ -20,7 +20,7 @@ const file = async (path: string, content: string) => { space.write(path, conten
 describe("edit", () => {
   test("says which lines it changed", async () => {
     await file("a.txt", "one\ntwo\nthree\n")
-    expect((await edit("a.txt", "two\n", "2\nzwei\n")).output).toBe("Changed a.txt, lines 2-4.")
+    expect((await edit("a.txt", "two\n", "2\nzwei\n")).output).toBe("Changed a.txt, lines 2-3.")
     expect((await edit("a.txt", "one", "1")).output).toBe("Changed a.txt, line 1.")
     expect(space.read("a.txt")).toBe("1\n2\nzwei\nthree\n")
   })

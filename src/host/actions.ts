@@ -1,5 +1,5 @@
 /**
- * What changes the session itself: clear, resume, fork, rewind, compact. Without a word on
+ * What changes the session itself: clear, resume, rewind, compact. Without a word on
  * screen.
  *
  * Each of these is a list of things that have to change together, and leaving one out
@@ -7,7 +7,7 @@
  * a subagent reporting into a conversation it never belonged to. So there is one list for
  * every front end, and the front end says what happened.
  *
- * After clear, resume, fork and rewind, call host.settleContext() once that has been said: it may
+ * After clear, resume and rewind, call host.settleContext() once that has been said: it may
  * add a line of its own about the window.
  */
 import type { FoldOutcome } from "../agent/auto-compact.ts"
@@ -42,13 +42,6 @@ export function resumeSession(host: HostSession, sessionID: string): SwitchResul
   host.store.touchSession(sessionID)
   void host.titleSession(sessionID, info.preview)
   return result
-}
-
-/** Go on in a copy of the current session. @param options.before copy only what came before this message */
-export function forkSession(host: HostSession, options: { sessionID?: string; before?: string } = {}): SwitchResult {
-  const target = options.sessionID ?? newSessionID()
-  host.store.fork(host.session.id, target, { directory: host.cwd, ...(options.before ? { before: options.before } : {}) })
-  return change(host, target, host.store.listAll(target))
 }
 
 function change(host: HostSession, sessionID: string, history: MessageWithParts[]): SwitchResult {

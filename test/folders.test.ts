@@ -27,7 +27,7 @@ import { buildSystem } from "../src/prompt/system.ts"
 import type { InstructionFile } from "../src/prompt/instructions.ts"
 import type { SkillSet } from "../src/prompt/skills.ts"
 import { firstFolderReview } from "../src/cli/trust.ts"
-import { readVerdict, settleTrustReview, trustConcernNote, trustReadyNote, verdictDetail } from "../src/host/trust.ts"
+import { readVerdict, settleTrustReview, trustConcernNote, trustReadyText, verdictDetail } from "../src/host/trust.ts"
 
 let dir: string
 let configFile: string
@@ -250,13 +250,12 @@ describe("★ review verdict", () => {
   })
 
   test("a clean verdict brings the project's texts along: the system prompt of a running session stays as it is", () => {
-    const note = trustReadyNote({ instructions: "# Project instructions\n\nUSE TABS", skills: ["- `release`: how to cut one"], memory: "<project-memory>\nA NOTE\n</project-memory>" })
-    expect(note).toStartWith("<alfa-note>")
+    const note = trustReadyText({ instructions: "# Project instructions\n\nUSE TABS", skills: ["- `release`: how to cut one"], memory: "<project-memory>\nA NOTE\n</project-memory>" }, true)
     expect(note).toContain("they hold from here")
     for (const text of ["USE TABS", "- `release`", "A NOTE"]) expect(note).toContain(text)
     expect(note).not.toContain("VERDICT")
     // Nobody reviewed anything when the user switched it on
-    expect(trustReadyNote({ instructions: "", skills: [], memory: "" }, false)).toBe("<alfa-note>The user trusts this folder now. Go on with the user's current work.</alfa-note>")
+    expect(trustReadyText({ instructions: "", skills: [], memory: "" }, false)).toBe("The user trusts this folder now. Go on with the user's current work.")
   })
 
   test("★ a concerns verdict reaches the main agent inside an untrusted envelope, with two ways to clear it", () => {

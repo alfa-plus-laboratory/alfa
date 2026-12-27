@@ -1,6 +1,6 @@
 /** What the program tells the model inside a conversation, and how such a text names a tool */
 import { afterEach, describe, expect, test } from "bun:test"
-import { agentflowNote, flowTotal, toldFlow } from "../src/prompt/agentflow.ts"
+import { agentflowChange, flowTotal, toldFlow } from "../src/prompt/agentflow.ts"
 import { note } from "../src/prompt/note.ts"
 import { isPlain, mergeTold, openingLines, sessionChangeNote, sessionFacts, sessionNote, toldFacts, type SessionState } from "../src/prompt/session-note.ts"
 import type { PermissionMode } from "../src/permission/mode.ts"
@@ -118,21 +118,21 @@ describe("agentflow note", () => {
   const flow = { window: 6, total: 12, profile: "compact" as const }
 
   test("on carries the whole block, because the system prompt stays as it was", () => {
-    const text = agentflowNote(flow, 4)
+    const text = agentflowChange(flow, 4)
     expect(text).toContain("You can have 12 subagents in flight; 6 run at a time")
     expect(text).not.toContain("Start subagents with")
     setMainReach(reach(["more_tools"], ["task"]))
-    expect(agentflowNote(flow, 4)).toContain("Start subagents with `task` in more_tools.")
+    expect(agentflowChange(flow, 4)).toContain("Start subagents with `task` in more_tools.")
   })
 
   test("a server with one slot is told that nothing gets faster", () => {
-    expect(agentflowNote({ ...flow, serial: true }, 4)).toContain("they save space in this conversation, not time")
+    expect(agentflowChange({ ...flow, serial: true }, 4)).toContain("they save space in this conversation, not time")
   })
 
   test("the last switch counts", () => {
     expect(toldFlow([])).toBeUndefined()
-    expect(toldFlow([agentflowNote(false, 4), agentflowNote(flow, 4)])).toBe(true)
-    expect(toldFlow([agentflowNote(flow, 4), agentflowNote(false, 4), "something else"])).toBe(false)
+    expect(toldFlow([agentflowChange(false, 4), agentflowChange(flow, 4)])).toBe(true)
+    expect(toldFlow([agentflowChange(flow, 4), agentflowChange(false, 4), "something else"])).toBe(false)
   })
 
   test("how many reports fit into a quarter of a small window", () => {
