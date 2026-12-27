@@ -18,8 +18,11 @@ export interface SessionStreamOptions extends MessageFrame {
 export class SessionStream {
   private message: AssistantMessage | undefined
   private usage: WireUsage | undefined
-  /** Finished text that waits for the usage of its request, which comes right behind it */
-  private held: TextPart | undefined
+  /**
+   * Finished text and thinking. It waits for the usage of its request, which comes right
+   * behind it, and for the news that the reply broke off and none of it counts
+   */
+  private held: Array<TextPart | ReasoningPart> = []
   /** Estimated output of the blocks sent so far */
   private written = 0
   private readonly calls = new Set<string>()
@@ -35,18 +38,17 @@ export class SessionStream {
       case "message.start":
         this.message = event.message
         this.usage = undefined
-        this.held = undefined
+        this.held = []
         this.written = 0
+        break
+      case "message.restart":
+        this.held = []
         break
       case "part.start":
         this.flush()
         break
       case "part.end":
-        if (event.part.type === "reasoning") this.block(event.part)
-        else if (event.part.type === "text") {
-          this.flush()
-          this.held = event.part
-        }
+        if (event.part.type === "text" || event.part.type === "reasoning") this.held.push(event.part)
         break
       case "tool.state":
         this.tool(event.part)
@@ -112,9 +114,7 @@ export class SessionStream {
   }
 
   private flush(): void {
-    const part = this.held
-    this.held = undefined
-    if (part) this.block(part)
+    for (const part of this.held.splice(0)) this.block(part)
   }
 
   private block(part: TextPart | ReasoningPart | ToolPart): void {

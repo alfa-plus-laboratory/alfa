@@ -797,6 +797,8 @@ class FinalAnswer {
 
   /** True = it is about the text of a message, which the view must not print itself */
   take(event: UIEvent): boolean {
+    // The reply broke off and starts again
+    if (event.type === "message.restart") this.texts = []
     if (event.type === "message.start" || (event.type === "tool.state" && this.texts.length > 0) || (event.type === "message.end" && event.message.error)) {
       for (const text of this.texts.splice(0)) this.aside(text)
     }

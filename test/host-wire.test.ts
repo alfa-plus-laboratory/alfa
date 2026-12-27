@@ -7,8 +7,9 @@ import { encodeLine, errorKind, handBack, reportOf, sessionUUID, wireUUID, type 
 import { LineWriter } from "../src/host/stdio.ts"
 import { Partials } from "../src/host/stream-partial.ts"
 import { parseAnswers } from "../src/host/stream-requests.ts"
+import { SessionStream } from "../src/host/stream-session.ts"
 import { changedInput, wireQuestion, wireResult, wireTool } from "../src/host/stream-tools.ts"
-import type { ReasoningPart, TextPart, ToolPart } from "../src/session/schema.ts"
+import type { AssistantMessage, ReasoningPart, TextPart, ToolPart } from "../src/session/schema.ts"
 
 const naming = { cwd: "/w" }
 const base = { sessionID: "s", messageID: "m", timeCreated: 1 }
@@ -70,6 +71,11 @@ describe("results", () => {
     expect(wireResult(call("write", { status: "error", input: {}, error: "Tool execution was interrupted", metadata: { interrupted: true }, time: { start: 1, end: 2 } }), naming)).toMatchObject({ text: "[Request interrupted by user for tool use]", isError: true })
   })
 
+  test("a plan is approved, or not", () => {
+    expect(wireResult(done("exit_plan", "Start.", { decision: "approved" }), naming)!.isError).toBe(false)
+    expect(wireResult(done("exit_plan", "Not yet.", { decision: "rejected" }), naming)!.isError).toBe(true)
+  })
+
   test("answers can be found again even with quotes in them", () => {
     const { text } = wireResult(done("ask", "", { asked: [{ question: 'Use "x"?', kind: "typed", answer: 'say "no"' }] }), naming)!
     expect([...text.matchAll(/"([^"]+)"="([^"]*)"/g)].map((one) => one.slice(1))).toEqual([["Use 'x'?", "say 'no'"]])
@@ -83,6 +89,30 @@ test("answers: labels with commas, several of them, and a sentence instead", () 
   expect(answer("a, c")).toEqual({ kind: "picked", choices: ["a", "c"] })
   expect(answer("a, and more")).toEqual({ kind: "typed", text: "a, and more" })
   expect(parseAnswers([question], {}).get("Q")).toEqual({ kind: "cancelled" })
+})
+
+describe("blocks of an answer", () => {
+  const message: AssistantMessage = { id: "m", sessionID: "s", role: "assistant", parentID: "u", providerID: "p", modelID: "x", cost: 0, timeCreated: 1 }
+  const text = (content: string): UIEvent => ({ type: "part.end", part: { ...base, id: content, type: "text", text: content } })
+  const thought = (content: string): UIEvent => ({ type: "part.end", part: { ...base, id: content, type: "reasoning", text: content } })
+  const lines = (events: UIEvent[]): unknown[] => {
+    const out: Line[] = [], stream = new SessionStream({ naming, cacheInInput: () => true, send: (line) => out.push(line) })
+    for (const event of events) stream.handle(event)
+    return out.map((line) => {
+      const { content: [block], usage } = line["message"] as { content: [Record<string, unknown>]; usage: Record<string, number> }
+      return [block["thinking"] ?? block["text"] ?? block["name"], usage["output_tokens"]]
+    })
+  }
+  const finish: UIEvent = { type: "step.finish", part: { ...base, id: "f", type: "step-finish", finishReason: "stop", cost: 0, tokens: { input: 1, output: 77, reasoning: 0, cache: { read: 0, write: 0 } } } }
+
+  test("carry what the server counted, and come before the call they announce", () => {
+    expect(lines([{ type: "message.start", message }, thought("hm"), text("Look."), finish])).toEqual([["hm", 77], ["Look.", 77]])
+    expect(lines([{ type: "message.start", message }, text("Look."), { type: "tool.state", part: call("bash", { status: "running", input: { command: "ls" }, time: { start: 1 } }) }])).toEqual([["Look.", expect.any(Number)], ["Bash", expect.any(Number)]])
+  })
+
+  test("of a reply that broke off never go out", () => {
+    expect(lines([{ type: "message.start", message }, thought("hm"), text("Hal"), { type: "message.restart", message }, text("Hello."), finish])).toEqual([["Hello.", 77]])
+  })
 })
 
 describe("ids", () => {
@@ -184,8 +214,8 @@ describe("progress of an answer", () => {
       { type: "part.delta", part: thought("hmm"), delta: "hmm" }, { type: "part.end", part: thought("hmm") },
       { type: "part.delta", part: text("Hello"), delta: "Hello" }, { type: "part.end", part: text("Hello") },
       { type: "tool.state", part: pending },
-      { type: "tool.input", part: pending, text: '{"filePath":"src/a \\"b\\".ts","content":"line' },
-      { type: "tool.input", part: pending, text: `{"filePath":"src/a \\"b\\".ts","content":"${"x".repeat(3_600)}` },
+      { type: "tool.input", part: pending, delta: '{"filePath":"src/a \\"b\\".ts","content":"line' },
+      { type: "tool.input", part: pending, delta: "x".repeat(3_600) },
     ])
     expect(lines).toMatchObject([
       { subtype: "partial", phase: "prefill", processed: 100, total: 2_000, cached: 50 },
@@ -204,6 +234,15 @@ describe("progress of an answer", () => {
       { type: "part.delta", part: text("abcde"), delta: "" }, { type: "part.end", part: text("abcde") }, 60,
     ], 40)
     expect(lines.map((line) => line["text"])).toEqual(["a", "abcd"])
+  })
+
+  test("nothing more comes of a reply that broke off, and the next try counts from zero", async () => {
+    const lines = await run([
+      { type: "message.start", message }, { type: "part.delta", part: text("x".repeat(400)), delta: "" },
+      { type: "part.delta", part: text("x".repeat(800)), delta: "" }, { type: "message.restart", message }, 60,
+      { type: "part.delta", part: text("Hi"), delta: "" }, 60,
+    ], 40)
+    expect(lines.map((line) => [(line["text"] as string).length, line["estimated_tokens"]])).toEqual([[400, expect.any(Number)], [2, 1]])
   })
 
   test("of a long text only its end goes out", async () => {

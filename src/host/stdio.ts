@@ -342,6 +342,8 @@ export class Driver {
   private submit(item: TurnInput & { id: string }): void {
     this.seen.add(item.id)
     this.waiting.push(item)
+    // A reader learns first which session the lines belong to
+    if (this.lastInit === undefined) this.init()
     this.lifecycle(item.id, "queued")
     this.queue!.wake()
   }
@@ -420,6 +422,8 @@ export class Driver {
 
   private modelList(host: HostSession): Json[] {
     const current = host.spec(), specs = host.models.choices()
+    // What servers have said about themselves since
+    this.models.clear()
     return [...new Set(specs.includes(current) ? specs : [current, ...specs])].map((spec) => {
       const info = this.modelInfo(spec)
       const efforts = (info as { efforts?: readonly string[] } | undefined)?.efforts ?? REASONING_EFFORTS
@@ -465,6 +469,7 @@ export class Driver {
     const text = JSON.stringify(line)
     if (text === this.lastInit) return
     this.lastInit = text
+    this.saidMode = String(line["permissionMode"])
     this.send(line)
   }
 
@@ -540,8 +545,19 @@ export class Driver {
     const host = await this.open()
     if (host.gate.permissionMode !== wanted.mode) await host.setMode(wanted.mode)
     this.dontAsk = wanted.dontAsk
-    this.send({ type: "system", subtype: "status", status: null, permissionMode: wireMode(host.gate.permissionMode, this.dontAsk) })
+    this.saidMode = undefined
+    this.sayMode()
     return {}
+  }
+
+  private saidMode: string | undefined
+
+  /** Also when it wasn't the host that changed it: an approved plan ends plan mode */
+  private sayMode(): void {
+    const mode = wireMode(this.host!.gate.permissionMode, this.dontAsk)
+    if (mode === this.saidMode) return
+    this.saidMode = mode
+    this.send({ type: "system", subtype: "status", status: null, permissionMode: mode })
   }
 
   private setModel(host: HostSession, raw: unknown): Json {
@@ -727,6 +743,9 @@ export class Driver {
         this.turn.requests++
         this.turn.text = []
         break
+      case "message.restart":
+        this.turn.text = []
+        break
       case "part.end":
         if (event.part.type === "text" && event.part.text.trim().length > 0) this.turn.text.push(event.part.text)
         break
@@ -734,6 +753,7 @@ export class Driver {
         this.tasks.call(event.part)
         // The id may come back with the next call
         if (event.part.state.status === "completed" || event.part.state.status === "error") this.questions.delete(event.part.callID)
+        this.sayMode()
         break
       case "step.finish": {
         const info = this.modelInfo(this.host?.spec() ?? ""), usage = wireUsage(event.part.tokens, info?.cacheInInput ?? true)
@@ -805,7 +825,9 @@ export class Driver {
     }
     if (response["behavior"] !== "allow") {
       if (response["interrupt"] === true) this.host?.interrupt()
-      throw denied(request, refusal(request, String(response["message"] ?? "").trim(), call.name))
+      const comment = String(response["message"] ?? "").trim()
+      // With the comment on it the gate can word the refusal for whoever made the call
+      throw Object.assign(denied(request, refusal(request, comment)), { comment })
     }
     const changed = changedInput(call.input, asRecord(response["updatedInput"]))
     if (changed && part) {
@@ -814,6 +836,13 @@ export class Driver {
       const next = { ...asRecord(input), ...changed }
       this.allowed.add(`${part.tool} ${JSON.stringify(next)}`)
       throw denied(request, `Permission denied for this input: the user changed the call. Nothing ran. Send it again with exactly this input: ${JSON.stringify(next)}`)
+    }
+    // A mode picked along with a plan holds before the plan is carried out, or the first
+    // steps run in the mode from before it
+    if (request.permission === "exit_plan") {
+      const mode = (Array.isArray(response["updatedPermissions"]) ? response["updatedPermissions"] : []).map(asRecord).find((one) => one["type"] === "setMode")?.["mode"]
+      if (mode !== undefined) await this.setMode(String(mode)).catch((error: unknown) => warn(describe(error)))
+      return "once"
     }
     return this.granted(request, call.name, response["updatedPermissions"])
   }
@@ -878,6 +907,8 @@ export class Driver {
   // ───────────────────────────────────────────── Lines out
 
   private lifecycle(id: string, state: string): void {
+    // Nobody gave the prompt of the command line an id
+    if ("prompt" in this.options.input) return
     this.send({ type: "command_lifecycle", command_uuid: id, state })
   }
 
@@ -980,8 +1011,7 @@ const nobody = ({ permission, patterns }: PromptRequest): string =>
   `Permission denied: ${permission} on "${patterns[0] ?? ""}" needs approval, and nobody can give it in this run. It did not run, and every other way to the same effect is denied too. ` +
   "This is not a user rejection. Finish what does not need it, and say in your answer what you left out and why."
 
-function refusal({ permission, patterns }: PromptRequest, message: string, tool: string): string {
-  if (tool === "ExitPlanMode") return `The user rejected the plan, and plan mode stays on.${message ? ` The user says: ${message}` : ""} Change the plan accordingly and present it again.`
+function refusal({ permission, patterns }: PromptRequest, message: string): string {
   return `Permission denied: the user rejected ${permission} on "${patterns[0] ?? ""}". It did not run.${message ? ` The user says: ${message}` : ""} ` +
     "Do not retry it or get the same effect another way. Go on with what does not need it, or ask the user what they want instead."
 }

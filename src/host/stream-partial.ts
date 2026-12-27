@@ -26,12 +26,16 @@ export class Partials {
   private before = 0
   /** The block being written */
   private growing: { id: string; text: string } | undefined
+  /** Arguments of the calls in this message so far, by part */
+  private readonly inputs = new Map<string, string>()
 
   constructor(private readonly send: (line: Line) => void, private readonly naming: ToolNaming, private readonly everyMs = PARTIAL_EVERY_MS) {}
 
   handle(event: UIEvent): void {
     switch (event.type) {
       case "message.start":
+      // What it wrote so far is void, and it begins again
+      case "message.restart":
         this.stop()
         break
       case "prefill":
@@ -48,7 +52,8 @@ export class Partials {
         break
       }
       case "tool.input": {
-        const { part, text } = event
+        const { part } = event, text = (this.inputs.get(part.id) ?? "") + event.delta
+        this.inputs.set(part.id, text)
         this.grow(part.id, text)
         this.offer(() => {
           const { name, target } = this.target(part.tool, text)
@@ -80,6 +85,7 @@ export class Partials {
   stop(): void {
     this.before = 0
     this.growing = undefined
+    this.inputs.clear()
     this.drop()
   }
 

@@ -101,7 +101,7 @@ export function permissionSuggestions(request: PromptRequest, tool: string, opti
     return ["session", "localSettings"].map((destination) => ({ type: "addDirectories", directories: request.patterns, destination }))
   }
   const out: Json[] = []
-  if (options.acceptEdits && request.permission === "edit") out.push({ type: "setMode", mode: "acceptEdits", destination: "session" })
+  if (options.acceptEdits && (request.permission === "edit" || request.permission === "exit_plan")) out.push({ type: "setMode", mode: "acceptEdits", destination: "session" })
   const rules = ruleSuggestion(request, tool)
   if (rules.length === 0) return out
   if (!request.forbidAlways) out.push({ type: "addRules", rules, behavior: "allow", destination: "localSettings" })

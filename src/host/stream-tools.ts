@@ -189,6 +189,9 @@ export function wireResult(part: ToolPart, naming: ToolNaming): WireResult | und
       return { text: withoutNudge(output), isError: false }
     case "ask":
       return { text: askText(metadata["asked"]) ?? output, isError: false }
+    case "exit_plan":
+      // Hosts tell "approved" from "still planning" by this alone
+      return { text: output, isError: "decision" in metadata && metadata["decision"] !== "approved" }
     case "task": {
       const id = naming.taskID?.(job) ?? job
       // Done before the call came back: the answer is in the result, as with a subagent that
