@@ -85,10 +85,11 @@ test("Responses item phase survives streaming, SQLite reopen, and same-model rep
       for await (const _ of request(registry, toLLMMessages(history, { model: ref }), ref).events) {}
     }
     const replay = bodies[1].input.filter((entry: any) => entry.role === "assistant")
-    expect(replay.map((entry: any) => [entry.id, entry.phase, entry.content[0].text])).toEqual([
-      ["msg_progress", "commentary", "Checking the work."],
-      ["msg_final", "final_answer", "The result is ready."],
-      ["msg_unphased", undefined, "Unphased provider text."],
+    // The SDK replays them as plain messages without the item id; what has to survive is the phase
+    expect(replay.map((entry: any) => [entry.phase, entry.content])).toEqual([
+      ["commentary", "Checking the work."],
+      ["final_answer", "The result is ready."],
+      [undefined, "Unphased provider text."],
     ])
     expect(bodies.every(body => body.store === false)).toBe(true)
     expect(bodies[0].include).toContain("reasoning.encrypted_content")

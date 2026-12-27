@@ -139,7 +139,8 @@ test("an aborted in-flight request keeps a captured unknown-usage diagnostic", a
     expect(records).toHaveLength(1)
     expect(records[0]!.cache!.actual.totalInputTokens).toBeNull()
     expect(records[0]!.cache!.reasonCodes).toContain("usage_unknown")
-  } finally { stop(); await server.stop(true) }
+  // Not awaited: on Bun 1.3.14 the stop never resolves once the client aborted this request
+  } finally { stop(); void server.stop(true) }
 })
 
 

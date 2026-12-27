@@ -17,6 +17,7 @@
 import { captureProviderRequest } from "../request-metrics.ts"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { extractReasoningMiddleware, wrapLanguageModel } from "ai"
+import { runnableFinishReason } from "../finish-reason.ts"
 import type { Provider, ResolvedModel } from "../registry.ts"
 import { DEFAULT_CONTEXT_LIMIT } from "../types.ts"
 
@@ -83,7 +84,7 @@ export function openAICompatProvider(options: {
         // provider path verified is not the same as verified".
         model: wrapLanguageModel({
           model: client(modelID),
-          middleware: extractReasoningMiddleware({ tagName: "think" }),
+          middleware: [extractReasoningMiddleware({ tagName: "think" }), runnableFinishReason],
         }),
         /**
          * There's no such thing as a signature on this path, so either send the text
