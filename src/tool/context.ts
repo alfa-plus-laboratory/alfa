@@ -33,6 +33,11 @@ export interface ToolContextDeps {
   history?(): import("../session/schema.ts").MessageWithParts[]
   /** See ToolContext.checkpoint */
   checkpoint?(path: string): Promise<void>
+  /** See ToolContext.limits, declares, mayRead and images */
+  limits?: ToolContext["limits"]
+  declares?: ToolContext["declares"]
+  mayRead?: ToolContext["mayRead"]
+  images?: boolean
   /** If this path belongs to a subagent, its name. See ToolContext.owner */
   owner?: string
   onProgress(callID: string, text: string): void
@@ -76,6 +81,10 @@ export function createToolContext(
     ...(deps.nudge ? { nudge: deps.nudge } : {}),
     ...(deps.history ? { history: deps.history } : {}),
     ...(deps.checkpoint ? { checkpoint: deps.checkpoint } : {}),
+    ...(deps.limits ? { limits: deps.limits } : {}),
+    ...(deps.declares ? { declares: deps.declares } : {}),
+    ...(deps.mayRead ? { mayRead: deps.mayRead } : {}),
+    ...(deps.images ? { images: true } : {}),
     ...(deps.skills ? { skills: deps.skills } : {}),
     ...(deps.owner ? { owner: deps.owner } : {}),
   }

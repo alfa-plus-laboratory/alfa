@@ -10,6 +10,7 @@
  * execution environment completely different from local tools. If tools grew directly on
  * the SDK's tool(), every new kind of tool would mean touching the loop.
  */
+import type { ContextLimits } from "../agent/limits.ts"
 import type { AccessManager } from "../security/access.ts"
 import type { ZodType } from "zod"
 import type { SkillSet } from "../prompt/skills.ts"
@@ -240,6 +241,21 @@ export interface ToolContext {
    * be undone (see session/checkpoint.ts). Not wired = nothing keeps copies on this path.
    */
   checkpoint?(path: string): Promise<void>
+  /** What the model's window allows. Absent = the numbers of a large window; read it through limitsOf */
+  limits?: ContextLimits
+  /**
+   * Whether the model has this tool in its list. false = it reaches it through more_tools.
+   * Absent = every tool is in the list. Texts that name a tool go through callHint
+   */
+  declares?(id: string): boolean
+  /**
+   * Whether the rules let this file (absolute path) be read without a question. For tools
+   * that look at many files: they leave the others out instead of asking for each one.
+   * Absent = only the built-in list of secret names decides
+   */
+  mayRead?(path: string): boolean
+  /** ToolResult.images reach the model on this path. Absent = it gets the text only */
+  images?: boolean
   /** Push intermediate progress to the UI (never enters the model's context). */
   onProgress(text: string): void
   /** Accumulate into this call's metadata; visible to both the UI and storage. */
@@ -290,25 +306,48 @@ export interface ContextView {
   slices: Array<{ key: string; tokens: number }>
 }
 
+/** Same shape as an attached image: data is a `data:` URL */
+export interface ToolImage {
+  mediaType: string
+  data: string
+  filename?: string
+}
+
 export interface ToolResult {
   /** The text returned to the model. */
   output: string
+  /** Pictures that belong to the text. Only set where ToolContext.images says they arrive */
+  images?: ToolImage[]
   /** Structured extras for the UI / storage. truncated is a convention field, required. */
   metadata: Record<string, unknown> & { truncated: boolean }
   /** A one-line summary, used as the tool card title in terminal rendering. */
   title?: string
 }
 
+/**
+ * What a description may depend on. All of it holds for a whole session with one model: a
+ * text that changed between two calls would change the start of the prompt, and the cache
+ * with it.
+ */
+export interface ToolSetup {
+  limits: ContextLimits
+  /** See ToolContext.declares */
+  declares(id: string): boolean
+}
+
+/** Fixed, or rendered for the model. Without a setup: a large window, every tool declared */
+export type ToolText = string | ((setup?: ToolSetup) => string)
+
+/** The texts of a tool. Who gets which is decided in tool/present.ts */
+export interface ToolTexts {
+  description: ToolText
+  /** Only what the model is shown. The arguments are checked against ToolDef.parameters */
+  parameters?: ZodType | ((setup?: ToolSetup) => ZodType)
+}
+
 export interface ToolDef<Args = unknown> {
   id: string
-  /**
-   * The tool description the model sees. May be a lazy function — bash has to render it
-   * dynamically from the current shell and its limit constants. Deliberately not given the
-   * ToolContext: the description is **one per request**, while the context is **one per
-   * call**; tying the two together would make the description change with each call and
-   * wreck the prompt cache outright.
-   */
-  description: string | (() => string)
+  description: ToolText
   parameters: ZodType<Args>
   /**
    * JSON Schema handed straight to the provider. For tools whose **parameter shape isn't
@@ -329,16 +368,28 @@ export interface ToolDef<Args = unknown> {
   rawSchema?: unknown
   /**
    * The output is text nobody vetted (command output, file matches, a job's log), so the
-   * registry runs it through `inspectLocalText` and puts any warning in front of it. See
+   * registry runs it through `inspectLocalText` and puts any warning behind it. See
    * the ★ on inspectLocalText. Tools that already handle their own untrusted content
    * (read, webfetch, MCP) leave this unset so the warning isn't given twice.
    */
   outputSource?: "command"
+  /** Which end of an over-long result is kept (tool/registry.ts). Default: the start */
+  keep?: "start" | "end"
   /**
    * What a model with the compact profile sees instead (ModelInfo.profile). `parameters`
    * must accept no more than the full one does: execute() is the same.
    */
-  compact?: { description: string; parameters?: ZodType }
+  compact?: ToolTexts
+  /** What a subagent sees instead, where its use of the tool differs */
+  subagent?: ToolTexts & { compact?: ToolTexts }
+  /** The line that stands for this tool in more_tools when it isn't declared. Without one, only its name */
+  catalog?: string
+  /** In the compact profile: the window from which on it is declared. Absent = never */
+  compactFrom?: number
+  /** Declared directly however large its source is (MCP: `_meta["anthropic/alwaysLoad"]`) */
+  alwaysLoad?: boolean
+  /** Only more_tools has it: whether that tool can be called through this one */
+  reaches?(id: string): boolean
   execute(args: Args, ctx: ToolContext): Promise<ToolResult>
 }
 
