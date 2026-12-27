@@ -218,6 +218,11 @@ export interface LLMRequest {
   thinking?: boolean
   /** Unset = send nothing, the provider's default applies. See ReasoningEffort */
   effort?: ReasoningEffort
+  /**
+   * Shape of the answer, for a request without tools. A request, not a guarantee: only sent
+   * where the server is known to take one, so the reader still has to parse defensively.
+   */
+  jsonSchema?: { name: string; schema: Record<string, unknown> }
   abortSignal: AbortSignal
 }
 

@@ -192,13 +192,8 @@ describe("Gate interaction", () => {
     const error = await gate.ask({ permission: "bash", patterns: ["rm -rf build"] }).catch((e) => e)
     expect(error).toBeInstanceOf(PermissionDeniedError)
     expect(error.message).toContain("Do not retry")
-    /**
-     * ★ It must also point at that skill. The moment of rejection is exactly when the
-     *   model needs it most and is least likely to open it — it has just been handed
-     *   what looks like a complete explanation, so it goes on to make up "which setting
-     *   to change" by itself.
-     */
-    expect(error.message).toContain("alfa-permissions")
+    // And what comes next instead
+    expect(error.message).toContain("ask the user what they want instead")
   })
 
   test("after always, the same prefix isn't asked again", async () => {

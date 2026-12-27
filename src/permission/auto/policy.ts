@@ -23,6 +23,7 @@
  *   common (the agent looking around) and blocking it would bring back the approval
  *   fatigue auto exists to remove; the classifier's job is the high end.
  */
+import type { Answerer } from "../../tool/types.ts"
 import type { Distribution, Scores } from "./classifier.ts"
 
 export const RISK_AT = 0.3
@@ -62,29 +63,24 @@ export function assess(scores: Scores): Assessment {
  *
  * ★ "ask the user" is offered on purpose (replacing the earlier "never seek approval" rule): the
  *   user's explicit yes is what intent 3 means, so asking is not a way around the gate,
- *   it is the gate working. What stays forbidden is resubmitting unchanged or routing
- *   the same effect through another tool.
+ *   it is the gate working. Who has nobody to ask is told so, or it goes looking for a way.
  */
-export function explain(assessment: Assessment, scores: Scores, options: { subagent?: boolean } = {}): string {
+export function explain(assessment: Assessment, scores: Scores, who: Answerer = "user"): string {
   const { intent, harm, reach, leak, risk } = assessment
-  const lines = [
+  const odds = probabilities(scores, risk)
+  return [
     `Blocked by the auto-mode classifier: intent=${intent} harm=${harm} reach=${reach} leak=${leak} (0-3). ` +
       `Risk ${risk} needs intent ${risk}; the user's request scores ${intent}.`,
-  ]
-  const odds = probabilities(scores, risk)
-  if (odds) lines.push(odds)
-  lines.push(
-    "intent = how directly the user asked for this; harm = worst realistic damage; reach = where side effects land; leak = private data exposed or sent out.",
-    // A subagent has no ask tool (agent/subagent.ts): the question has to travel up
-    options.subagent
-      ? "Do not resubmit this unchanged or reach the same effect through another tool. Either take a lower-risk approach, " +
-        "or, if this exact operation is what the task needs, stop and say so in your report; only the main agent can ask the user, " +
-        "and their explicit confirmation is what raises intent."
-      : "Do not resubmit this unchanged or reach the same effect through another tool. Either take a lower-risk approach, " +
-        "or, if this exact operation is what the task needs, ask the user whether to do it (say what it does and what it risks); " +
-        "their explicit confirmation is what raises intent.",
-  )
-  return lines.join("\n")
+    ...(odds ? [odds] : []),
+    "It did not run. intent = how directly the user asked for this; harm = worst realistic damage; reach = where the effects land; leak = private data exposed or sent out.",
+    `Do not send it again unchanged or get the same effect another way. Take a less risky way if there is one. If the task needs exactly this, ${NEXT[who]}`,
+  ].join("\n")
+}
+
+const NEXT: Record<Answerer, string> = {
+  user: "ask the user: say what it does and what could go wrong. A clear yes raises intent.",
+  main: "leave it out and say so in your report; only the main agent can ask the user.",
+  nobody: "leave it out, finish the rest, and say in your answer what you left out and why.",
 }
 
 /**
