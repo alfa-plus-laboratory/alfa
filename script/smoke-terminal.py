@@ -38,6 +38,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         text=user if isinstance(user,str) else str(user)
         if 'longwait' in text: time.sleep(3)
         tools=[m for m in messages if m['role']=='tool']
+        # alfa numbers calls itself, so a call is known by what it asked for
+        called=lambda what: any(what in json.dumps(m.get('tool_calls') or []) for m in messages)
         delta={'content':'接続成功。日本語と中文を表示できます。'}
         finish='stop'
         if '修改' in text:
@@ -48,7 +50,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 delta={'tool_calls':[{'index':0,'id':'call'+str(len(tools)),'type':'function','function':{'name':tool,'arguments':json.dumps(args)}}]};finish='tool_calls'
             else:delta={'content':'修改完成，value 已变成 2。'}
         if 'trust-fixture-request' in text:
-            if not any(m.get('tool_call_id','').startswith('trust-fixture-') for m in tools):
+            if not called('ALFA_TRUST_FIXTURE_TOKEN'):
                 calls=[('read',{'filePath':str(work/'outside/fixture.txt')}),('bash',{'command':'printf "%s" "$ALFA_TRUST_FIXTURE_TOKEN"'})]
                 delta={'tool_calls':[{'index':i,'id':f'trust-fixture-{i}','type':'function','function':{'name':name,'arguments':json.dumps(args)}} for i,(name,args) in enumerate(calls)]};finish='tool_calls'
             else: delta={'content':'full-trust-fixture complete'};finish='stop'
@@ -62,7 +64,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 delta={'tool_calls':[{'index':i,'id':f'task-{i}','type':'function','function':{'name':'task','arguments':json.dumps({'name':f'check-{i}','prompt':'permission-child: read the test fixture'})}} for i in range(5)]};finish='tool_calls'
             else: delta={'content':'Parent progress while children work.'};finish='stop'
         if 'draft-permission-request' in text:
-            if not any(m.get('tool_call_id')=='draft-probe' for m in tools):
+            if not called('approval-draft-marker'):
                 time.sleep(0.7)
                 delta={'tool_calls':[{'index':0,'id':'draft-probe','type':'function','function':{'name':'bash','arguments':json.dumps({'command':'echo approval-draft-marker'})}}]};finish='tool_calls'
             else:delta={'content':'draft-permission complete'};finish='stop'
