@@ -40,8 +40,11 @@ const MIN_FREED = 60
 /** A user who asks for it gets a summary of anything longer than one exchange */
 const MIN_MESSAGES = 4
 
-/** Whose results can be had again by the same call */
-const REPEATABLE = new Set(["read", "grep", "glob", "webfetch", "websearch", "recall"])
+/**
+ * Whose results can be had again by the same call. A tool that ran through more_tools stands
+ * in the history under its own name, so what is left there under more_tools only described one
+ */
+const REPEATABLE = new Set(["read", "grep", "glob", "webfetch", "websearch", "recall", "more_tools"])
 /** The user's own words, and instructions the model is still working by */
 const NEVER_CLEARED = new Set(["ask", "skill"])
 
@@ -250,7 +253,7 @@ export function clearable(history: MessageWithParts[], live: MessageWithParts[],
   const turnOf = new Map(turns.flatMap((turn) => turn.messages.map((entry) => [entry.info.id, turn.number] as const)))
   for (const { part } of old) {
     if (NEVER_CLEARED.has(part.tool)) continue
-    const text = repeatable(part) ? CLEARED : clearedAction(turnOf.get(part.messageID))
+    const text = REPEATABLE.has(part.tool) ? CLEARED : clearedAction(turnOf.get(part.messageID))
     const freed = resultTokens(sentResult(part)) - resultTokens(text)
     if (freed < MIN_FREED) continue
     out.results.push({ part, text })
@@ -266,13 +269,6 @@ export function clearable(history: MessageWithParts[], live: MessageWithParts[],
     }
   }
   return out
-}
-
-/** A deferred tool runs through more_tools, which has its name as an argument */
-function repeatable(part: ToolPart): boolean {
-  if (part.tool !== "more_tools") return REPEATABLE.has(part.tool)
-  const input = "input" in part.state ? part.state.input as { name?: unknown } | undefined : undefined
-  return typeof input?.name === "string" && REPEATABLE.has(input.name)
 }
 
 /** ★ "Call it again" behind a commit or a migration asks for a second one */
