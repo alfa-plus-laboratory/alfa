@@ -167,7 +167,6 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
       return request.makeToolContext(call)
     },
     nativeApplyPatch,
-    profile: resolved.info.profile ?? "full",
     noToolCalls,
   })
 

@@ -30,6 +30,7 @@ import {
 } from "../session/schema.ts"
 import { newPartID } from "../session/id.ts"
 import type { Store } from "../session/store.ts"
+import { throughMoreTools } from "../tool/more_tools.ts"
 import { Emitter, type UIEvent } from "./events.ts"
 import { cutCall, cutSibling, type EndlessWatch } from "./recovery.ts"
 import { INTERRUPTED, NEVER_RAN } from "./to-model-messages.ts"
@@ -168,7 +169,12 @@ export class Processor {
         const part = this.openTool(event.callID, event.tool)
         part.tool = event.tool
         this.toolCalls++
-        part.state = { status: "running", input: event.input, time: { start: Date.now() } }
+        const real = throughMoreTools(event.tool, event.input)
+        if (real) {
+          part.via = event.tool
+          part.tool = real.tool
+        }
+        part.state = { status: "running", input: real ? real.input : event.input, time: { start: Date.now() } }
         this.save(part)
         this.emitter.emit({ type: "tool.state", part })
         break

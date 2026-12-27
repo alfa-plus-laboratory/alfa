@@ -43,7 +43,6 @@ import {
   FLOW_WINDOW_MIN,
   isFlowWindow,
   MAX_AGENT_JOBS,
-  MAX_FLOW_ALIVE_JOBS,
 } from "../agent/flow.ts"
 import { loadConfig, saveConfig, rememberLanguage, InvalidProviderTypeError } from "../config/config.ts"
 import {
@@ -534,6 +533,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       ...(flags.effort === undefined ? {} : { effort: isReasoningEffort(flags.effort) ? flags.effort : null }),
       ...(flags.continue === true ? { continueLatest: true } : {}),
       title: !oneShot,
+      // The same test as canPrompt: only a terminal on both ends can show a question and take an answer
+      unattended: !canPrompt(),
       // A -p run is gone before anyone could read a reply
       reachable: !oneShot,
       ...(flags.report ? { report: flags.report } : {}),
@@ -996,7 +997,8 @@ function banner(deps: InteractiveDeps): void {
   //   cost money
   const flow = deps.agentflow()
   if (flow !== false) {
-    warn(t.agentflowBanner(flow, MAX_FLOW_ALIVE_JOBS), t.agentflowBanner(flow, MAX_FLOW_ALIVE_JOBS))
+    const line = t.agentflowBanner(flow, deps.flowTotal())
+    warn(line, line)
   }
   const remembered = deps.gate.listApproved().length
   if (remembered > 0) {
@@ -1425,11 +1427,7 @@ function agentflowCommand(arg: string, deps: InteractiveDeps): void {
   }
 
   deps.setAgentflow(next)
-  // ★ Say the same thing twice: once for the user (the three lines below), once for the
-  //   model. Change only system and in a session twenty turns in it barely budges — see
-  //   noteToModel
-  if (next !== current) deps.noteToModel(flowNote(next))
-  const head = theme.dim("  ") + theme.bold(next === false ? t.agentflowOff : t.agentflowOn(next, MAX_FLOW_ALIVE_JOBS))
+  const head = theme.dim("  ") + theme.bold(next === false ? t.agentflowOff : t.agentflowOn(next, deps.flowTotal()))
   const hint = theme.dim(`  ${next === false ? t.agentflowOffHint(MAX_AGENT_JOBS) : t.agentflowHint}`)
   // ★ The warning must come **when it's turned on**, not when the tenth box pops up
   const warn =
@@ -1437,28 +1435,6 @@ function agentflowCommand(arg: string, deps: InteractiveDeps): void {
       ? `\n${theme.yellow(`  ⚠ ${t.agentflowConfirmWarning}`)}`
       : ""
   deps.reply(`${head}\n${hint}${warn}`)
-}
-
-/**
- * The message given to the model the moment the switch flips. **Exported for unit
- * tests.**
- *
- * None of three things in the wording can be left out:
- *   · The first line states "not from the user". It's a user message (only that role can
- *     be inserted between turns), and the model's first reaction to a user message is "a
- *     person is talking to me".
- *   · State clearly what the setting is **now**, numbers included — those two numbers are
- *     the entire content of this switch.
- *   · Say outright that **nothing needs redoing**. Otherwise a model just told "go
- *     parallel now" may well tear apart the half it has already finished and redo it,
- *     when the user only flipped a switch.
- */
-export function flowNote(flow: number | false): string {
-  const head = "Automated message, not from the user."
-  if (flow === false) {
-    return `${head} The user has just switched agentflow off. The "Agentflow is on" section is gone from your system prompt: back to ordinary working, up to ${MAX_AGENT_JOBS} subagents at a time, with no expectation that you fan work out. Carry on from where you are — nothing needs redoing.`
-  }
-  return `${head} The user has just switched agentflow on: up to ${MAX_FLOW_ALIVE_JOBS} subagents in flight, ${flow} of them running at once. Your system prompt now carries an "Agentflow is on" section — read it and work that way from here, whatever you have been doing so far in this conversation. Carry on from where you are; nothing already finished needs redoing.`
 }
 
 /**

@@ -11,14 +11,11 @@ import { jsonSchema, tool, type ToolSet } from "ai"
 import { openai } from "@ai-sdk/openai"
 import type { ToolContext, ToolDef } from "../tool/types.ts"
 import { runTool } from "./tool-call.ts"
-import type { ModelProfile } from "./types.ts"
 
 export interface AdaptOptions {
   tools: ToolDef<any>[]
   makeToolContext(call: { callID: string; abortSignal: AbortSignal }): ToolContext
   nativeApplyPatch?: boolean
-  /** "compact" shows a tool's short text and parameters where it has them (ToolDef.compact) */
-  profile?: ModelProfile
   /**
    * Declare the tools, but let none of them run. The last step of a turn asks for text only;
    * taking the tools out of that request, or changing the choice of tools, would make every
@@ -31,14 +28,12 @@ export interface AdaptOptions {
 const NO_TOOLS_NOW = "No tool runs on this step. Answer with text only."
 
 export function adaptTools(options: AdaptOptions): ToolSet {
-  const compact = options.profile === "compact"
   const entries = options.tools
     // ⚠ Must be sorted. Tool definitions are the earliest part of the cache prefix after
     //   the system prompt; an order that shifts with the registration code means the
     //   prompt cache always misses.
     .toSorted((a, b) => a.id.localeCompare(b.id))
     .map((def) => {
-      const full = typeof def.description === "function" ? def.description() : def.description
       const execute = async (input: unknown, { toolCallId, abortSignal }: { toolCallId: string; abortSignal?: AbortSignal }) => {
         if (options.noToolCalls) throw new Error(NO_TOOLS_NOW)
         return await runTool(def, input, () => options.makeToolContext({ callID: toolCallId, abortSignal: abortSignal ?? new AbortController().signal }))
@@ -46,11 +41,14 @@ export function adaptTools(options: AdaptOptions): ToolSet {
       if (options.nativeApplyPatch && def.id === "apply_patch") {
         return [def.id, openai.tools.applyPatch({ execute: async (input, context) => ({ status: "completed" as const, output: await execute(input, context) }) })] as const
       }
-      const shown = compact ? def.compact : undefined
       return [def.id, tool({
-        description: shown?.description ?? full,
-        // MCP schemas bypass the lossy zod round trip; see rawSchema in tool/types.ts.
-        inputSchema: def.rawSchema !== undefined ? (jsonSchema(def.rawSchema as never) as never) : ((shown?.parameters ?? def.parameters) as never),
+        description: typeof def.description === "function" ? def.description() : def.description,
+        // MCP schemas bypass the lossy zod round trip, and our own go out trimmed
+        // (tool/schema.ts). Either way `parameters` is what the arguments are checked with.
+        inputSchema: def.rawSchema === undefined ? (def.parameters as never) : (jsonSchema(def.rawSchema as never, { validate: (value) => {
+          const parsed = def.parameters.safeParse(value)
+          return parsed.success ? { success: true, value: parsed.data } : { success: false, error: parsed.error }
+        } }) as never),
         execute,
       })] as const
     })

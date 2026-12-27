@@ -142,7 +142,7 @@ describe("catalog", () => {
     writeSkill(`${SKILLS_DIR}/one.md`, "---\ndescription: does a thing\n---\n\n" + "x".repeat(5_000))
     const set = discoverSkills({ root: dir, program: "alfa" })
     const text = skillCatalogue(set)
-    expect(text).toContain("- `one` — does a thing")
+    expect(text).toContain("- `one`: does a thing")
     expect(text).not.toContain("xxxx")
     expect(text.length).toBeLessThan(800)
   })
@@ -242,6 +242,7 @@ describe("built-in list", () => {
       "alfa-config",
       "alfa-mcp",
       "alfa-permissions",
+      "alfa-sandbox",
       "alfa-skills",
     ])
     for (const one of set.skills) expect(one.origin).toBe("builtin")
@@ -296,6 +297,8 @@ describe("built-in list", () => {
     for (const one of set.skills) {
       expect(one.description.length).toBeLessThanOrEqual(160)
       expect(one.description).not.toContain("…")
+      // Opened in a 32k window it has to come through whole (ContextLimits.toolResultTokens)
+      expect(one.body.length).toBeLessThan(6_000)
     }
   })
 
@@ -313,10 +316,10 @@ describe("built-in list", () => {
     const set = discoverSkills({ root: dir, program: "alfa", builtin: builtinSkills() })
     const perms = set.skills.find((one) => one.name === "alfa-permissions")!.body
     expect(perms).toContain("shift-tab")
-    expect(perms).toContain("Only `allow` is ever stored")
-    // it must not invent a config option that doesn't exist: config.json has no rule table
-    // today (nothing calls fromConfig)
-    expect(perms).toContain("there is no way to edit it from `config.json` today")
+    expect(perms).toContain("A no is never saved")
+    // The rule table is described as it is written, or the model invents a shape for it
+    expect(perms).toContain('"deny":  ["Read(~/.ssh/**)"')
+    expect(perms).toContain("Deny is stronger than ask, and ask is stronger than allow")
 
     const mcp = set.skills.find((one) => one.name === "alfa-mcp")!.body
     expect(mcp).toContain("/mcp trust")
@@ -453,8 +456,8 @@ describe("shelf", () => {
     writeSkill(`${SKILLS_DIR}/here.md`, "---\ndescription: installed one\n---\n\nx")
     const set = discoverSkills({ root: dir, program: "alfa", libraryDir: shelf() })
     const text = skillCatalogue(set)
-    expect(text).toContain("- `here` — installed one")
-    expect(text).toContain("2 more sit on the user's shelf")
+    expect(text).toContain("- `here`: installed one")
+    expect(text).toContain("2 more are on the user's shelf and not loaded here")
     // not a word of the two shelf skills' names or descriptions may appear in the section
     // sent every turn
     expect(text).not.toContain("deploy-k8s")

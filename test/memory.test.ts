@@ -137,11 +137,12 @@ describe("renderMemories", () => {
     const text = renderMemories({ memos: [{ name: `${MEMORY_DIR}/a.md`, content: "body" }], dropped: 0 })
     expect(text).toContain(`${MEMORY_DIR}/a.md`)
     expect(text).toContain("body")
-    expect(text).toContain("memory tool")
+    expect(text).toContain("Notes you saved")
+    expect(text).toContain("with `memory`")
   })
 
   test("★ dropped notes must be mentioned — memory silently missing a few is harder to debug than none", () => {
-    expect(renderMemories({ memos: [{ name: "x", content: "y" }], dropped: 3 })).toContain("3 more notes not loaded")
+    expect(renderMemories({ memos: [{ name: "x", content: "y" }], dropped: 3 })).toContain("3 more notes are not loaded")
   })
 })
 

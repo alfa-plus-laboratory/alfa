@@ -20,17 +20,19 @@ export interface HostBench {
   open(options?: Partial<HostOptions>, view?: Partial<HostView>): Promise<HostSession>
   /** The user's config.json as it is on disk now */
   config(): any
+  /** Merged over it, for the sessions opened from now on */
+  setConfig(more: Record<string, unknown>): void
   close(): Promise<void>
 }
 
-/** @param config merged over a config with one keyless provider "stub" and its model "m" */
+/** @param config merged over a config with one keyless provider "stub" and its model "m", which isn't taken for a small one because it runs here */
 export function hostBench(server: { url: string }, config: Record<string, unknown> = {}, model: Record<string, unknown> = {}): HostBench {
   const dir = mkdtempSync(join(tmpdir(), "alfa-host-")), root = join(dir, "workspace"), file = join(dir, "config", "alfa", "config.json")
   mkdirSync(root)
   mkdirSync(join(dir, "config", "alfa"), { recursive: true })
   writeFileSync(file, JSON.stringify({
     check: false, language: { interface: "en" }, model: "stub/m", classifier: { enabled: false },
-    providers: { stub: { type: "openai-chat", baseURL: server.url, noKey: true, models: { m: model } } },
+    providers: { stub: { type: "openai-chat", baseURL: server.url, noKey: true, models: { m: { profile: "full", ...model } } } },
     folders: { [root]: { trust: "trusted", seenAt: "2026-01-01" } },
     ...config,
   }))
@@ -43,6 +45,11 @@ export function hostBench(server: { url: string }, config: Record<string, unknow
     async open(options = {}, view = {}) {
       const stored = options.config ?? loadConfig(), registry = options.registry ?? buildRegistry({ config: stored, auth: options.auth ?? loadAuth() })
       const resolved = registry.resolve("stub/m")
+      if (options.model && !options.registry) {
+        // What a test says about its model holds, whatever the session finds out about the server
+        const { spec, info } = options.model, known = registry.resolve.bind(registry)
+        registry.resolve = (asked, how) => asked === spec || asked === "stub/m" ? { ...known("stub/m", how), info } : known(asked, how)
+      }
       const host = await openSession({
         cwd: root, root, config: stored, registry, model: { spec: "stub/m", ref: resolved.info.ref, info: resolved.info }, mode: "auto", title: false, reachable: false, ...options,
       }, {
@@ -57,6 +64,7 @@ export function hostBench(server: { url: string }, config: Record<string, unknow
       return host
     },
     config: () => JSON.parse(readFileSync(file, "utf8")),
+    setConfig(more) { writeFileSync(file, JSON.stringify({ ...this.config(), ...more })) },
     async close() {
       for (const host of opened) await host.close()
       for (const [key, value] of [["XDG_CONFIG_HOME", before.config], ["XDG_DATA_HOME", before.data]] as const) value === undefined ? delete process.env[key] : (process.env[key] = value)

@@ -30,13 +30,13 @@ export interface StubServer {
   stop(): Promise<void>
 }
 
-export function stubServer(reply: (body: any, index: number) => StubReply | Response): StubServer {
+export function stubServer(reply: (body: any, index: number) => StubReply | Response | Promise<StubReply | Response>): StubServer {
   const requests: any[] = []
   const server = Bun.serve({ port: 0, idleTimeout: 60, async fetch(request) {
     if (request.method !== "POST") return new Response("{}", { status: 404 })
     const body = await request.json()
     requests.push(body)
-    const answer = reply(body, requests.length - 1)
+    const answer = await reply(body, requests.length - 1)
     if (answer instanceof Response) return answer
     if (answer.delayMs) await Bun.sleep(answer.delayMs)
     const chunk = (choice: object, extra: object = {}) => ({ id: "stub", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: {}, finish_reason: null, ...choice }], ...extra })
@@ -71,14 +71,14 @@ export interface Workspace {
   remove(): void
 }
 
-/** @param config merged over a config with one keyless provider "stub" and its model "m" */
+/** @param config merged over a config with one keyless provider "stub" and its model "m", which isn't taken for a small one because it runs here */
 export function workspace(server: { url: string }, config: Record<string, unknown> = {}, model: Record<string, unknown> = {}): Workspace {
   const dir = mkdtempSync(join(tmpdir(), "alfa-cli-")), root = join(dir, "workspace"), settings = join(dir, "config", "alfa")
   mkdirSync(root)
   mkdirSync(settings, { recursive: true })
   writeFileSync(join(settings, "config.json"), JSON.stringify({
     check: false, language: { interface: "en" }, model: "stub/m",
-    providers: { stub: { type: "openai-chat", baseURL: server.url, noKey: true, models: { m: model } } },
+    providers: { stub: { type: "openai-chat", baseURL: server.url, noKey: true, models: { m: { profile: "full", ...model } } } },
     folders: { [root]: { trust: "trusted", seenAt: "2026-01-01" } },
     ...config,
   }))

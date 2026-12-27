@@ -178,6 +178,9 @@ export class RepeatGuard {
   }
 
   private changes(def: ToolDef<any>, args: unknown, ctx: ToolContext): boolean {
+    // It runs another tool, or describes one
+    const { name, arguments: given } = args as { name?: unknown; arguments?: unknown }
+    if (def.id === "more_tools") return given !== undefined && !QUIET.has(String(name))
     if (def.id !== "bash") return !QUIET.has(def.id)
     const command = (args as { command?: unknown }).command
     return typeof command !== "string" || !isFastPath({ permission: "bash", patterns: [command], metadata: { command, workdir: ctx.cwd } }, ctx.root)
@@ -190,7 +193,7 @@ export class RepeatGuard {
 }
 
 /** Change nothing that a later call could see */
-const QUIET = new Set(["read", "grep", "glob", "webfetch", "websearch", "recall", "context", "environment", "todo", "skill", "ask", "more_tools"])
+const QUIET = new Set(["read", "grep", "glob", "webfetch", "websearch", "recall", "context", "environment", "todo", "skill", "ask"])
 
 export class RepeatedCallError extends Error {
   constructor(message: string) {

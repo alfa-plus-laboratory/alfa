@@ -18,10 +18,12 @@
  * unaffected.
  *
  * ── The price: it goes stale, and it's the model's own actions that make it stale ──
- * So the very first sentence of the block has to say plainly "this is a snapshot; if it
- * needs to be accurate, run git yourself". Without that sentence, the model will answer
- * "am I done with my changes" using the status from the moment of startup — a status
- * that doesn't even contain the files it just wrote.
+ * So the first sentence says that it is not updated. Without it the model answers "am I
+ * done with my changes" from the status at startup, which doesn't even contain the files it
+ * just wrote.
+ *
+ * What only this block knows, also later on, is which changes were there before alfa began:
+ * those are the user's, and they are named as such.
  */
 import { isGitRepo } from "../fs/workspace.ts"
 
@@ -116,46 +118,34 @@ function mainBranch(root: string): string | undefined {
 /**
  * Assemble the section attached to the first message.
  *
- * The opening two sentences are **the most important part of the whole block**: it's a
- * snapshot, it goes stale, and if accuracy matters, run it yourself. Everything else is
- * a fact git can be asked for again; only those two sentences are not.
+ * What is cut has to be stated: a status that looks like 20 changes but is really 300 leads
+ * to "that's all of it, commit it together".
  */
-export function renderGitSnapshot(snapshot: GitSnapshot): string {
-  const lines = [
+export function renderGitSnapshot(snapshot: GitSnapshot, options: { commits?: boolean } = {}): string {
+  const hidden = snapshot.statusTotal - snapshot.status.length
+  return [
     "<git-status>",
-    "A snapshot of this repository, taken when the session started. It is never refreshed —",
-    "your own edits and commits go straight past it. Run git yourself whenever the current",
-    "state matters.",
+    "The repository when this session started. It is not updated; run git when the current state matters.",
     "",
-    snapshot.detached
-      ? `Current branch: (detached HEAD at ${snapshot.head})`
-      : `Current branch: ${snapshot.head}`,
-  ]
-  if (snapshot.mainBranch) lines.push(`Main branch: ${snapshot.mainBranch}`)
-
-  lines.push("")
-  if (snapshot.statusTotal === 0) {
-    lines.push("Working tree clean at that moment.")
-  } else {
-    lines.push(`Uncommitted changes (${snapshot.statusTotal}):`, ...snapshot.status)
-    // What's cut must be stated. A status that looks like 20 changes but is really 300
-    // is more likely to lead it to a wrong call than no status at all ("that's all of
-    // it, let's commit it together")
-    const hidden = snapshot.statusTotal - snapshot.status.length
-    if (hidden > 0) lines.push(`[... ${hidden} more file${hidden === 1 ? "" : "s"} not listed]`)
-  }
-
-  if (snapshot.commits.length > 0) {
-    lines.push("", "Recent commits:", ...snapshot.commits)
-  }
-  lines.push("</git-status>")
-  return lines.join("\n")
+    `Current branch: ${snapshot.detached ? `(detached HEAD at ${snapshot.head})` : snapshot.head}`,
+    ...(snapshot.mainBranch ? [`Main branch: ${snapshot.mainBranch}`] : []),
+    "",
+    ...(snapshot.statusTotal === 0
+      ? ["Working tree clean at that moment."]
+      : [`Uncommitted changes from before this session (${snapshot.statusTotal}). They belong to the user:`, ...snapshot.status]),
+    ...(hidden > 0 ? [`[... ${hidden} more file${hidden === 1 ? "" : "s"} not listed]`] : []),
+    ...(options.commits !== false && snapshot.commits.length > 0 ? ["", "Recent commits:", ...snapshot.commits] : []),
+    "</git-status>",
+  ].join("\n")
 }
 
-/** Take one and assemble it. No repo → undefined — the caller leaves the whole block out */
-export function gitContextBlock(root: string): string | undefined {
+/**
+ * Take one and assemble it. No repo → undefined — the caller leaves the whole block out.
+ * commits: false leaves out the recent commits, for a small window
+ */
+export function gitContextBlock(root: string, options: { commits?: boolean } = {}): string | undefined {
   const snapshot = collectGitSnapshot(root)
-  return snapshot ? renderGitSnapshot(snapshot) : undefined
+  return snapshot ? renderGitSnapshot(snapshot, options) : undefined
 }
 
 /**

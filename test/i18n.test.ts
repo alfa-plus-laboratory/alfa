@@ -133,12 +133,12 @@ describe("reply language instruction", () => {
   })
 
   test("★ auto still gets a line — the prompt is English, and without it the model really answers Chinese questions in English", () => {
-    expect(replyInstruction("auto")).toContain("same language the user writes in")
+    expect(replyInstruction("auto")).toContain("in the language the user writes in")
   })
 
-  test("★ every choice includes 'never translate code and paths'", () => {
+  test("★ every choice says that code and paths are not translated", () => {
     for (const choice of ["auto", "en", "zh", "ja"] as const) {
-      expect(replyInstruction(choice)).toContain("never translate")
+      expect(replyInstruction(choice)).toContain("Leave code, file paths, command output and quoted text as they are")
     }
   })
 })

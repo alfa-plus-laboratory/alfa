@@ -17,7 +17,7 @@ afterEach(async () => { await bench.close(); await server.stop() })
 
 const system = (body: any): string => body.messages.filter((message: any) => message.role === "system").map((message: any) => message.content).join("\n")
 const texts = (host: Awaited<ReturnType<HostBench["open"]>>): string[] =>
-  host.store.listAll(host.session.id).flatMap(message => message.parts).flatMap(part => part.type === "text" ? [part.text] : [])
+  host.store.listAll(host.session.id).flatMap(message => message.parts).flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : [])
 
 test("the driver names the session and its messages", async () => {
   const id = crypto.randomUUID(), host = await bench.open({ newSessionID: id })
@@ -97,7 +97,8 @@ test("the driver's tools, its system prompt and its step limit reach the model",
   expect(outcome).toMatchObject({ hitStepLimit: true, verdict: "step-limit" })
   expect(server.requests).toHaveLength(3)
   expect(seen).toEqual([{ key: "k" }, { key: "k" }])
-  expect(system(server.requests[0]).trimEnd().endsWith("SPEAK LIKE A HOST")).toBe(true)
+  // Behind everything of alfa's own except the reply language
+  expect(system(server.requests[0])).toContain("SPEAK LIKE A HOST\n\nReply in the language the user writes in.")
   // At the end of the messages: the system prompt stays what the server has already read
   expect(system(server.requests[2])).toBe(system(server.requests[0]))
   expect(server.requests[2].messages.at(-1).content).toBe(maxStepsPrompt(3))

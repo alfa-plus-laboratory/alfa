@@ -10,7 +10,6 @@ import { SshHostAccess } from "../src/security/ssh-access.ts"
 import { runSsh, sshArgs, inspectSshConfig } from "../src/security/ssh.ts"
 import { runtimeSnapshot } from "../src/security/runtime.ts"
 import { AccessManager } from "../src/security/access.ts"
-import { buildSystem } from "../src/prompt/system.ts"
 import { EnvironmentTool } from "../src/tool/environment.ts"
 import { createToolContext } from "../src/tool/context.ts"
 import { scan } from "../src/tool/bash/scan.ts"
@@ -80,11 +79,7 @@ test("the runtime snapshot updates on grant revocation; the temp dir is read-wri
     expect(runtimeSnapshot(access, "auto").shellExecution).toBe("host")
     expect(runtimeSnapshot(access, "auto").sandbox).toBe("off")
     access.sandboxEnabled = true
-    const before = buildSystem({ cwd: root, root, template: "default", instructions: [], runtime: initial })
     access.add(other, "read")
-    const after = buildSystem({ cwd: root, root, template: "default", instructions: [], runtime: runtimeSnapshot(access, "default") })
-    expect(before.parts[0]).toBe(after.parts[0])
-    expect(before.parts[1]).not.toBe(after.parts[1])
     const ctx = createToolContext({ cwd: root, root, sessionID: "runtime-test", runtime: () => runtimeSnapshot(access, "default"), ask: async () => {}, onProgress() {}, onMetadata() {} }, { messageID: "m", callID: "c", abortSignal: new AbortController().signal })
     expect(JSON.parse((await EnvironmentTool.execute({}, ctx)).output).grants).toHaveLength(1)
     expect(runtimeSnapshot(access, "default").grants).toHaveLength(1)

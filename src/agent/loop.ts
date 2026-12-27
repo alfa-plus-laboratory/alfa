@@ -40,6 +40,7 @@ import { MAX_STEPS, maxStepsPrompt } from "../prompt/max-steps.ts"
 import { newMessageID } from "../session/id.ts"
 import type { AssistantMessage, MessageWithParts, ToolPart } from "../session/schema.ts"
 import type { Store } from "../session/store.ts"
+import { redirectDeferred } from "../tool/more_tools.ts"
 import type { ToolContext, ToolDef } from "../tool/types.ts"
 import { fixedTokens, promptSize, type PromptSize } from "./context.ts"
 import { Emitter, type RecoveryKind, type UIEvent } from "./events.ts"
@@ -90,6 +91,8 @@ export interface LoopDeps {
    * twice.
    */
   memory?(sessionID: string): { text: string; notes: number } | undefined
+  /** The program's own notes in front of a new session's first message, before the other two */
+  opening?(sessionID: string): string[]
   /**
    * Before the first message of a new session, also attach a repo snapshot (branch,
    * uncommitted changes, recent commits).
@@ -255,6 +258,7 @@ export class Loop {
     /** The step limit was announced for this step */
     let told = false
     const guard = new RepeatGuard((attempt) => emitter.emit({ type: "recovery", kind: "repeat", attempt: attempt - 1, limit: RECOVERY_LIMITS.repeat }))
+    const offered = tools.map((tool) => guard.wrap(tool))
 
     while (true) {
       if (input.abortSignal.aborted) {
@@ -340,7 +344,8 @@ export class Loop {
         model: input.model,
         system,
         messages: toLLMMessages(history, { model: input.model, ...(info?.keepReasoning ? { keepReasoning: info.keepReasoning } : {}) }),
-        tools: tools.map((tool) => guard.wrap(tool)),
+        tools: offered,
+        redirectTool: (call) => redirectDeferred(offered, call),
         makeToolContext: (call) => {
           // The tools stay in the request, and a server may ignore that none may be called
           if (isLastStep) throw new Error(NO_STEPS_LEFT)
