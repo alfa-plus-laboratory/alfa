@@ -176,9 +176,10 @@ export function commands(): SlashCommand[] {
       name: "/effort",
       hint: t.cmdEffort,
       bareHint: t.bareCurrent,
-      // All five levels are listed, unlike /agentflow's numbers: which ones exist is
-      // exactly what someone typing this doesn't remember, and there are only five
+      // All the levels are listed, unlike /agentflow's numbers: which ones exist is
+      // exactly what someone typing this doesn't remember, and there are only a few
       args: [
+        { value: "none", hint: uiText("no thinking, where the model allows it", "不思考（如模型支持）", "思考なし（モデルが対応していれば）") },
         { value: "low", hint: t.effortLow },
         { value: "medium", hint: t.effortMedium },
         { value: "high", hint: t.effortHigh },

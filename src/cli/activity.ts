@@ -47,7 +47,8 @@ import { duration } from "../util/format.ts"
 import { theme } from "./theme.ts"
 
 export type Phase =
-  | { kind: "working" }
+  /** reading = how much of the prompt the server has read, in percent, where it says so */
+  | { kind: "working"; reading?: number }
   | { kind: "thinking" }
   | { kind: "writing" }
   | { kind: "tool"; name: string }
@@ -211,6 +212,13 @@ export class Activity {
         this.changed()
         return
       }
+      case "prefill":
+        this.setPhase(event.processed < event.total ? { kind: "working", reading: Math.floor((event.processed / event.total) * 100) } : { kind: "working" }, now)
+        return
+      case "message.restart":
+        this.thought = undefined
+        this.resetStep()
+        return
       case "retry":
         this.setPhase({ kind: "retrying", until: now + event.delayMs }, now)
         return

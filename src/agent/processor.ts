@@ -138,8 +138,14 @@ export class Processor {
         this.emitter.emit({ type: "tool.state", part })
         break
       }
+      case "tool-input-delta": {
+        const part = this.tools.get(event.callID)
+        if (part) this.emitter.emit({ type: "tool.input", part, delta: event.text })
+        break
+      }
       case "tool-call": {
         const part = this.openTool(event.callID, event.tool)
+        part.tool = event.tool
         this.toolCalls++
         part.state = { status: "running", input: event.input, time: { start: Date.now() } }
         this.save(part)
@@ -174,6 +180,13 @@ export class Processor {
         this.emitter.emit({ type: "tool.state", part })
         break
       }
+
+      case "prefill":
+        this.emitter.emit({ type: "prefill", message: this.message, processed: event.processed, total: event.total, cached: event.cached })
+        break
+      case "restart":
+        this.restart()
+        break
 
       // ── step ──
       case "step-start": {
@@ -214,6 +227,17 @@ export class Processor {
         this.emitter.emit({ type: "error", error: event.error })
         break
     }
+  }
+
+  /** No tool has run yet, so nothing but the parts themselves has to go */
+  private restart(): void {
+    for (const part of [...this.text.values(), ...this.reasoning.values()]) this.emitter.emit({ type: "part.end", part })
+    this.text.clear()
+    this.reasoning.clear()
+    this.tools.clear()
+    this.toolCalls = 0
+    this.store.clearParts(this.message.id)
+    this.emitter.emit({ type: "message.restart", message: this.message })
   }
 
   toolStarted(callID: string): void {

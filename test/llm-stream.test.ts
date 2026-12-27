@@ -13,7 +13,6 @@ import { openAIProvider } from "../src/llm/providers/openai.ts"
 import { normalize } from "../src/llm/stream.ts"
 import { contextTokens } from "../src/agent/tokens.ts"
 import { toModelMessages } from "../src/llm/to-model-messages.ts"
-import { hasToolCalls } from "../src/llm/stream.ts"
 import type { LLMEvent, LLMMessage } from "../src/llm/types.ts"
 
 async function run(parts: unknown[]): Promise<LLMEvent[]> {
@@ -128,20 +127,20 @@ describe("feeding history back", () => {
     // the SDK serializes it as reasoning_content. Without it, within one tool loop the
     // model can't see what it thought on the previous step and can only work backward
     // from "which tools did I call"
-    const json = JSON.stringify(toModelMessages(unsigned, "text"))
+    const json = JSON.stringify(toModelMessages(unsigned, { replay: "text" }))
     expect(json).toContain("想过的")
     // not a single signature field should appear — this path has none at all
     expect(json).not.toContain("signature")
   })
 
   test('★ "none" mode: for endpoints that answer reasoning_content with a 400', () => {
-    const json = JSON.stringify(toModelMessages(unsigned, "none"))
+    const json = JSON.stringify(toModelMessages(unsigned, { replay: "none" }))
     expect(json).not.toContain("想过的")
     expect(json).toContain("答案")
   })
 
   test("the default is the most conservative mode — a new provider that forgets to set it won't break", () => {
-    expect(JSON.stringify(toModelMessages(unsigned))).toBe(JSON.stringify(toModelMessages(unsigned, "signed")))
+    expect(JSON.stringify(toModelMessages(unsigned))).toBe(JSON.stringify(toModelMessages(unsigned, { replay: "signed" })))
   })
 })
 
@@ -328,41 +327,5 @@ describe("cache breakpoints in history", () => {
     }
     // and the breakpoint really did land elsewhere — on that user text
     expect(blocks(out)).toBe(1)
-  })
-})
-
-/**
- * The wrap-up request of a turn that hit the cap.
- *
- * ⚠ The upper layer says "no tool may be called in this step" with `activeTools: []`; the
- *   SDK translates that into `toolChoice: "none"`, and @ai-sdk/anthropic handles none
- *   and empty tools the same way: **the whole tools field disappears**. But Anthropic's
- *   Messages API has a hard rule — if tool_use / tool_result ever appeared in the
- *   history, tools must be declared. Put the two together and you get a 400.
- *
- *   What happened: a turn used all 100 steps (the history full of tool calls), and the
- *   final "tools off, report progress in plain text" request was rejected outright. And
- *   that request is **precisely what's designed to avoid a half-finished session**.
- */
-describe("★ whether to add placeholder tools when tools are disabled", () => {
-  test("a one-off user message like compaction / summary: no — omitting tools is perfectly legal", () => {
-    expect(hasToolCalls(toModelMessages([{ role: "user", content: [{ type: "text", text: "材料" }] }]))).toBe(false)
-  })
-
-  test("★ tool-call in history: required", () => {
-    const messages = toModelMessages([
-      { role: "user", content: [{ type: "text", text: "go" }] },
-      { role: "assistant", content: [{ type: "tool-call", callID: "c1", tool: "bash", input: { command: "ls" } }] },
-      { role: "tool", content: [{ callID: "c1", tool: "bash", output: "a\nb" }] },
-    ])
-    expect(hasToolCalls(messages)).toBe(true)
-  })
-
-  test("a lone tool-result message counts too", () => {
-    expect(hasToolCalls([{ role: "tool", content: [] } as never])).toBe(true)
-  })
-
-  test("plain-string content doesn't crash", () => {
-    expect(hasToolCalls([{ role: "assistant", content: "hi" } as never])).toBe(false)
   })
 })

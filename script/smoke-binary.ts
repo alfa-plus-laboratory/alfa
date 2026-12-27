@@ -32,6 +32,8 @@ const model = Bun.serve({
   hostname: "127.0.0.1",
   idleTimeout: 0,
   async fetch(request) {
+    // A server on this machine is asked for its window first
+    if (request.method !== "POST") return new Response("", { status: 404 })
     const body: any = await request.json()
     requests.push({ key: request.headers.get("authorization"), body })
     if (JSON.stringify(body.messages).includes("please hang")) {

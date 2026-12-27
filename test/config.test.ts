@@ -224,6 +224,13 @@ describe("config file", () => {
     expect(() => loadConfig(conf)).toThrow(/models\."a"\.limit must be/)
   })
 
+  test("a limit may give only the window or only the output; the other comes from the server or a default", () => {
+    writeFileSync(conf, JSON.stringify({ providers: { x: { type: "openai-chat", models: { a: { limit: { output: 4_000 } }, b: { limit: { context: 50_000 } } } } } }))
+    expect(loadConfig(conf).providers?.["x"]?.models).toEqual({ a: { limit: { output: 4_000 } }, b: { limit: { context: 50_000 } } })
+    writeFileSync(conf, JSON.stringify({ providers: { x: { type: "openai-chat", models: { a: { limit: {} } } } } }))
+    expect(() => loadConfig(conf)).toThrow(/models\."a"\.limit must be/)
+  })
+
   test("a model's sampling, thinking budget, extra body and profile are kept, and checked", () => {
     const tuned = { sampling: { temperature: 0.6, topP: 0.95, topK: 20, minP: 0, presencePenalty: 1.5 }, thinkingBudget: 2048, extraBody: { chat_template_kwargs: { enable_thinking: false } }, profile: "compact" }
     const write = (model: unknown, provider: object = {}) => writeFileSync(conf, JSON.stringify({ providers: { x: { type: "openai-chat", ...provider, models: { a: model } } } }))

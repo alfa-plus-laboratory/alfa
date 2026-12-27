@@ -293,8 +293,9 @@ export class Loop {
         },
         // Empty array = tool calls forbidden (stream.ts also sets toolChoice to none)
         ...(isLastStep ? { activeTools: [] } : {}),
-        ...(input.thinking ? { thinking: true } : {}),
+        ...(input.thinking !== undefined ? { thinking: input.thinking } : {}),
         ...(input.effort ? { effort: input.effort } : {}),
+        restartable: true,
         abortSignal: AbortSignal.any([input.abortSignal, step.signal]),
       }
 
