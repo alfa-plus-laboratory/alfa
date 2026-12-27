@@ -69,7 +69,9 @@ function serve(paths: Record<string, unknown>, key?: string): Served {
   return { url: `http://localhost:${server.port}`, seen }
 }
 
+// llama.cpp has the list at both addresses. A bare one is stored with the version, as everybody writes it
 const llamaCpp = (context: number, extra: Wire = {}): Record<string, unknown> => ({
+  "/models": { object: "list", data: [{ id: "small", owned_by: "llamacpp" }] },
   "/v1/models": { object: "list", data: [{ id: "small", owned_by: "llamacpp", meta: { n_ctx_train: 262_144 } }] },
   "/props": { build_info: "b1", default_generation_settings: { n_ctx: context }, modalities: { vision: true }, chat_template: "{% if enable_thinking %}", ...extra },
 })

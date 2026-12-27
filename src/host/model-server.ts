@@ -48,7 +48,8 @@ const NOBODY = new Set(["", "openai", "system", "organization", "organization_ow
 
 export async function lookAtServer(input: ServerInput): Promise<ModelServer> {
   const typed = input.baseURL.trim().replace(/\/+$/, "")
-  const addresses = /\/v\d+$/.test(typed) ? [typed] : [typed, `${typed}/v1`]
+  // People leave the version out. Behind a path of its own a gateway may really have none
+  const addresses = /\/v\d+$/.test(typed) ? [typed] : URL.parse(typed)?.pathname === "/" ? [`${typed}/v1`, typed] : [typed, `${typed}/v1`]
   let first: ModelServerError | undefined
   for (const baseURL of addresses) {
     const started = performance.now()
