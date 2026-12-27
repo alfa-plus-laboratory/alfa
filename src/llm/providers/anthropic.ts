@@ -146,6 +146,9 @@ export function anthropicGeneration(modelID: string, official: boolean): Generat
   return NO_EFFORT.has(name) ? { ...LEGACY, effort: [] } : LEGACY
 }
 
+/** The API refuses a smaller one */
+const MIN_THINKING_BUDGET = 1_024
+
 export function anthropicProvider(
   options: {
     apiKey?: string
@@ -232,6 +235,7 @@ export function anthropicProvider(
        *   exception that can't be expressed at all: there `disabled` is a 400, so off can
        *   only mean "don't ask for it" (lower the effort instead).
        */
+      const budgetTokens = Math.min(16_000, Math.floor((request.maxOutput ?? limit.output) / 2))
       const thinkingOption =
         generation.thinking === "always"
           ? thinking
@@ -241,8 +245,8 @@ export function anthropicProvider(
             ? thinking
               ? ({ type: "adaptive" } as const)
               : ({ type: "disabled" } as const)
-            : thinking
-              ? ({ type: "enabled", budgetTokens: Math.min(16_000, Math.floor(limit.output / 2)) } as const)
+            : thinking && budgetTokens >= MIN_THINKING_BUDGET
+              ? ({ type: "enabled", budgetTokens } as const)
               : undefined
 
       /**

@@ -19,21 +19,23 @@
  * What is still refused: a missing dimension, or a value outside 0–3. A guess filled in for
  * either would be a verdict nobody gave.
  *
- * No max-token cap on the request: models whose reasoning can't be turned off spend part
- * of the output budget before the first visible character, and a tight cap turns them
- * into empty replies. A runaway reply is cut off by length below instead.
+ * A cap on the reply only where thinking can be turned off: other models spend part of the
+ * output budget before the first visible character, and a tight cap turns them into empty
+ * replies. For those a runaway reply is cut off by length below.
  */
-import type { LLMStreamFn, ModelRef, Tokens } from "../../llm/types.ts"
+import type { LLMStreamFn, ModelInfo, ModelRef, Tokens } from "../../llm/types.ts"
 import { ClassifierError, oneHot, type Classifier, type ClassifierState, type Scores } from "./classifier.ts"
 import { DIMENSIONS, type ScoreQuestion } from "./rubric.ts"
 
 /** Room for thinking that a server leaves in the answer; past this it isn't coming to an end */
 const MAX_REPLY = 16_000
+/** Four numbers and their names, with room for a model that says "Sure." first */
+const REPLY_TOKENS = 200
 
 export function createLLMClassifier(options: {
   stream: LLMStreamFn
   /** Read on every call: the settings can switch it while the program runs */
-  model(): { spec: string; ref: ModelRef }
+  model(): { spec: string; ref: ModelRef; info?: ModelInfo }
   onUsage?(tokens: Tokens): void
 }): Classifier {
   return {
@@ -41,14 +43,18 @@ export function createLLMClassifier(options: {
       return `llm:${options.model().spec}`
     },
     async score(state, questions, signal, execution) {
+      const { ref, info } = options.model()
       const handle = options.stream({
-        model: options.model().ref,
+        model: ref,
         execution: { ...execution, requestKind: "review", runId: crypto.randomUUID() },
         system: [systemPrompt(questions)],
         messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify(state satisfies ClassifierState) }] }],
         tools: [],
         activeTools: [],
         thinking: false,
+        ...(info?.efforts?.includes("none") ? { maxOutputTokens: REPLY_TOKENS } : {}),
+        // The same question gets the same answer. Hosted models may refuse the field
+        ...(info?.local ? { sampling: { temperature: 0 } } : {}),
         // Where the server can hold a model to it; parseScores reads the others
         jsonSchema: { name: "scores", schema: scoreSchema(questions) },
         abortSignal: signal,

@@ -46,7 +46,7 @@ import { CACHE_ADAPTERS } from "../llm/cache/protocols.ts"
 import { Diagnostics } from "../llm/diagnostics.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { aggregateExecutionUsage } from "../llm/execution-usage.ts"
-import { parseModelRef, resolveTypedModel, type LLMRegistry } from "../llm/registry.ts"
+import { chooseProfile, parseModelRef, resolveTypedModel, type LLMRegistry } from "../llm/registry.ts"
 import { streamWithRetry } from "../llm/retry.ts"
 import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import { stream } from "../llm/stream.ts"
@@ -139,7 +139,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   let { config } = options
   /** See HostSession.models.cap. In the registry, so that requests and subagents keep to them too */
   let caps: LimitCaps = {}
-  const capped = (one: LLMRegistry): LLMRegistry => one.seenAs((info) => ({ ...info, limit: capLimit(info.limit, caps) }))
+  const capped = (one: LLMRegistry): LLMRegistry => one.seenAs((info) => {
+    const limit = capLimit(info.limit, caps), { providerID, modelID } = info.ref
+    if (limit.context === info.limit.context) return { ...info, limit }
+    // Less room than the model has: the long prompt may no longer fit into it
+    return { ...info, limit, profile: chooseProfile(config.providers?.[providerID]?.models?.[modelID]?.profile, { local: info.local === true, context: limit.context }) }
+  })
   let registry = capped(options.registry)
   let model = { ...options.model, info: probed }
   const reachable = options.reachable !== false
@@ -305,8 +310,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   let classifierSpec = config.classifier?.model
   /** Settings → Auto classifier → Off; see permission/auto/index.ts */
   let classifierOn = config.classifier?.enabled !== false
-  const classifierModel = (): { spec: string; ref: ModelRef } =>
-    classifierSpec ? { spec: classifierSpec, ref: parseModelRef(classifierSpec) } : { spec: model.spec, ref: model.ref }
+  const classifierModel = (): { spec: string; ref: ModelRef; info?: ModelInfo } => {
+    if (!classifierSpec) return model
+    let info: ModelInfo | undefined
+    try { info = registry.resolve(classifierSpec).info } catch { /* the request itself says what is missing */ }
+    return { spec: classifierSpec, ref: parseModelRef(classifierSpec), ...(info ? { info } : {}) }
+  }
   const llmClassifier = createLLMClassifier({ stream: request => stream(registry, request), model: classifierModel, onUsage: tokens => meter.bill(tokens) })
   /** Receipts go into the transcript; auto's silent allows don't get one of their own */
   const notice = (one: Notice): void => view.notice(one)
@@ -317,8 +326,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       enabled: () => classifierOn,
       timeoutMs: () => {
         if (config.classifier?.timeout !== undefined) return config.classifier.timeout * 1000
-        const info = classifierSpec ? registry.resolve(classifierSpec).info : model.info
-        return info.profile === "compact" ? LOCAL_CLASSIFIER_TIMEOUT_MS : CLASSIFIER_TIMEOUT_MS
+        return classifierModel().info?.profile === "compact" ? LOCAL_CLASSIFIER_TIMEOUT_MS : CLASSIFIER_TIMEOUT_MS
       },
       execution: input => {
         const sessionId = input.sessionID ?? session.id
@@ -465,8 +473,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const unattended = options.unattended === true
   const sshConfigured = ["config", "known_hosts"].some((name) => existsSync(join(homedir(), ".ssh", name)))
   const profileOf = (info: ModelInfo): ModelProfile => info.profile ?? "full"
+  /** A server answers no more at the same time than it has slots, and the scheduler keeps to that */
+  const atOnce = (info: ModelInfo, window: number): number => Math.min(window, Math.max(1, info.slots ?? window))
   const flowOf = (info: ModelInfo, window: number): Omit<FlowBlock, "profile"> => ({
-    window, total: flowTotal(profileOf(info), contextLimits(info.limit).compactAt), serial: info.slots === 1,
+    window: atOnce(info, window), total: flowTotal(profileOf(info), contextLimits(info.limit).compactAt), serial: info.slots === 1,
   })
   const subagentTotal = (): number => flowTotal(profileOf(model.info), contextLimits(model.info.limit).compactAt)
   /** The tools of a server that lost its connection get new definitions with it */
@@ -647,7 +657,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     told.facts = mergeTold(told.facts, now)
     if (told.flow !== agentflow) {
       told.flow = agentflow
-      const text = agentflowChange(agentflow === false ? false : { ...flowOf(model.info, agentflow), profile }, MAX_AGENT_JOBS)
+      const text = agentflowChange(agentflow === false ? false : { ...flowOf(model.info, agentflow), profile }, atOnce(model.info, MAX_AGENT_JOBS))
       if (agentflow === settled().flow) settled().told.delete("agentflow")
       else settled().told.set("agentflow", text)
       injectSynthetic(note(text))

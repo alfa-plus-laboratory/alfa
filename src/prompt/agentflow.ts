@@ -48,7 +48,7 @@ export const agentflowNote = (flow: FlowBlock | false, usual: number): string =>
 
 export function agentflowChange(flow: FlowBlock | false, usual: number): string {
   if (flow === false) {
-    return `The user switched agentflow off. Work as usual from here: at most ${usual} subagents at a time, and only where one clearly helps. Nothing that is finished needs redoing.`
+    return `The user switched agentflow off. Work as usual from here: at most ${usual} ${usual === 1 ? "subagent" : "subagents"} at a time, and only where one clearly helps. Nothing that is finished needs redoing.`
   }
   const task = callHint("task")
   const start = task === "`task`" ? "" : ` Start subagents with ${task}.`

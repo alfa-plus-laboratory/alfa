@@ -13,6 +13,19 @@ const system = (subtype: string) => (line: Wire): boolean => line["type"] === "s
 const until = async (d: DriverProcess, fits: (tasks: Wire[]) => boolean): Promise<Wire> => d.wait((line) => system("background_tasks_changed")(line) && fits(line["tasks"]))
 
 describe("settings", () => {
+  test("a host that gives a large model a small window also gets the short prompt", async () => {
+    const { server, bench } = scripted(() => ({ text: "ok" }), {}, { limit: { context: 200_000, output: 9_000 }, profile: "auto" })
+    const file = join(bench.dir, "config", "alfa", "config.json"), config = JSON.parse(readFileSync(file, "utf8"))
+    config.providers.stub.local = false
+    writeFileSync(file, JSON.stringify(config))
+    const d = drive(bench)
+    await d.control({ subtype: "apply_flag_settings", settings: { hostAlfa: { contextWindow: 32_768 } } })
+    d.user("hi")
+    await d.result()
+    expect(server.requests.find((body) => !isTitle(body)).tools.map((one: Wire) => one["function"].name)).toEqual(["bash", "edit", "glob", "grep", "more_tools", "read", "write"])
+    await d.end()
+  })
+
   test("model, effort and limits change for this session, and nothing is saved", async () => {
     const { server, bench } = scripted(() => ({ text: "ok" }), {}, { limit: { context: 100_000, output: 9_000 } })
     const file = join(bench.dir, "config", "alfa", "config.json"), before = readFileSync(file, "utf8")

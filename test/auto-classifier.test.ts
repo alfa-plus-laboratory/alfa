@@ -13,7 +13,7 @@ import { delegatedTask, describeOperation, userVoice } from "../src/permission/a
 import { riskFloors } from "../src/permission/auto/floors.ts"
 import { oneHot, type Classifier, type ClassifierState, type Scores } from "../src/permission/auto/classifier.ts"
 import { QUESTIONS } from "../src/permission/auto/rubric.ts"
-import type { LLMRequest, LLMStreamFn } from "../src/llm/types.ts"
+import type { LLMRequest, LLMStreamFn, ModelInfo } from "../src/llm/types.ts"
 import type { MessageWithParts } from "../src/session/schema.ts"
 import type { AskInput } from "../src/tool/types.ts"
 import { configDir } from "../src/util/xdg.ts"
@@ -440,6 +440,12 @@ describe("LLM backend", () => {
     expect(JSON.stringify(requests[0]!.messages)).toContain("整理测试产物")
     expect(requests[0]!.system[0]).toBe(systemPrompt(QUESTIONS))
     // For servers that can hold a model to it
+    expect(requests[0]).not.toHaveProperty("maxOutputTokens")
+    expect(requests[0]).not.toHaveProperty("sampling")
+    // A small model gets the same answer twice, and can't go on for pages
+    const info = { local: true, efforts: ["none", "high"] } as unknown as ModelInfo
+    await createLLMClassifier({ stream: streamFor('{"intent":3,"harm":2,"reach":0,"leak":0}', r => requests.push(r)), model: () => ({ ...model(), info }) }).score(state, QUESTIONS, new AbortController().signal)
+    expect(requests[2]).toMatchObject({ maxOutputTokens: 200, sampling: { temperature: 0 } })
     expect(requests[0]!.jsonSchema?.schema).toMatchObject({ required: ["intent", "harm", "reach", "leak"], properties: { harm: { enum: [0, 1, 2, 3] } } })
   })
 

@@ -879,9 +879,21 @@ export class SubagentJobs implements AgentJobs {
     return typeof this.deps.flow?.() === "number" ? this.deps.flowTotal?.() ?? MAX_FLOW_ALIVE_JOBS : MAX_ALIVE_JOBS
   }
 
-  /** Can this queued one be released now: dependencies done, and room in the window */
+  /**
+   * Has the server room for this one? A server of one's own answers only so many requests at
+   * the same time. One more would wait there, and push the cached conversation of another
+   * agent out of its memory meanwhile, which then has to be read again.
+   */
+  private served(job: AgentJob): boolean {
+    const infoOf = (one: AgentJob) => one.setup.model?.info ?? this.deps.info()
+    const info = infoOf(job)
+    if (info.slots === undefined) return true
+    return this.running().filter((one) => infoOf(one).ref.providerID === info.ref.providerID).length < Math.max(1, info.slots)
+  }
+
+  /** Can this queued one be released now: dependencies done, and room in the window and on its server */
   private admits(job: AgentJob): boolean {
-    return this.gateOf(job) === "go" && this.running().length < this.window()
+    return this.gateOf(job) === "go" && this.running().length < this.window() && this.served(job)
   }
 
   /**
@@ -929,6 +941,8 @@ export class SubagentJobs implements AgentJobs {
       // Window full: stop right here. **Not continue** — the ones after this were queued
       // later, and there's no reason for them to jump ahead of this one
       if (this.running().length >= this.window()) return
+      // Only its own server is full, and the next one may use another
+      if (!this.served(job)) continue
       void this.launch(job)
     }
   }

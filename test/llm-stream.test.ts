@@ -195,9 +195,9 @@ describe("cache accounting", () => {
 describe("Anthropic generation tiers", () => {
   // The id keeps the provider off process.env: without it, an ANTHROPIC_BASE_URL exported
   // by whatever shell runs the tests decides which tier these assertions see
-  const resolve = (modelID: string, opts: { thinking?: boolean; baseURL?: string } = {}) =>
+  const resolve = (modelID: string, opts: { thinking?: boolean; maxOutput?: number; baseURL?: string } = {}) =>
     anthropicProvider({ id: "anthropic", apiKey: "k", ...(opts.baseURL ? { baseURL: opts.baseURL } : {}) }).resolve(modelID, {
-      ...(opts.thinking ? { thinking: true } : {}),
+      ...(opts.thinking ? { thinking: true } : {}), ...(opts.maxOutput ? { maxOutput: opts.maxOutput } : {}),
     })
 
   /**
@@ -229,6 +229,9 @@ describe("Anthropic generation tiers", () => {
     const old = resolve("claude-haiku-4-5", { thinking: true })
     expect(JSON.stringify(old.providerOptions)).toContain("budgetTokens")
     expect(resolve("claude-haiku-4-5").temperature).toBe(0)
+    // A share of what this request may write, and nothing below the least the API takes
+    expect(resolve("claude-haiku-4-5", { thinking: true, maxOutput: 3_000 }).providerOptions?.["anthropic"]?.["thinking"]).toEqual({ type: "enabled", budgetTokens: 1_500 })
+    expect(resolve("claude-haiku-4-5", { thinking: true, maxOutput: 2_000 }).providerOptions).toBeUndefined()
   })
 
   /**

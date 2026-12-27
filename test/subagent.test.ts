@@ -72,6 +72,8 @@ interface HarnessOptions {
   hold?: boolean
   /** The agentflow window. false = off (the default) */
   flow?: number | false
+  /** Requests the main model's server answers at the same time. Model "q/m" is on another, without a limit */
+  slots?: number
 }
 
 function harness(options: HarnessOptions = {}) {
@@ -92,7 +94,8 @@ function harness(options: HarnessOptions = {}) {
   const agents = new SubagentJobs({
     store,
     model: () => ({ providerID: "p", modelID: "m" }),
-    info: () => INFO,
+    info: () => ({ ...INFO, ...(options.slots ? { slots: options.slots } : {}) }),
+    resolveModel: (spec) => ({ spec, ref: { providerID: "q", modelID: "m" }, info: { ...INFO, ref: { providerID: "q", modelID: "m" } } }),
     tools: () => [],
     system: () => ["TEMPLATE", "SUBAGENT"],
     directory: "/repo",
@@ -511,6 +514,18 @@ describe("dispatching one", () => {
       /Not started: \d+ subagents are queued or running, and that is the limit/,
     )
     await h.agents.killAll()
+  })
+
+  test("★ no more run than their server answers at once; one on another server doesn't wait for them", async () => {
+    const h = harness({ hold: true, slots: 2, flow: 6 })
+    const started = [
+      await h.agents.start({ name: "a", prompt: "x" }), await h.agents.start({ name: "b", prompt: "x" }), await h.agents.start({ name: "c", prompt: "x" }),
+      await h.agents.start({ name: "d", prompt: "x", model: "q/m" }),
+    ]
+    expect(started.map((job) => job.status)).toEqual(["running", "running", "queued", "running"])
+    h.release()
+    for (const { id } of started) await settled(h.agents, id)
+    expect(h.requests).toHaveLength(4)
   })
 
   test("★ in flow mode the total is **far larger** than the window — capping at twenty-odd would tell it not to split work finely", async () => {
