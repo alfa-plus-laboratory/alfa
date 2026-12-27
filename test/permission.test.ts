@@ -176,6 +176,11 @@ describe("always scope narrowing", () => {
     expect(narrowAlways("bash", 'git commit -m "x"')).toBe("git commit *")
   })
 
+  test("★ an assignment in front, or an option where the subcommand would be, doesn't open every command", () => {
+    expect(narrowAlways("bash", "CI=1 npm test")).toBe("CI=1 npm test *")
+    for (const command of ["CI=1", "TITLE='a b' npm test", "python3 -c 'print(1)'", "node -e 1", "git -C other status"]) expect(narrowAlways("bash", command)).toBe(command)
+  })
+
   test("read stays *", () => {
     expect(narrowAlways("read", "/w/a.ts")).toBe("*")
   })
