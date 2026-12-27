@@ -1,0 +1,357 @@
+/**
+ * What the loop does about a reply that gets the work nowhere (agent/recovery.ts), each with
+ * its limit and the verdict behind it. Every one of these used to read as a finished turn, or
+ * to run until the step limit.
+ *
+ * The model is a script; its tools run through the same wrapping and the same tool context as
+ * from the SDK, and like the SDK it doesn't run them behind a reply that was cut off.
+ */
+import { afterEach, describe, expect, test } from "bun:test"
+import { z } from "zod"
+import { answerText } from "../src/agent/answer.ts"
+import { isSettled, type LoopDeps } from "../src/agent/loop.ts"
+import { EMPTY_NOTE, EndlessWatch, LEAKED_NOTE, NO_STEPS_LEFT, RepeatGuard, truncatedNote } from "../src/agent/recovery.ts"
+import { findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
+import { ContextOverflowError } from "../src/llm/types.ts"
+import type { ToolContext, ToolDef } from "../src/tool/types.ts"
+import { MODEL, scripted, tool, type Reply, type Scripted } from "./helpers/scripted.ts"
+
+let open: Scripted[] = []
+afterEach(() => { for (const each of open) each.store.close(); open = [] })
+const setup: typeof scripted = (...args) => { const made = scripted(...args); open.push(made); return made }
+
+const call = (name: string, args: unknown = {}): Reply => ({ calls: [{ tool: name, args }] })
+
+// ─────────────────────────────────────────────── The same call again
+
+describe("the same call again", () => {
+  test("★ told the second time, refused from the third, over at the fifth", async () => {
+    let ran = 0
+    const h = setup([call("bash", { command: "make" })], [tool("bash", () => { ran++; return "make: *** no rule" })])
+    const result = await h.run()
+    expect(result).toMatchObject({ verdict: "loop", steps: 5 })
+    expect(ran).toBe(2)
+    const [first, second, ...rest] = h.results()
+    expect(first).toBe("make: *** no rule")
+    expect(second).toBe("make: *** no rule\n\n(You made this same call before, and the result is the same. Use it, or change the call.)")
+    expect(rest).toHaveLength(3)
+    for (const output of rest) expect(output).toContain("Not run: you have made this exact call before")
+    expect(h.recoveries()).toEqual(["repeat 1/4", "repeat 2/4", "repeat 3/4", "repeat 4/4"])
+    expect(findUnpairedToolCalls(toLLMMessages(h.history(), { model: MODEL }))).toEqual([])
+  })
+
+  test("a call that fails the same way counts, and the order of its arguments doesn't matter", async () => {
+    let ran = 0
+    const h = setup([
+      call("mcp_db", { table: "a", where: { x: 1, y: 2 } }), call("mcp_db", { where: { y: 2, x: 1 }, table: "a" }), call("mcp_db", { table: "a", where: { x: 1, y: 2 } }), { text: "no such table" },
+    ], [tool("mcp_db", () => { ran++; throw new Error("no such table: a") })])
+    expect((await h.run()).verdict).toBe("answered")
+    expect(ran).toBe(2)
+    expect(h.results()[1]).toContain("(You made this same call before")
+    expect(h.results()[2]).toContain("Not run:")
+  })
+
+  test("times in the output don't make it another result", async () => {
+    let ran = 0
+    const h = setup([call("bash", { command: "bun test" }), call("bash", { command: "bun test" }), { text: "ok" }], [tool("bash", () => `1 fail\nRan 3 tests [${++ran * 17}.${ran}ms]`)])
+    await h.run()
+    expect(h.results()[1]).toContain("(You made this same call before")
+  })
+
+  test("★ tests run again behind an edit, or behind another command that changes something, aren't a repeat", async () => {
+    for (const [name, args] of [["edit", { filePath: "a.ts" }], ["bash", { command: "sed -i s/a/b/ a.ts" }]] as const) {
+      let ran = 0
+      const h = setup([
+        call("bash", { command: "make" }), call(name, args), call("bash", { command: "make" }),
+        call(name, { ...args, more: 1 }), call("bash", { command: "make" }), { text: "fixed" },
+      ], [tool("bash", (input) => { if (input.command === "make") ran++; return "1 fail" }), tool("edit", () => "Edited")])
+      expect((await h.run()).verdict).toBe("answered")
+      expect(ran).toBe(3)
+      expect(h.recoveries()).toEqual([])
+    }
+  })
+
+  test("a look is taken once more before it is refused: the file may have changed", async () => {
+    const texts = ["one", "one", "two", "two", "two"]
+    const h = setup([...texts.map(() => call("read", { filePath: "a" })), { text: "ok" }], [tool("read", () => texts.shift()!)])
+    expect((await h.run()).verdict).toBe("answered")
+    const results = h.results()
+    expect(results.slice(0, 4).map((output) => output.split("\n")[0])).toEqual(["one", "one", "two", "two"])
+    expect(results[2]).toBe("two")
+    expect(results[4]).toContain("Not run:")
+    expect(texts).toEqual([])
+  })
+
+  test("waiting for a job may be asked for again and again", async () => {
+    const h = setup([...Array.from({ length: 7 }, () => call("job", { id: "1" })), { text: "over" }], [tool("job", () => "still running")])
+    expect((await h.run()).verdict).toBe("answered")
+    expect(h.recoveries()).toEqual([])
+  })
+
+  test("★ two calls in turns, changing nothing: told once, and the second time it is over", async () => {
+    let ran = 0
+    const looks = [tool("read", () => `v${ran++}`), tool("grep", () => `m${ran++}`)]
+    const h = setup(Array.from({ length: 20 }, (_, i) => call(i % 2 ? "grep" : "read", { filePath: "a" })), looks)
+    expect(await h.run()).toMatchObject({ verdict: "loop", steps: 16 })
+    expect(h.results()[7]).toContain("Not run: your last calls went back and forth between the same two")
+  })
+
+  test("twice in one reply: it runs once, and both get the result", async () => {
+    let ran = 0
+    const h = setup([{ calls: [{ tool: "bash", args: { command: "ls" } }, { tool: "bash", args: { command: "ls" } }] }, { text: "ok" }], [tool("bash", async () => { ran++; await Bun.sleep(5); return "a.ts" })])
+    await h.run()
+    expect(ran).toBe(1)
+    expect(h.results()[0]).toBe("a.ts")
+    expect(h.results()[1]).toStartWith("a.ts\n\n(You made")
+  })
+
+  test("★ a result that was cleared may be asked for again", async () => {
+    const guard = new RepeatGuard(), look = guard.wrap(tool("webfetch", () => "PAGE"))
+    const ask = async (callID: string) => (await look.execute({ url: "u" }, { callID, abortSignal: new AbortController().signal } as ToolContext)).output
+    expect(await ask("1")).toBe("PAGE")
+    expect(await ask("2")).toContain("same call before")
+    guard.forget(new Set(["2"]))
+    await expect(ask("3")).rejects.toThrow("Not run")
+    guard.forget(new Set())
+    expect(await ask("4")).toBe("PAGE")
+  })
+
+  test("★ and so may one that was cleared in the middle of the turn", async () => {
+    let ran = 0
+    const h = setup([call("bash", { command: "make" }), { ...call("bash", { command: "make" }), prompt: 25_000 }, call("bash", { command: "make" }), { text: "ok" }], [tool("bash", () => { ran++; return "1 fail" })], ({ store, sessionID }) => ({
+      relieve: async () => {
+        for (const entry of store.listAll(sessionID)) for (const part of entry.parts) if (part.type === "tool") store.upsertPart({ ...part, cleared: { at: 1, text: "[Removed]" } })
+        return "freed"
+      },
+    }))
+    expect((await h.run()).verdict).toBe("answered")
+    expect(ran).toBe(3)
+    expect(h.results()).toEqual(["[Removed]", "[Removed]", "1 fail"])
+  })
+
+  test("what the user stopped is no repeat", async () => {
+    const stopped = new AbortController(), guard = new RepeatGuard()
+    const def = guard.wrap(tool("bash", () => { stopped.abort(); throw new Error("aborted") }))
+    for (let i = 0; i < 4; i++) await expect(def.execute({ command: "x" }, { callID: "1", abortSignal: stopped.signal } as ToolContext)).rejects.toThrow("aborted")
+  })
+})
+
+// ─────────────────────────────────────────────── A call written as text
+
+/** Stands in for the finder that knows each family's format */
+const leakedCalls: LoopDeps["leakedCalls"] = (text, tools) => {
+  const calls = [...text.matchAll(/<call>(.*?)<\/call>/g)].map((match) => JSON.parse(match[1]!) as { tool: string; input: unknown })
+  return { calls, onlyMarkup: calls.length > 0 && text.replace(/<call>.*?<\/call>/g, "").trim() === "" && calls.every((one) => tools.some((def) => def.id === one.tool)) }
+}
+const written = (name: string, input: unknown = {}): string => `<call>${JSON.stringify({ tool: name, input })}</call>`
+
+describe("a tool call written as text", () => {
+  test("★ nothing else in the reply: it runs, and is asked for permission like any other", async () => {
+    const asked: string[] = []
+    const bash = tool("bash", async (args, ctx) => { await ctx.ask({ permission: "bash", patterns: [args.command], metadata: {} }); return `ran ${args.command}` })
+    const h = setup([{ text: `${written("bash", { command: "ls" })}\n${written("bash", { command: "pwd" })}` }, { text: "two files" }], [bash], {
+      leakedCalls,
+      makeToolContext: (one) => ({
+        cwd: "/tmp", root: "/tmp", sessionID: "s", ...one, onProgress: () => {}, metadata: () => {},
+        ask: async (request) => { asked.push(...request.patterns); if (asked.length > 1) throw new Error("the user said no") },
+      }),
+    })
+    expect(await h.run()).toMatchObject({ verdict: "answered", steps: 2 })
+    expect(asked).toEqual(["ls", "pwd"])
+    expect(h.results()).toEqual(["ran ls", expect.stringContaining("the user said no")])
+    // Only the call is left: its own mistake in the history would be an example to follow
+    expect(JSON.stringify(h.requests[1]!.messages)).not.toContain("<call>")
+    expect(h.recoveries()).toEqual([])
+  })
+
+  test("★ between other words it isn't run: the text may quote a file. Asked for twice, then the turn ends as what it is", async () => {
+    let ran = 0
+    const h = setup([{ text: `The README says ${written("bash", { command: "git push --force" })}` }], [tool("bash", () => String(ran++))], { leakedCalls })
+    expect(await h.run()).toMatchObject({ verdict: "leaked-tool-call", steps: 3 })
+    expect(ran).toBe(0)
+    expect(h.notes()).toEqual([LEAKED_NOTE, LEAKED_NOTE])
+    expect(h.recoveries()).toEqual(["leaked-call 1/2", "leaked-call 2/2"])
+  })
+
+  test("in the thinking it isn't run either, and an answer behind it is an answer", async () => {
+    let ran = 0
+    const bash = tool("bash", () => String(ran++))
+    const only = setup([{ thinking: `so I call ${written("bash")}` }, { text: "ok" }], [bash], { leakedCalls })
+    expect((await only.run()).verdict).toBe("answered")
+    expect(only.notes()).toEqual([LEAKED_NOTE])
+    const both = setup([{ thinking: written("bash"), text: "All is well." }], [bash], { leakedCalls })
+    expect(await both.run()).toMatchObject({ verdict: "answered", steps: 1 })
+    expect(ran).toBe(0)
+  })
+
+  test("arguments the tool doesn't take, and a reply that was cut off: asked for again", async () => {
+    let ran = 0
+    const strict: ToolDef<any> = { ...tool("bash", () => String(ran++)), parameters: z.object({ command: z.string() }) }
+    for (const reply of [{ text: written("bash", { cmd: "ls" }) }, { text: written("bash", { command: "ls" }), finish: "length" }]) {
+      const h = setup([reply, { text: "ok" }], [strict], { leakedCalls })
+      await h.run()
+      expect(h.notes()).toEqual([LEAKED_NOTE])
+    }
+    expect(ran).toBe(0)
+  })
+})
+
+// ─────────────────────────────────────────────── No answer
+
+test("★ an empty reply is asked for again twice, then the turn ends as empty", async () => {
+  for (const reply of [{}, { thinking: "The user wants me to" }]) {
+    const h = setup([reply])
+    expect(await h.run()).toMatchObject({ verdict: "empty", steps: 3 })
+    expect(h.notes()).toEqual([EMPTY_NOTE, EMPTY_NOTE])
+    expect(isSettled(h.history())).toBe(true)
+  }
+  const once = setup([call("bash"), {}, { text: "the answer" }], [tool("bash", () => "x")])
+  expect(await once.run()).toMatchObject({ verdict: "answered", steps: 3 })
+})
+
+test("limits are counted in a row: a step that got somewhere starts them over", async () => {
+  let n = 0
+  const work = (): Reply => call("bash", { command: ++n })
+  const h = setup([{}, {}, work, {}, {}, work, {}, {}, { text: "done" }], [tool("bash", (args) => `${args.command}`)])
+  expect(await h.run()).toMatchObject({ verdict: "answered", steps: 9 })
+})
+
+test("a provider's refusal isn't asked for again", async () => {
+  const h = setup([{ finish: "content-filter" }])
+  expect((await h.run()).steps).toBe(1)
+})
+
+// ─────────────────────────────────────────────── Cut off by the output limit
+
+test("★ an answer cut off goes on where it stopped, twice; whoever reads the answer gets all of it", async () => {
+  const cut = (text: string): Reply => ({ text, finish: "length" })
+  const h = setup([cut("The first part, "), cut("the second, "), { text: "and the end." }])
+  expect(await h.run()).toMatchObject({ verdict: "answered", steps: 3 })
+  expect(h.notes()).toEqual([truncatedNote(false), truncatedNote(true)])
+  expect(h.notes()[1]).toContain("Be brief.")
+  expect(answerText(h.history())).toBe("The first part, the second, and the end.")
+  const never = setup([cut("more ")])
+  expect(await never.run()).toMatchObject({ verdict: "truncated", steps: 3 })
+  expect(answerText(never.history())).toBe("more more more")
+})
+
+test("★ a call cut off says so and why, its neighbour that it only has to be sent again; three times, then it is over", async () => {
+  let ran = 0
+  const h = setup([{
+    calls: [{ tool: "bash", args: { command: "ls" } }, { tool: "write", half: `{"filePath":"a.html","content":"${"x".repeat(5_000)}` }], finish: "length",
+  }], [tool("bash", () => String(ran++)), tool("write", () => String(ran++))])
+  expect(await h.run()).toMatchObject({ verdict: "truncated", steps: 4 })
+  expect(ran).toBe(0)
+  const [sibling, cut] = h.results()
+  expect(sibling).toContain("bash did not run, because the reply it was part of was cut off. Send it again.")
+  expect(cut).toContain("write did not run and nothing changed: the call was cut off after about 5032 characters, because it was too long. Make it smaller. Create the file with the first part")
+  // Half a file sent back would fill the window with what never happened
+  expect(JSON.stringify(h.requests[1]!.messages)).not.toContain("xxxxx")
+  expect(h.recoveries()).toEqual(["cut-call 1/3", "cut-call 2/3", "cut-call 3/3"])
+})
+
+// ─────────────────────────────────────────────── Thinking without an end
+
+describe("thinking without an end", () => {
+  const circle = "But wait, the user may have meant the other file. Let me think about which one it could be. ".repeat(7)
+
+  test("★ stopped while it streams, asked once more without thinking, and no trace of it left", async () => {
+    const h = setup([{ thinking: circle.repeat(40), text: "never" }, { text: "the answer" }])
+    expect(await h.run({ thinking: true })).toMatchObject({ verdict: "answered", steps: 1 })
+    expect(h.requests.map((request) => request.thinking)).toEqual([true, false])
+    expect(answerText(h.history())).toBe("the answer")
+    expect(h.history()).toHaveLength(2)
+    expect(h.requests[1]!.messages).toEqual(h.requests[0]!.messages)
+    expect(h.events.flatMap((event) => event.type === "message.end" ? [event.message.finish] : [])).toEqual(["discarded", "stop"])
+  })
+
+  test("twice in one turn, and it stays off for the rest of it", async () => {
+    const endless: Reply = { thinking: circle.repeat(10) }
+    const h = setup([endless, call("bash", { command: 1 }), endless, call("bash", { command: 2 }), { text: "done" }], [tool("bash", (args) => `${args.command}`)])
+    expect(await h.run({ thinking: true })).toMatchObject({ verdict: "answered", steps: 3 })
+    expect(h.requests.map((request) => request.thinking)).toEqual([true, false, true, false, false])
+  })
+
+  test("the output limit in the middle of thinking is the same slip, and comes to an end as well", async () => {
+    const h = setup([{ thinking: "Hmm. ", finish: "length" }])
+    expect((await h.run()).verdict).toBe("truncated")
+    expect(h.recoveries()[0]).toBe("thinking 1/1")
+    expect(h.requests.length).toBeLessThanOrEqual(6)
+  })
+
+  test("where the window is small, thinking may not take the whole reply", async () => {
+    const long = Array.from({ length: 6_000 }, (_, i) => `word${i}`).join(" ")
+    const h = setup([{ thinking: long, text: "late" }, { text: "short" }])
+    await h.run()
+    expect(answerText(h.history())).toBe("short")
+    // Whoever turned it on gets it
+    const asked = setup([{ thinking: long, text: "late" }, { text: "short" }])
+    await asked.run({ thinking: true })
+    expect(answerText(asked.history())).toBe("late")
+  })
+
+  test("a long answer that isn't a circle is left alone", () => {
+    const watch = new EndlessWatch()
+    let stopped = false
+    for (let i = 0; i < 3_000 && !stopped; i++) stopped = watch.add("text", `| row ${i} | the same words in every row | ${i * 7} |\n`)
+    expect(stopped).toBe(false)
+    const circling = new EndlessWatch()
+    let sent = 0
+    while (!circling.add("text", circle.slice(sent % circle.length, (sent % circle.length) + 50)) && sent < 20_000) sent += 50
+    expect(sent).toBeLessThan(3_000)
+  })
+})
+
+// ─────────────────────────────────────────────── The step limit
+
+test("★ a call made although no step is left doesn't run, and says so", async () => {
+  let ran = 0
+  const h = setup([call("bash", { command: "ls" })], [tool("bash", () => String(ran++))])
+  expect(await h.run({ maxSteps: 1 })).toMatchObject({ verdict: "step-limit", steps: 1 })
+  expect(ran).toBe(0)
+  expect(h.results()).toEqual([expect.stringContaining(NO_STEPS_LEFT)])
+})
+
+// ─────────────────────────────────────────────── Refused as too long
+
+describe("the server refuses the request as too long", () => {
+  const refused = (promptTokens?: number, contextTokens?: number): Reply => ({ error: new ContextOverflowError("too long", { ...(promptTokens ? { promptTokens } : {}), ...(contextTokens ? { contextTokens } : {}) }) })
+
+  test("★ room is made with the sizes it named, and the request is sent once more", async () => {
+    const asked: unknown[] = [], found: number[] = []
+    const h = setup([refused(9_000, 8_192), { text: "done" }], [], {
+      relieve: async ({ reason, promptTokens, window }) => { asked.push({ reason, promptTokens, window }); return "freed" },
+      windowFound: (_, context) => { found.push(context) },
+    })
+    expect(await h.run()).toMatchObject({ verdict: "answered", steps: 1 })
+    expect(asked).toEqual([{ reason: "overflow", promptTokens: 9_000, window: 8_192 }])
+    expect(found).toEqual([8_192])
+    // The attempt leaves no trace
+    expect(h.history()).toHaveLength(2)
+  })
+
+  test("★ never twice for nothing: refused again, or nothing left to take away, is the end", async () => {
+    const again = setup([refused(9_000, 8_192)], [], { relieve: async () => "freed" })
+    const result = await again.run()
+    expect(result).toMatchObject({ verdict: "context-too-small" })
+    expect(again.requests).toHaveLength(2)
+    expect(result.error?.message).toContain("9000")
+    expect(result.error?.message).toContain("8192")
+    expect(isSettled(again.history())).toBe(true)
+    const nothing = setup([refused(9_000, 8_192)], [], { relieve: async () => "nothing" })
+    expect((await nothing.run()).verdict).toBe("context-too-small")
+    expect(nothing.requests).toHaveLength(1)
+  })
+
+  test("each request of a turn may be shortened once", async () => {
+    const h = setup([refused(), call("bash", { command: 1 }), refused(), call("bash", { command: 2 }), refused(), { text: "done" }], [tool("bash", (args) => `${args.command}`)], { relieve: async () => "freed" })
+    expect(await h.run()).toMatchObject({ verdict: "answered", steps: 3 })
+  })
+
+  test("the user makes room themselves: the error says how", async () => {
+    const h = setup([refused(9_000, 8_192)], [], { relieve: async () => "off" })
+    const result = await h.run()
+    expect(result.verdict).toBe("error")
+    expect(result.error?.message).toContain("/compact")
+  })
+})

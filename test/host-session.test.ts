@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { z } from "zod"
 import { clearSession, compactSession, forkSession, resumeSession } from "../src/host/actions.ts"
 import { SessionExistsError, SessionInUseError, UnknownSessionError } from "../src/host/types.ts"
+import { maxStepsPrompt } from "../src/prompt/max-steps.ts"
 import type { ToolDef } from "../src/tool/types.ts"
 import { stubServer, type StubReply, type StubServer } from "./helpers/cli.ts"
 import { hostBench, type HostBench } from "./helpers/host.ts"
@@ -97,7 +98,9 @@ test("the driver's tools, its system prompt and its step limit reach the model",
   expect(server.requests).toHaveLength(3)
   expect(seen).toEqual([{ key: "k" }, { key: "k" }])
   expect(system(server.requests[0]).trimEnd().endsWith("SPEAK LIKE A HOST")).toBe(true)
-  expect(system(server.requests[2])).toContain("maximum number of tool-use steps (3)")
+  // At the end of the messages: the system prompt stays what the server has already read
+  expect(system(server.requests[2])).toBe(system(server.requests[0]))
+  expect(server.requests[2].messages.at(-1).content).toBe(maxStepsPrompt(3))
   expect(JSON.stringify(server.requests[1].messages)).toContain("FOUND IT")
   await expect(bench.open({ tools: [{ ...lookup, id: "read" }] })).rejects.toThrow('"read" is already registered')
 })

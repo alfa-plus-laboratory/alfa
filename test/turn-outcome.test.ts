@@ -31,13 +31,15 @@ test("★ an error chunk behind a tool call: the tool doesn't run, and the turn 
   const store = new Store(space.database)
   const tool = store.listAll(store.latestSession(space.root)!.id).flatMap(message => message.parts).find(part => part.type === "tool")!
   store.close()
-  expect(JSON.stringify(tool)).toContain("NOT run")
+  expect(JSON.stringify(tool)).toContain("did not run")
 }, 20_000)
 
 test("★ the step limit ends the run: no second set of steps, and not exit code 0", async () => {
-  setup(() => ({ tools: [{ name: "read", args: { filePath: "missing.txt" } }] }))
+  // Another file each time: the same call over and over ends much sooner, for another reason
+  let next = 0
+  setup(() => ({ tools: [{ name: "read", args: { filePath: `missing${next++}.txt` } }] }))
   const run = await space.run(["-p", "look for ever"], { timeoutMs: 55_000 })
-  expect(server.requests.filter(main).length).toBeLessThanOrEqual(MAX_STEPS)
+  expect(server.requests).toHaveLength(MAX_STEPS)
   expect(run.exit).toBe(1)
 }, 60_000)
 

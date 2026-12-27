@@ -19,16 +19,18 @@ import { writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { checkReminder, detectChecker, runCheck, worthChecking } from "../agent/check.ts"
+import { createRelief } from "../agent/auto-compact.ts"
 import { createCompactor, type CompactFn } from "../agent/compact.ts"
-import { ContextMeter, contextReport, type ContextReport } from "../agent/context.ts"
-import { Emitter, type UIEvent } from "../agent/events.ts"
+import { ContextMeter, contextReport, fixedTokens, type ContextReport } from "../agent/context.ts"
+import { Emitter, type RecoveryKind, type UIEvent } from "../agent/events.ts"
 import { isFlowWindow } from "../agent/flow.ts"
-import { isSettled, Loop } from "../agent/loop.ts"
+import { isSettled, Loop, type Verdict } from "../agent/loop.ts"
+import { latestPlan } from "../agent/plan.ts"
 import { Runner } from "../agent/runner.ts"
 import { createSessionTitler } from "../agent/session-title.ts"
 import { SubagentJobs } from "../agent/subagent.ts"
 import { liveHistory } from "../agent/to-model-messages.ts"
-import { MIN_CONTEXT, usable } from "../agent/limits.ts"
+import { MIN_CONTEXT } from "../agent/limits.ts"
 import { billedFromHistory, WARN_AT } from "../agent/tokens.ts"
 import { appendUserMessage, type Attachment } from "../agent/user-message.ts"
 import { loadAuth } from "../config/auth.ts"
@@ -83,7 +85,6 @@ import { compact as compactNumber, firstLine } from "../util/format.ts"
 import { redact } from "../util/redact.ts"
 import { configDir, dataDir, startToolOutputGC } from "../util/xdg.ts"
 import { collectImages, hasDataImage, imageReferences, saveDataImages, type ImageProblem } from "./attachments.ts"
-import { compactBetweenRounds } from "./actions.ts"
 import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyNote, trustReviewPrompt } from "./trust.ts"
 import { ContextTooSmallError, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
 
@@ -704,6 +705,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     resolveModel: resolveSubagentModel,
     // Read live, like model: a subagent started after /effort follows the new level
     effort: () => effort,
+    language: () => language.reply,
     makeToolContext: (job, call) => makeToolContext(job.sessionID, call, { subagent: job.id }),
     memory: (sessionID) => {
       // ★ An untrusted folder gets **not a single note**. See the trustProject star in
@@ -853,16 +855,35 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const processJobs = (): readonly JobSnapshot[] => listJobs()
   const agentJobs = (): readonly JobSnapshot[] => subagents.list()
 
-  /** This turn's compaction between rounds didn't help. See compactBetweenRounds */
-  let midTurnSpent = false
+  const relief = createRelief({
+    store, emitter, cwd,
+    info: () => model.info,
+    fixedTokens: () => fixedTokens(systemPrompt(), activeTools()),
+    compact: (history, request) => host.compact(history, request),
+    enabled: () => autoCompact,
+    plan: () => plan.items,
+    // The reported number is from a request that will never be sent like that again. Left in
+    // place, the gauge would stay frozen right at the moment the user is staring at it
+    changed: () => {
+      meter.drop()
+      remeasure()
+      plan.items = latestPlan(store.listLive(session.id))
+    },
+  })
   const loop = new Loop({
     store,
     emitter,
-    between: async ({ abortSignal }) => {
-      if (midTurnSpent) return false
-      const { done, spent } = await compactBetweenRounds(host, abortSignal)
-      midTurnSpent = spent
-      return done
+    info: () => model.info,
+    relieve: relief.relieve,
+    windowFound: (ref, context) => {
+      if (ref.providerID !== model.ref.providerID || ref.modelID !== model.ref.modelID || context >= model.info.limit.context) return
+      model = { ...model, info: { ...model.info, limit: { ...model.info.limit, context }, limitSource: "server" } }
+      meter.retarget(model.info)
+      notice({ tone: "warn", mark: "⌁", text: uiText(
+        `This server runs with a context of ${context} tokens, less than configured.`,
+        `此服务器的上下文只有 ${context} tokens，小于配置值。`,
+        `このサーバーのコンテキストは ${context} トークンで、設定値より小さいです。`,
+      ) })
     },
     verify: async ({ touched, abortSignal }) => {
       if (!checker || checkOff) return undefined
@@ -919,6 +940,15 @@ export async function openSession(options: HostOptions, view: HostView): Promise
             message: info.error.message.split("\n")[0] ?? "request failed",
           }),
       }),
+  })
+
+  emitter.on((event) => {
+    if (event.type === "recovery") notice({ tone: "info", mark: "↻", text: recoveryLine(event.kind), quiet: true })
+    else if (event.type === "results.cleared") notice({ tone: "info", mark: "⌦", quiet: true, text: uiText(
+      `context nearly full: ${event.results} old tool results set aside, ${compactNumber(event.tokensBefore - event.tokensAfter)} freed`,
+      `上下文将满：已移出 ${event.results} 条旧工具结果，释放 ${compactNumber(event.tokensBefore - event.tokensAfter)}`,
+      `コンテキストが残りわずか：古いツール結果 ${event.results} 件を外し、${compactNumber(event.tokensBefore - event.tokensAfter)} を空けました`,
+    ) })
   })
 
   const runner = new Runner(loop)
@@ -999,13 +1029,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   let compaction: AbortController | undefined
   const compactor: CompactFn = createCompactor({
     execution: () => ({ sessionId: session.id, rootSessionId: session.id, agentInstanceId: session.id, depth: 0 }),
-    stream: (request: LLMRequest) => stream(registry, request),
+    stream: (request: LLMRequest) => streamWithRetry(registry, request),
     model: () => model.ref,
+    info: () => model.info,
     language: () => language.reply,
-    // The request itself has to fit in the same window, and it's sent precisely when the
-    // window is nearly full. Half goes to the material, the rest to the prompt and its own
-    // output. Read live: switching models switches the window
-    budgetTokens: () => Math.max(8_000, Math.floor(usable(model.info.limit) / 2)),
   })
 
   /**
@@ -1043,7 +1070,6 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   }
 
   const runTurn = async (input?: TurnInput): Promise<TurnOutcome> => {
-    midTurnSpent = false
     let text = input?.text
     // The interactive box already did this on paste (ShellDeps.pasteText); -p and piped
     // input arrive here with the data: URL still in them
@@ -1095,6 +1121,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         outcome.hitStepLimit = true
         notice({ tone: "warn", mark: "⌁", text: t.stepLimit })
       }
+      const why = verdictLine(result.verdict)
+      if (why) notice({ tone: "warn", mark: "⌁", text: why })
     } catch (error) {
       outcome.error = describe(error)
       notice({ tone: "bad", mark: "✗", text: outcome.error })
@@ -1473,13 +1501,14 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     store, language, titleSession,
     meter, measure, remeasure, settleContext,
     diagnostics: () => diagnostics.snapshot(),
-    compact: (history, focus, midTurn) => {
+    relief,
+    compact: (history, request = {}) => {
       const controller = new AbortController()
       compaction = controller
-      // Mid-turn the turn's own signal stops it too: quitting or switching mode cancels the
-      // turn without going through interrupt(), and the turn waits for this to come back
-      const signal = midTurn ? AbortSignal.any([controller.signal, midTurn]) : controller.signal
-      return compactor(history, { signal, ...(focus ? { focus } : {}), ...(midTurn ? { midTurn: true } : {}) }).finally(() => {
+      // In a turn its own signal stops it too: quitting or switching mode cancels the turn
+      // without going through interrupt(), and the turn waits for this to come back
+      const signal = request.signal ? AbortSignal.any([controller.signal, request.signal]) : controller.signal
+      return compactor(history, { ...request, signal }).finally(() => {
         compaction = undefined
       })
     },
@@ -1804,6 +1833,33 @@ function imageProblem(problem: ImageProblem): string {
   if (problem.kind === "too-many") return t.imageTooMany(problem.limit)
   const name = basename(problem.path)
   return problem.kind === "not-image" ? t.imageNotImage(name) : t.imageTooLarge(name, formatBytes(problem.bytes))
+}
+
+/** What went wrong with a reply, while the turn goes on */
+function recoveryLine(kind: RecoveryKind): string {
+  switch (kind) {
+    case "repeat": return uiText("the model repeated a call; told it so", "模型重复了同一调用，已提示", "同じ呼び出しの繰り返しをモデルに伝えました")
+    case "leaked-call": return uiText("a tool call came out as text; asked for it again", "工具调用被写成了文本，已要求重发", "ツール呼び出しがテキストで出力されたため、再送を求めました")
+    case "thinking": return uiText("thinking didn't come to an end; asking again without it", "思考没有结束，关闭思考后重试", "思考が終わらないため、思考なしで再試行します")
+    case "empty": return uiText("the reply was empty; asked again", "回复为空，已重新请求", "空の応答だったため、再度求めました")
+    case "truncated": return uiText("the reply hit the output limit; asked for the rest", "回复达到输出上限，已要求继续", "応答が出力上限に達したため、続きを求めました")
+    case "cut-call": return uiText("a tool call hit the output limit and didn't run", "工具调用达到输出上限，未执行", "ツール呼び出しが出力上限に達し、実行されませんでした")
+  }
+}
+
+/** Why the turn ended without an answer. undefined = it has one, or its own line was shown already */
+function verdictLine(verdict: Verdict): string | undefined {
+  switch (verdict) {
+    case "empty": return uiText("stopped: the model gave no answer", "已停止：模型没有给出回答", "停止しました：モデルが回答を返しませんでした")
+    case "truncated": return uiText("stopped: the reply was cut off by the output limit", "已停止：回复被输出上限截断", "停止しました：応答が出力上限で途切れました")
+    case "loop": return uiText("stopped: the model kept making the same calls", "已停止：模型一直重复相同的调用", "停止しました：モデルが同じ呼び出しを繰り返しました")
+    case "leaked-tool-call": return uiText(
+      "stopped: the model's tool calls arrive as text. The server may need --jinja (llama.cpp) or --tool-call-parser (vLLM)",
+      "已停止：模型的工具调用以文本形式返回。服务器可能需要 --jinja（llama.cpp）或 --tool-call-parser（vLLM）",
+      "停止しました：ツール呼び出しがテキストで届きます。サーバーに --jinja（llama.cpp）または --tool-call-parser（vLLM）が必要な可能性があります",
+    )
+    default: return undefined
+  }
 }
 
 function describe(error: unknown): string {

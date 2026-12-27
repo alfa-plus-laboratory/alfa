@@ -29,6 +29,26 @@ export type UIEvent =
   | ({ type: "compaction.start" } & CompactionInfo)
   /** failed = nothing was folded, and why; otherwise the summary and how much it replaced */
   | ({ type: "compaction.end"; tokensAfter: number; failed?: string; summary?: string; folded?: number; kept?: number } & CompactionInfo)
+  /** Old tool results were taken out of the context, without a summary. They stay in the store */
+  | { type: "results.cleared"; sessionID: string; results: number; tokensBefore: number; tokensAfter: number }
+  /**
+   * A reply that got the work nowhere, and what the loop does about it. After `limit` times
+   * the turn ends with a verdict that says so.
+   */
+  | { type: "recovery"; kind: RecoveryKind; attempt: number; limit: number }
+
+export type RecoveryKind =
+  /** The same call again, or two calls in turn */
+  | "repeat"
+  /** A tool call written as text */
+  | "leaked-call"
+  /** Thinking without an end; asked again without it */
+  | "thinking"
+  | "empty"
+  /** Text cut off by the output limit */
+  | "truncated"
+  /** A tool call cut off by the output limit */
+  | "cut-call"
 
 export interface CompactionInfo {
   sessionID: string

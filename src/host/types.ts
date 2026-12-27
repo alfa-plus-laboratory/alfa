@@ -2,7 +2,8 @@
  * What a front end and a session say to each other. The terminal is one front end; a host
  * program on the other end of a pipe is another.
  */
-import type { CompactResult } from "../agent/compact.ts"
+import type { Relief } from "../agent/auto-compact.ts"
+import type { CompactFn } from "../agent/compact.ts"
 import type { ContextMeter, ContextReport } from "../agent/context.ts"
 import type { Emitter, UIEvent } from "../agent/events.ts"
 import type { Verdict } from "../agent/loop.ts"
@@ -24,7 +25,6 @@ import type { PermissionMode } from "../permission/mode.ts"
 import type { SkillSet } from "../prompt/skills.ts"
 import type { AccessManager } from "../security/access.ts"
 import type { SshHostAccess } from "../security/ssh-access.ts"
-import type { MessageWithParts } from "../session/schema.ts"
 import type { Store, SessionInfo } from "../session/store.ts"
 import type { JobSnapshot } from "../tool/background.ts"
 import type { TodoItem } from "../tool/todo.ts"
@@ -203,8 +203,10 @@ export interface HostSession {
   remeasure(): void
   /** A turn finished: re-estimate + one reminder when nearly full */
   settleContext(): void
-  /** Have the summary written, and nothing else. compactSession in host/actions.ts does the rest */
-  compact(history: MessageWithParts[], focus?: string, midTurn?: AbortSignal): Promise<CompactResult>
+  /** Have the summary written, and nothing else. `relief` does the rest */
+  compact: CompactFn
+  /** Makes room in the history: the loop, /compact and the end of a turn all go through it */
+  relief: Relief
   /**
    * The user wants to stop what's in progress.
    *

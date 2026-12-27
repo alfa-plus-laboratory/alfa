@@ -70,7 +70,7 @@ import { inspectLocalText, LOCAL_SOURCES } from "../tool/untrusted.ts"
 import { newSessionID } from "../session/id.ts"
 import { appendUserMessage } from "./user-message.ts"
 import type { Store } from "../session/store.ts"
-import type { MessageWithParts, ToolPart } from "../session/schema.ts"
+import type { ToolPart } from "../session/schema.ts"
 import type { LLMStreamFn, ModelInfo, ModelRef, ReasoningEffort, Tokens } from "../llm/types.ts"
 import type { ToolContext, ToolDef } from "../tool/types.ts"
 import {
@@ -82,10 +82,15 @@ import {
   type JobSnapshot,
   type StartAgentInput,
 } from "../tool/background.ts"
+import type { LanguageChoice } from "../i18n/index.ts"
+import { answerText } from "./answer.ts"
+import { createRelief } from "./auto-compact.ts"
+import { createCompactor } from "./compact.ts"
+import { fixedTokens } from "./context.ts"
 import { Emitter, type UIEvent } from "./events.ts"
 import { MAX_AGENT_JOBS, MAX_ALIVE_JOBS, MAX_FLOW_ALIVE_JOBS } from "./flow.ts"
 import { contextTokens } from "./tokens.ts"
-import { isSettled, Loop } from "./loop.ts"
+import { isSettled, Loop, type LoopDeps, type RunResult, type Verdict } from "./loop.ts"
 
 /**
  * The window and the total both live in agent/flow.ts — config validation and the
@@ -185,6 +190,8 @@ export interface SubagentDeps {
    * that doesn't set its own. Absent or undefined = the provider's default
    */
   effort?(): ReasoningEffort | undefined
+  /** The reply language, for the summary when a subagent's window is full. Absent = that of its job */
+  language?(): LanguageChoice
   /**
    * @param job Which subagent this call belongs to. **Not just the sessionID** — the
    *   permission dialog has to say who's asking: when a dialog pops up while the user is
@@ -604,10 +611,22 @@ export class SubagentJobs implements AgentJobs {
     // Read at each start, like the model: a woken subagent that inherited its effort
     // follows an /effort changed since its last run
     const effort = job.setup.effort ?? this.deps.effort?.()
-    const loop = new Loop({
+    const info = () => model?.info ?? this.deps.info(), modelRef = () => model?.ref ?? this.deps.model()
+    // Of its own: nobody can type /compact here, so a subagent that filled its window was over
+    const relief = createRelief({
+      store: this.deps.store, emitter, cwd: this.deps.directory, info,
+      fixedTokens: () => fixedTokens(loopDeps.system(), loopDeps.tools()),
+      compact: createCompactor({
+        stream: this.deps.stream, model: modelRef, info, language: () => this.deps.language?.() ?? "auto",
+        execution: () => ({ sessionId: sessionID, rootSessionId: job.parentSessionID, agentInstanceId: sessionID, parentAgentInstanceId: job.parentSessionID, depth: 1 }),
+      }),
+    })
+    const loopDeps: LoopDeps = {
       store: this.deps.store,
       emitter,
       stream: this.deps.stream,
+      info,
+      relieve: relief.relieve,
       // Filtered, never reordered — see the ⚠ in the file header
       tools: tools
         ? () => this.deps.tools(model?.info).filter((tool) => tools.includes(tool.id) || ALWAYS_GRANTED.has(tool.id))
@@ -621,7 +640,8 @@ export class SubagentJobs implements AgentJobs {
       //   runs in the background would both fight each other for the machine and report a
       //   "half-edited" intermediate state as a failure — a failure nobody can see, which
       //   would only leave the subagent wrestling with itself in the background
-    })
+    }
+    const loop = new Loop(loopDeps)
 
     const runOnce = (text?: string) => loop.run({
       execution: {
@@ -630,7 +650,7 @@ export class SubagentJobs implements AgentJobs {
         parentAgentInstanceId: job.parentSessionID, depth: 1,
       },
       sessionID,
-      model: model?.ref ?? this.deps.model(),
+      model: modelRef(),
       ...(effort ? { effort } : {}),
       ...(text !== undefined ? { text } : {}),
       abortSignal: job.controller.signal,
@@ -649,7 +669,7 @@ ${prompt}`
       //   and before this line: the loop has finished, but the session ends on a user
       //   message nobody answered. Without this, its report would be empty (lastAssistantText
       //   stops at that message) and the message would go unread.
-      while (!result.error && !result.interrupted && !result.hitStepLimit && !isSettled(this.deps.store.listLive(sessionID))) {
+      while (result.verdict === "answered" && !isSettled(this.deps.store.listLive(sessionID))) {
         result = await runOnce()
         steps += result.steps
       }
@@ -664,7 +684,7 @@ ${prompt}`
         // Flagged here, where the report is born, because it leaves by three doors (the
         // task tool claiming it, delivery into the main session, a follow-up's brief) and
         // each would otherwise need its own check
-        const answer = this.finalAnswer(job, result.error, result.interrupted, result.hitStepLimit)
+        const answer = this.finalAnswer(job, result)
         const warning = inspectLocalText(answer, LOCAL_SOURCES.subagent)
         job.report = warning.length === 0 ? answer : [...warning, answer].join("\n")
         this.append(job, `\n${REPORT_MARK}\n${job.report}`)
@@ -1148,26 +1168,17 @@ ${prompt}`
    * The final text it handed back. Taken from **the persisted copy**, not what the stream
    * accumulated — where an interrupt rewrote it, the store is authoritative
    */
-  private finalAnswer(
-    job: AgentJob,
-    error: Error | undefined,
-    interrupted: boolean,
-    hitStepLimit = false,
-  ): string {
+  private finalAnswer(job: AgentJob, { error, interrupted, verdict }: RunResult): string {
     if (error) return `It stopped with an error: ${describe(error)}`
-    const history = this.deps.store.listAll(job.sessionID)
-    const text = lastAssistantText(history)
-    // ★ An answer that hit the step cap must be **marked**. It still writes a wrap-up
-    //   paragraph (MAX_STEPS_PROMPT forces it to), which reads exactly like a finished
-    //   report — while it's actually cut off halfway. Unmarked, the main agent would treat
-    //   an unfinished investigation as a conclusion, and this kind of mistake raises no
-    //   error
-    const clipped = hitStepLimit
-      ? "\n\n(It ran out of steps before finishing — this answer may be incomplete.)"
-      : ""
-    if (text.length > 0) return text + (interrupted ? "\n\n(Stopped before finishing; this answer may be incomplete.)" : clipped)
+    const text = answerText(this.deps.store.listAll(job.sessionID))
+    // ★ An answer that wasn't finished must be **marked**. At the step limit it still writes a
+    //   wrap-up paragraph, which reads exactly like a finished report. Unmarked, the main
+    //   agent would treat an unfinished investigation as a conclusion, and this kind of
+    //   mistake raises no error
+    const how = interrupted ? "Stopped before finishing" : UNFINISHED[verdict]
+    if (text.length > 0) return how ? `${text}\n\n(${how}; this answer may be incomplete.)` : text
     if (interrupted) return "(stopped before a final answer)"
-    return "(it finished without a final answer)"
+    return how ? `(${how}, without a final answer)` : "(it finished without a final answer)"
   }
 
   private append(job: AgentJob, text: string): void {
@@ -1224,6 +1235,15 @@ ${prompt}`
 }
 
 // ─────────────────────────────────────────────── Helpers
+
+/** How a run ended that has no error and no answer it stands behind */
+const UNFINISHED: Partial<Record<Verdict, string>> = {
+  "step-limit": "It ran out of steps before finishing",
+  loop: "It was stopped because it kept making the same calls",
+  truncated: "It was cut off by the length limit",
+  "leaked-tool-call": "It was stopped because its tool calls came out as text",
+  empty: "It stopped answering",
+}
 
 /**
  * How a woken subagent's new text is headed. A message wakes it under its own heading so
@@ -1335,28 +1355,6 @@ function firstHint(input: unknown): string | undefined {
     if (typeof value === "string" && value.length > 0) return firstLine(value).slice(0, 80)
   }
   return undefined
-}
-
-/**
- * What the last assistant message said. Synthetic messages don't count — those are
- * reminders fed back in, not its conclusion. Explicit commentary stays in the job
- * transcript, but must not masquerade as the final report handed to its parent. Stop at
- * the current dispatch's user boundary: resuming then interrupting a commentary-only run
- * must not resurrect the previous dispatch's successful answer.
- */
-function lastAssistantText(history: MessageWithParts[]): string {
-  for (let i = history.length - 1; i >= 0; i--) {
-    const entry = history[i]!
-    if (entry.info.role === "user") break
-    if (entry.info.role !== "assistant") continue
-    const text = entry.parts
-      .filter((part) => part.type === "text" && !part.synthetic && part.responses?.phase !== "commentary")
-      .map((part) => (part.type === "text" ? part.text : ""))
-      .join("")
-      .trim()
-    if (text.length > 0) return text
-  }
-  return ""
 }
 
 function firstLine(text: string): string {

@@ -1,97 +1,212 @@
 /**
- * Compaction between the rounds of one long turn, through the real CLI.
+ * One request that needs several times the window, from every way into alfa.
  *
- * The hook, the trigger and the persisting are each a few lines in three files, and every
- * way they went wrong was silent: the turn simply ran into the window. So the check is the
- * outcome — a stub endpoint that refuses a prompt over its window, like llama.cpp and vLLM
- * do, and a turn that needs several times that window to finish.
+ * Making room is a few lines in several files, and every way it went wrong was silent: the
+ * turn simply ran into the window, in `-p`, in a subagent, in the middle of a turn. So the
+ * check is the outcome: a stub endpoint that refuses a prompt over its window and a call
+ * without its result, like llama.cpp and vLLM do, and a turn that reads fourteen files.
  */
-import { expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { afterEach, expect, test } from "bun:test"
+import { existsSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { Store } from "../src/session/store.ts"
+import { stubServer, workspace, type StubReply, type StubServer, type Workspace } from "./helpers/cli.ts"
+import { hostBench } from "./helpers/host.ts"
 
-interface Outcome { finished: boolean; overflows: number; compactions: number; prompts: any[][] }
+const ASK = "Read every file, one after the other."
+const DONE = "ALL FILES READ"
 
-/** One turn that reads `rounds` files of about `tokens` tokens each, one per round */
-async function longTurn(options: { context: number; output: number; rounds: number; tokens: number; usage: boolean; prompt?: boolean }): Promise<Outcome> {
-  const dir = mkdtempSync(join(tmpdir(), "alfa-mid-turn-")), root = join(dir, "workspace")
-  const outcome: Outcome = { finished: false, overflows: 0, compactions: 0, prompts: [] }
-  const size = (raw: string) => Math.ceil(raw.length / 3.6)
-  let round = 0
-  const server = Bun.serve({ port: 0, async fetch(request) {
-    if (request.method !== "POST") return new Response("{}", { status: 404 })
-    const raw = await request.text(), body = JSON.parse(raw)
-    const tokens = size(raw)
-    if (tokens > options.context) {
-      outcome.overflows++
-      return Response.json({ error: { message: `This model's maximum context length is ${options.context} tokens. However, you requested ${tokens} tokens.`, code: "context_length_exceeded" } }, { status: 400 })
-    }
-    const main = (body.tools?.length ?? 0) > 3
-    if (main) outcome.prompts.push(body.messages)
-    else if (raw.includes("You are compacting a coding session")) outcome.compactions++
-    const read = main && round < options.rounds
-    const delta = read
-      ? { tool_calls: [{ index: 0, id: `call_${round}`, type: "function", function: { name: "read", arguments: JSON.stringify({ filePath: `f${round++}.txt` }) } }] }
-      : { content: main ? "ALL FILES READ" : "GOAL: read the files\nNEXT: read the next one" }
-    const chunk = (choice: object, extra: object = {}) => ({ id: "x", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, ...choice }], ...extra })
-    const chunks = [
-      chunk({ delta, finish_reason: null }),
-      chunk({ delta: {}, finish_reason: read ? "tool_calls" : "stop" }, options.usage ? { usage: { prompt_tokens: tokens, completion_tokens: 20, total_tokens: tokens + 20 } } : {}),
-    ]
-    return new Response(chunks.map(each => `data: ${JSON.stringify(each)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
-  } })
-  try {
-    mkdirSync(root)
-    const config = join(dir, "config", "alfa"), provider = `fixture-${crypto.randomUUID()}`
-    mkdirSync(config, { recursive: true })
-    for (let i = 0; i < options.rounds; i++) writeFileSync(join(root, `f${i}.txt`), `file ${i} `.padEnd(40, "x").concat("\n").repeat(Math.ceil((options.tokens * 3.6) / 48)))
-    writeFileSync(join(config, "config.json"), JSON.stringify({ check: false, language: { interface: "en" }, providers: { [provider]: { type: "openai-chat", baseURL: server.url.href, noKey: true, models: { m: { limit: { context: options.context, output: options.output } } } } } }))
-    const env = { ...process.env }
-    for (const key of Object.keys(env)) if (key.startsWith("ALFA_") || key.startsWith("APCODE_")) delete env[key]
-    Object.assign(env, { XDG_CONFIG_HOME: join(dir, "config"), XDG_DATA_HOME: join(dir, "data"), ALFA_NO_UPDATE: "1" })
-    const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../src/cli/main.ts"), "-c", root, "-m", `${provider}/m`, "--no-color", ...(options.prompt ? ["-p", "Read every file, one after the other."] : [])], { env, stdin: "pipe", stdout: "pipe", stderr: "ignore" })
-    if (!options.prompt) child.stdin.write("Read every file, one after the other.\n")
-    child.stdin.end()
-    const timeout = setTimeout(() => child.kill(), 25_000)
-    outcome.finished = (await new Response(child.stdout).text()).includes("ALL FILES READ")
-    clearTimeout(timeout)
-    if (child.exitCode === null) child.kill()
-    return outcome
-  } finally { await server.stop(true); rmSync(dir, { recursive: true, force: true }) }
+interface Run {
+  server: StubServer
+  overflows: number
+  /** Calls without a result, or results without a call */
+  unpaired: number
+  summaries: number
+  /** Requests of the agent that reads */
+  prompts: any[][]
+  /** What it was charged for each */
+  sizes: number[]
 }
 
-test("★ one turn that needs more than the window compacts on the way and finishes", async () => {
-  const run = await longTurn({ context: 64_000, output: 8_000, rounds: 10, tokens: 6_000, usage: true })
-  expect(run).toMatchObject({ finished: true, overflows: 0 })
-  expect(run.compactions).toBeGreaterThan(0)
-  // the first request after a compaction: the summary, the user's words, and at least the
-  // round whose result the model had not seen yet
-  const resumed = run.prompts.find(messages => JSON.stringify(messages[1]).includes("<session-summary>"))!
-  expect(JSON.stringify(resumed[1])).toContain("Read every file, one after the other.")
-  expect(resumed.slice(2).slice(-2).map(message => message.role)).toEqual(["assistant", "tool"])
+const size = (body: unknown): number => Math.ceil(JSON.stringify(body).length / 3.4)
+
+function pairs(messages: any[]): boolean {
+  let open = new Set<string>()
+  for (const message of messages) {
+    if (message.role === "tool") { if (!open.delete(message.tool_call_id)) return false; continue }
+    if (open.size > 0) return false
+    open = new Set((message.tool_calls ?? []).map((call: any) => call.id))
+  }
+  return open.size === 0
+}
+
+/** A model that reads `files` files, one per request, in a window of `context` tokens */
+function reader(options: { context: number; files?: number; usage?: boolean; summary?: (index: number) => StubReply | Response; delegate?: boolean }): Run {
+  const files = options.files ?? 14
+  let next = 0, sent = false
+  const run: Run = { server: undefined as never, overflows: 0, unpaired: 0, summaries: 0, prompts: [], sizes: [] }
+  run.server = stubServer((body) => {
+    const tokens = size(body)
+    if (tokens > options.context) {
+      run.overflows++
+      return Response.json({ error: { message: `This model's maximum context length is ${options.context} tokens. However, you requested ${tokens} tokens.`, code: "context_length_exceeded" } }, { status: 400 })
+    }
+    if (!pairs(body.messages)) {
+      run.unpaired++
+      return Response.json({ error: { message: "tool_call without a result" } }, { status: 400 })
+    }
+    const promptTokens = options.usage === false ? null : tokens
+    if (JSON.stringify(body.messages).includes("You write handoff notes")) {
+      const answer = options.summary?.(run.summaries++) ?? (run.summaries++, { text: "GOAL: read the files\nNEXT: read the next one" })
+      return answer instanceof Response ? answer : { promptTokens, ...answer }
+    }
+    // The session's title
+    if (!body.tools?.length) return { text: "Reading files", promptTokens }
+    const main = body.tools.some((tool: any) => tool.function.name === "task")
+    if (options.delegate && main) {
+      if (sent) return { text: next >= files ? "THE SCOUT IS BACK" : "waiting for the scout", promptTokens }
+      sent = true
+      return { tools: [{ name: "task", args: { name: "scout", prompt: ASK } }], promptTokens }
+    }
+    run.prompts.push(body.messages)
+    run.sizes.push(tokens)
+    return next < files ? { tools: [{ name: "read", args: { filePath: `f${next++}.txt` } }], promptTokens } : { text: DONE, promptTokens }
+  })
+  return run
+}
+
+/** About `tokens` tokens each as `read` returns them */
+function write(root: string, files: number, tokens: number): void {
+  for (let i = 0; i < files; i++) writeFileSync(join(root, `f${i}.txt`), `file ${i} `.padEnd(60, "x").concat("\n").repeat(Math.ceil((tokens * 3.4) / 66)))
+}
+
+const limit = (context: number, output = 8_192) => ({ limit: { context, output } })
+let clean: Array<() => unknown> = []
+afterEach(async () => { for (const each of clean.reverse()) await each(); clean = [] })
+
+function cli(run: Run, context: number, tokens: number, files = 14, output?: number): Workspace {
+  const space = workspace(run.server, { classifier: { enabled: false } }, limit(context, output))
+  clean.push(() => space.remove(), () => run.server.stop())
+  write(space.root, files, tokens)
+  return space
+}
+
+/** Whatever was taken out of the context, the model still knows what it was asked for, and goes on */
+function finished(run: Run, output: string, files = 14): void {
+  expect({ overflows: run.overflows, unpaired: run.unpaired }).toEqual({ overflows: 0, unpaired: 0 })
+  expect(output).toContain(DONE)
+  expect(run.prompts.length).toBe(files + 1)
+  for (const messages of run.prompts) expect(JSON.stringify(messages)).toContain(ASK)
+  // The result it hasn't seen yet is always there, whole
+  for (const messages of run.prompts.slice(1)) {
+    const last = messages.findLast((message: any) => message.role === "tool")
+    expect(last.content.length).toBeGreaterThan(5_000)
+  }
+}
+
+test("★ -p finishes fourteen files in a 32k window", async () => {
+  const run = reader({ context: 32_768 }), space = cli(run, 32_768, 2_800)
+  const { exit, stdout } = await space.run(["-p", ASK], { timeoutMs: 25_000 })
+  finished(run, stdout)
+  expect(exit).toBe(0)
 }, 30_000)
 
-test("★ -p compacts on the way too: a long unattended task is the one that needs it most", async () => {
-  const run = await longTurn({ context: 64_000, output: 8_000, rounds: 10, tokens: 6_000, usage: true, prompt: true })
-  expect(run).toMatchObject({ finished: true, overflows: 0 })
-  expect(run.compactions).toBeGreaterThan(0)
+test("★ piped input does", async () => {
+  const run = reader({ context: 32_768 }), space = cli(run, 32_768, 2_800)
+  finished(run, (await space.run([], { stdin: `${ASK}\n`, timeoutMs: 25_000 })).stdout)
+}, 30_000)
+
+test("★ the terminal does", async () => {
+  const run = reader({ context: 32_768 }), space = cli(run, 32_768, 2_800)
+  let screen = ""
+  const terminal = new (Bun as any).Terminal({ cols: 120, rows: 40, data: (_: unknown, bytes: Uint8Array) => { screen += new TextDecoder().decode(bytes) } })
+  const child = space.terminal(terminal)
+  try {
+    const seen = async (what: () => boolean): Promise<boolean> => { for (let i = 0; i < 500 && !what(); i++) await Bun.sleep(40); return what() }
+    // Typed before the input box is there, the line is lost
+    await seen(() => screen.includes("stub/m"))
+    await Bun.sleep(300)
+    terminal.write(ASK)
+    await Bun.sleep(100)
+    terminal.write("\r")
+    await seen(() => screen.includes(DONE))
+  } finally { child.kill(); await child.exited; terminal.close() }
+  finished(run, screen)
+}, 30_000)
+
+test("★ a session driven by a host program does", async () => {
+  const run = reader({ context: 32_768 }), bench = hostBench(run.server, {}, limit(32_768))
+  clean.push(() => run.server.stop(), () => bench.close())
+  write(bench.root, 14, 2_800)
+  const host = await bench.open()
+  expect(await host.runTurn({ text: ASK })).toEqual({ verdict: "answered" })
+  finished(run, JSON.stringify(host.store.listAll(host.session.id).at(-1)))
+  // Nothing is lost: every result can still be read back whole
+  const results = host.store.listAll(host.session.id).flatMap((entry) => entry.parts).filter((part) => part.type === "tool")
+  expect(results).toHaveLength(14)
+  for (const part of results) expect(part.state.status === "completed" && part.state.output.length > 5_000).toBe(true)
+}, 30_000)
+
+test("★ a subagent does", async () => {
+  const run = reader({ context: 32_768, delegate: true }), space = cli(run, 32_768, 2_800)
+  const { stdout, exit } = await space.run(["-p", "Send a scout."], { timeoutMs: 25_000 })
+  finished(run, DONE)
+  expect(stdout).toContain("THE SCOUT IS BACK")
+  expect(exit).toBe(0)
+  // its report reached the main agent
+  expect(JSON.stringify(run.server.requests.at(-1).messages)).toContain(DONE)
+}, 30_000)
+
+test("old results go first; a summary is written only when that isn't enough", async () => {
+  const roomy = reader({ context: 65_536 }), space = cli(roomy, 65_536, 4_000)
+  finished(roomy, (await space.run(["-p", ASK], { timeoutMs: 25_000 })).stdout)
+  expect(roomy.summaries).toBe(0)
+  const last = JSON.stringify(roomy.prompts.at(-1))
+  expect(last).toContain("[Removed to save space. Call it again if you need it.]")
+  // Not a little at every step: each time costs the server its cache of the prompt
+  const shrank = roomy.sizes.filter((tokens, index) => index > 0 && tokens < roomy.sizes[index - 1]!).length
+  expect(shrank).toBeLessThanOrEqual(2)
 }, 30_000)
 
 test("★ a server that reports no usage doesn't leave the trigger on a stale number", async () => {
-  const run = await longTurn({ context: 64_000, output: 8_000, rounds: 10, tokens: 6_000, usage: false })
-  expect(run).toMatchObject({ finished: true, overflows: 0 })
+  const run = reader({ context: 65_536, usage: false }), space = cli(run, 65_536, 4_000)
+  finished(run, (await space.run(["-p", ASK], { timeoutMs: 25_000 })).stdout)
 }, 30_000)
 
-test("★ a 32k local model finishes a turn that reads more than its window", async () => {
-  const run = await longTurn({ context: 32_768, output: 4_096, rounds: 6, tokens: 3_000, usage: true })
-  expect(run).toMatchObject({ finished: true, overflows: 0 })
+test("★ no summary to be had: the turn goes on with what can be cleared", async () => {
+  const run = reader({ context: 32_768, summary: () => ({ text: "" }) }), space = cli(run, 32_768, 1_500)
+  finished(run, (await space.run(["-p", ASK], { timeoutMs: 25_000 })).stdout.replaceAll("x", ""))
 }, 30_000)
 
 // Its instructions alone are over the line, so the window reads full whatever is folded
-test("a window too small for compaction to help isn't compacted before every round", async () => {
-  const run = await longTurn({ context: 16_384 + 6_000, output: 4_096, rounds: 8, tokens: 200, usage: true })
-  expect(run.finished).toBe(true)
-  // one mid-turn, one at the turn boundary
-  expect(run.compactions).toBeLessThanOrEqual(2)
+test("a window too small for it to help isn't compacted before every round", async () => {
+  const run = reader({ context: 22_400, files: 8 }), space = cli(run, 22_400, 200, 8, 4_096)
+  expect((await space.run(["-p", ASK], { timeoutMs: 25_000 })).stdout).toContain(DONE)
+  expect(run.summaries).toBeLessThanOrEqual(2)
 }, 30_000)
+
+test("★ killed while the summary is being written, the session goes on from where it was", async () => {
+  let reached = false
+  const run = reader({ context: 32_768, summary: (index) => { reached = true; return index === 0 ? { delayMs: 60_000, text: "never" } : { text: "GOAL: read the files" } } })
+  const space = cli(run, 32_768, 2_800)
+  const child = space.spawn(["-p", ASK])
+  for (let i = 0; i < 400 && !reached; i++) await Bun.sleep(25)
+  expect(reached).toBe(true)
+  child.kill("SIGKILL")
+  await child.exited
+  const read = run.prompts.length
+  const resumed = await space.run(["--continue", "-p", "go on"], { timeoutMs: 25_000 })
+  expect(resumed.stdout).toContain(DONE)
+  expect(resumed.exit).toBe(0)
+  expect({ overflows: run.overflows, unpaired: run.unpaired }).toEqual({ overflows: 0, unpaired: 0 })
+  expect(run.prompts.length).toBe(15)
+  expect(read).toBeLessThan(15)
+  for (const messages of run.prompts.slice(read)) expect(JSON.stringify(messages)).toContain("go on")
+  const store = new Store(space.database)
+  try {
+    const history = store.listAll(store.latestSession(space.root)!.id)
+    // no half of a compaction: every message has something in it
+    expect(history.filter((entry) => entry.info.role === "user" && entry.parts.length === 0)).toEqual([])
+    expect(existsSync(space.database)).toBe(true)
+  } finally { store.close() }
+}, 40_000)
