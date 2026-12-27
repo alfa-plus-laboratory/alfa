@@ -22,6 +22,10 @@
  * group is there**, and if it is, escalate to SIGKILL. SIGKILL cannot be ignored; it is the
  * last line.
  *
+ * The same holds when the direct child was gone before we came. `server & sleep 1` leaves a
+ * shell that has exited and a server that has not. This function used to do nothing then,
+ * and to say "stopped"; the model read "was killed", and the next start found the port taken.
+ *
  * ── The degraded path must exist ──
  * In some containers / PID namespaces detached fails, and then `process.kill(-pid)` throws
  * ESRCH. Catch it and degrade to killing only the direct child — an incomplete kill beats
@@ -29,6 +33,7 @@
  * better-than-nothing try/catch.
  */
 import { spawn, type ChildProcess } from "node:child_process"
+import { readdirSync, readFileSync } from "node:fs"
 
 /**
  * Grace period from SIGTERM to SIGKILL.
@@ -59,7 +64,12 @@ export interface KillOutcome {
   detail?: string
 }
 
-export async function killGroup(proc: ChildProcess): Promise<KillOutcome> {
+/**
+ * @param options.left The caller saw processes of this group after its shell had exited, so
+ *   the group is certainly still the one that was started. A group that is alive keeps its
+ *   number from being given to another one.
+ */
+export async function killGroup(proc: ChildProcess, options: { left?: boolean } = {}): Promise<KillOutcome> {
   const pid = proc.pid
   if (pid === undefined) return { stopped: true }
 
@@ -81,6 +91,9 @@ export async function killGroup(proc: ChildProcess): Promise<KillOutcome> {
   if (proc.exitCode === null && proc.signalCode === null) {
     groupSignalled = send(proc, pid, "SIGTERM")
     await raceExit(proc, SIGKILL_GRACE_MS)
+  } else if ((options.left || holdsPipe(proc)) && groupAlive(pid)) {
+    groupSignalled = send(proc, pid, "SIGTERM")
+    for (let waited = 0; waited < SIGKILL_GRACE_MS && groupAlive(pid); waited += REAP_POLL_MS) await delay(REAP_POLL_MS)
   }
 
   // detached didn't take effect (already degraded to killing only the direct child), or the
@@ -114,6 +127,11 @@ export async function killGroup(proc: ChildProcess): Promise<KillOutcome> {
     return { stopped: false, detail: "the process group survived SIGKILL (a stuck uninterruptible child?)" }
   }
   return { stopped: true }
+}
+
+/** Something still has our end of its output open, so what is left of the group is ours */
+function holdsPipe(proc: ChildProcess): boolean {
+  return [proc.stdout, proc.stderr].some((stream) => stream !== null && !stream.readableEnded && !stream.destroyed)
 }
 
 /** Is the direct child already gone */
@@ -194,13 +212,40 @@ function send(proc: ChildProcess, pid: number, signal: NodeJS.Signals): boolean 
   }
 }
 
-/** Signal 0 only checks existence and permission; no signal is actually delivered. */
-function groupAlive(pid: number): boolean {
+/**
+ * Whether a process group still has a process that runs.
+ *
+ * Signal 0 only checks existence and permission; no signal is delivered. EPERM means there
+ * is one that belongs to someone else (sudo), except on macOS, which answers so for a group
+ * of finished processes nobody has collected yet.
+ *
+ * On Linux those count as existing. In a container whose first process doesn't collect
+ * them they stay for ever, and every command would have left a job that can't be stopped.
+ */
+export function groupAlive(pid: number): boolean {
+  if (process.platform === "win32") return false
   try {
     process.kill(-pid, 0)
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM" && process.platform !== "darwin"
+  }
+  return !onlyZombies(pid)
+}
+
+function onlyZombies(group: number): boolean {
+  if (process.platform !== "linux") return false
+  try {
+    for (const name of readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue
+      let stat: string
+      try { stat = readFileSync(`/proc/${name}/stat`, "utf8") } catch { continue }
+      // `pid (name) state parent group …`, and the name may hold anything
+      const [state, , owner] = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+      if (Number(owner) === group && state !== "Z" && state !== "X") return false
+    }
     return true
   } catch {
-    return false
+    return false // no /proc to look at
   }
 }
 

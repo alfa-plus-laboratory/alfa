@@ -86,7 +86,7 @@ describe("start", () => {
 
   test("too many jobs are refused — a model starting jobs in a loop could bring the machine down", async () => {
     for (let i = 0; i < MAX_JOBS; i++) await run("sleep 30")
-    await expect(run("sleep 30")).rejects.toThrow(/Too many background jobs/)
+    await expect(run("sleep 30")).rejects.toThrow(/^Not started: 8 background commands are running, and that is the limit: sleep, sleep-2, .*Stop one first/)
   })
 })
 
@@ -161,7 +161,7 @@ describe("read", () => {
   })
 
   test("an unknown id gets a clear error", async () => {
-    await expect(read("nope")).rejects.toThrow(/No background job named/)
+    await expect(read("nope")).rejects.toThrow(/There is no job "nope"\. You have: none\./)
   })
 })
 
@@ -316,7 +316,7 @@ describe("bash background: true", () => {
 
   test("on the dies-on-the-spot path, bash reports failure too", async () => {
     const result = await BashTool.execute({ command: "exit 7", background: true }, ctx())
-    expect(result.output).toContain("exited immediately")
+    expect(result.output).toContain("ended at once with exit code 7, so nothing is running in the background")
     expect(result.metadata["alive"]).toBe(false)
     expect(result.metadata["exit"]).toBe(7)
   })
@@ -355,6 +355,11 @@ describe("★ a job name says what the job is", () => {
   test("leading env vars / sudo don't count", () => {
     expect(name("PORT=3000 npm run dev")).toBe("dev")
     expect(name("sudo systemctl restart nginx")).toBe("systemctl")
+  })
+
+  test("what it changes into first is not what it is", () => {
+    expect(name("cd web && npm run dev")).toBe("dev")
+    expect(name('cd "my app" && cd api; python3 server.py')).toBe("server")
   })
 
   test("★ inline code after the runner falls back to the runner, never a name taken from a quote", () => {

@@ -799,8 +799,7 @@ describe("job tool manages both processes and subagents", () => {
     expect(Date.now() - started).toBeLessThan(1_000)
     // and it must be told the wait didn't happen — otherwise it thinks it waited, and so
     // waits again
-    expect(result.output).toContain("wait does not apply to a subagent")
-    expect(result.output).toMatch(/delivered to you/i)
+    expect(result.output).toContain("wait works only for commands. The subagent's report comes to you as a message")
     await h.agents.killAll()
   })
 
@@ -811,14 +810,14 @@ describe("job tool manages both processes and subagents", () => {
     // in the change above
     await expect(
       JobTool.execute({ action: "output", id: "dev", wait: 1 }, context(h.agents)),
-    ).rejects.toThrow(/No background job named/)
+    ).rejects.toThrow(/There is no job "dev"/)
     expect(Date.now() - started).toBeLessThan(1_000)
   })
 
   test("a name nobody knows gets an actionable message", async () => {
     const h = harness()
     await expect(JobTool.execute({ action: "output", id: "ghost" }, context(h.agents))).rejects.toThrow(
-      /No background job named/,
+      /There is no job "ghost"\. You have: none\./,
     )
   })
 

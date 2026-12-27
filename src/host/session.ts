@@ -524,7 +524,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     const line = t.jobEnded(event.job.id, how)
     // A non-zero exit is drawn in red: a background build failing and it finishing are
     // two entirely different things
-    const bad = event.job.exit !== 0
+    const bad = event.job.exit !== 0 && event.job.exit !== undefined
     notice(bad ? { tone: "bad", mark: "✗", text: line } : { tone: "good", mark: "·", text: line, quiet: true })
   })
 
@@ -1792,7 +1792,8 @@ function toContextView(report: ContextReport): {
  */
 function exitLabel(exit: number | null | undefined, signal: string | undefined): string {
   if (signal) return t.jobExitKilled(signal)
-  return t.jobExitCode(exit === null || exit === undefined ? "?" : String(exit))
+  if (exit === undefined) return uiText("exit code unknown", "退出码未知", "終了コード不明")
+  return t.jobExitCode(exit === null ? "?" : String(exit))
 }
 
 /** 1.2 MB / 340 KB — for the attachment receipts, where exact bytes mean nothing */
