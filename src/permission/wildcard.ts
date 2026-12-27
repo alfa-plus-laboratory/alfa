@@ -17,14 +17,21 @@
 const ESCAPE = /[.+^${}()|[\]\\]/g
 
 export function match(pattern: string, value: string): boolean {
-  // Users may write backslashes in path patterns; normalize them to forward slashes
-  const normalizedPattern = pattern.replaceAll("\\", "/")
-  const normalizedValue = value.replaceAll("\\", "/")
+  return compile(pattern).test(value.replaceAll("\\", "/"))
+}
 
-  let source = normalizedPattern.replace(ESCAPE, "\\$&").replaceAll("*", ".*").replaceAll("?", ".")
+const compiled = new Map<string, RegExp>()
 
-  // "xxx .*" → "xxx( .*)?", so that both "with arguments" and "without arguments" match
-  if (source.endsWith(" .*")) source = source.slice(0, -3) + "( .*)?"
-
-  return new RegExp(`^${source}$`, "s").test(normalizedValue)
+/** To be tested against values with forward slashes */
+export function compile(pattern: string): RegExp {
+  let regex = compiled.get(pattern)
+  if (!regex) {
+    // Users may write backslashes in path patterns; normalize them to forward slashes
+    let source = pattern.replaceAll("\\", "/").replace(ESCAPE, "\\$&").replaceAll("*", ".*").replaceAll("?", ".")
+    // "xxx .*" → "xxx( .*)?", so that both "with arguments" and "without arguments" match
+    if (source.endsWith(" .*")) source = source.slice(0, -3) + "( .*)?"
+    regex = new RegExp(`^${source}$`, "s")
+    compiled.set(pattern, regex)
+  }
+  return regex
 }
