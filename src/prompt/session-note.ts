@@ -81,7 +81,7 @@ export function sessionFacts(state: SessionState): SessionFacts {
     facts.set("unattended", "Nobody can answer in this run. Settle open choices yourself and name them in your final answer. Leave out any step that needs approval or the user's decision, finish the rest, and say what you left out.")
   }
   if (state.sandbox) {
-    facts.set("sandbox", `Shell commands run in a sandbox: they can write only to the workspace, $TMPDIR and granted folders, and they cannot read ~/.ssh. The file tools are not affected, and approving a command does not add a folder.${
+    facts.set("sandbox", `Shell commands run in a sandbox: of the user's files they reach only the workspace, $TMPDIR and granted folders. Secrets such as .env and ~/.ssh are hidden from them, and .git/config, .git/hooks and .alfa are read-only. The file tools are not affected, and approving a command does not add a folder.${
       alone ? "" : " If the task needs another folder, ask the user to open it with /access; do not suggest switching the sandbox off first."
     }`)
   }

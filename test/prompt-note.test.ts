@@ -75,7 +75,7 @@ describe("session note", () => {
       const text = openingLines(state({ mode, classifier, sandbox: true, untrusted: "not-loaded", ...alone }), "full").join("\n")
       // "may ask the user first" is alfa's own question, which reaches him from a subagent too
       expect(text).not.toMatch(/(?<!may )ask the user|exit_plan|\/access|\/trust/)
-      expect(text).toContain("cannot read ~/.ssh")
+      expect(text).toContain("~/.ssh are hidden from them")
     }
     const text = sessionNote(state({ unattended: true }), "full")!
     expect(text).toContain("Nobody can answer in this run.")

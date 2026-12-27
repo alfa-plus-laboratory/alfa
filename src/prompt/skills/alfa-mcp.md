@@ -28,7 +28,7 @@ alfa uses other people's MCP servers and is not one itself. A connected server's
 
 **On the shelf**, under `"mcp": { "library": { … } }` in `{{configFile}}`: kept, but not connected until a project asks for it by name with `use`. Good for one client's database or something heavy. `use` can only name a server, never define one.
 
-A server has either `command` with `args`, `env` and `cwd` (default: the repository root), or `url` with `headers`. For both: `enabled: false` keeps a definition without connecting it, and `tools: { "include": […], "exclude": […] }` limits which of its tools are offered.
+A server has either `command` with `args`, `env` and `cwd` (default: the repository root), or `url` with `headers`. For both: `enabled: false` keeps a definition without connecting it, and `tools: { "include": […], "exclude": […] }` limits which of its tools are offered; `timeout` is how many seconds one call may take. `{ "enabled": false }` alone, in `.alfa/mcp.json`, switches off a server of that name from `{{configFile}}`.
 
 ## Tokens
 
@@ -50,7 +50,7 @@ This is the user's decision. Say that a server is waiting and what it would run,
 4. The process ended at once, or the address did not answer: the server's own error. `ALFA_DEBUG=1` keeps its stderr in alfa's log file.
 5. `off`: `enabled` is false.
 
-A broken server costs its tools and nothing else. A lost connection is tried again on the next call. A server that was added connects the next time alfa starts.
+A broken server costs its tools and nothing else. A lost connection is tried again on the next call; `/mcp reconnect <name>` does it at once, and also starts a server that failed at the beginning. A server that was added to a file connects the next time alfa starts.
 
 When the tools of the servers would take more than a tenth of the model's window, they are not in the tool list; `more_tools` finds and runs them.
 

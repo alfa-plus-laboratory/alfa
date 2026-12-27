@@ -21,7 +21,7 @@ alfa's own settings and keys stay closed, and so do system paths for writing.
 
 It is off by default and marked experimental. The user switches it in `/settings` → OS sandbox or with `/sandbox on|off`. It holds in every permission mode. There is no command-line flag and no environment variable for it: `--no-sandbox`, `ALFA_SANDBOX`, `sandbox.enabled` and `--dangerously-skip-permissions` do not exist here.
 
-When it is on, shell commands, background jobs, subagents and checks can write only to the workspace, `$TMPDIR` and the folders from `/access`, and they cannot read `~/.ssh`. The network stays open. File tools, MCP servers and extensions run outside it, so a file that `read` can open may still be closed to the shell.
+When it is on, shell commands, background jobs and checks, also those of subagents, reach the installed programs, the workspace, `$TMPDIR` and the folders from `/access`, and write only to the last three. Secret files are hidden from them: `.env`, keys, `~/.ssh`, cloud credentials. What git or alfa would run or load later is read-only for them: `.git/config`, `.git/hooks` and `.alfa`. So `git remote add` and `git push -u` fail there, unless the user opens `.git` with `/access add write`. The network stays open. File tools, MCP servers and extensions run outside it, so a file that `read` can open may still be closed to the shell.
 
 `Permission denied`, `EPERM` or `EACCES` alone does not show that the sandbox is the cause. Look at the file's own permissions and at `environment` first. If a command needs another folder, offer `/access add`; switching the sandbox off is not the first answer.
 
@@ -54,4 +54,4 @@ The shell's `$TMPDIR` and the file tools share one temporary folder, named in th
 
 ## SSH hosts
 
-The `ssh` tool uses the user's own OpenSSH setup outside the sandbox and never shows key contents. `inspect` reads the configuration without connecting; `run` with the command `true` tests the connection. Outside auto mode the first use of a host asks, once or for this conversation. `/ssh` lists these hosts, and `/ssh revoke HOST` or `/ssh revoke all` ends the grant; they are never saved. A `ProxyCommand` or `Match exec` in the configuration runs on this machine and is covered by the same yes.
+The `ssh` tool uses the user's own OpenSSH setup outside the sandbox and never shows key contents. `inspect` reads the configuration without connecting; `run` with the command `true` tests the connection. Outside auto and bypass mode the first use of a host asks, once or for this conversation. `/ssh` lists these hosts, and `/ssh revoke HOST` or `/ssh revoke all` ends the grant; they are never saved. A `ProxyCommand` or `Match exec` in the configuration runs on this machine and is covered by the same yes.

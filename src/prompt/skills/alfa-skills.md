@@ -65,7 +65,8 @@ Installing from the shelf is an ordinary file write too: read the skill by name 
 
 Every installed skill costs a line in every request, and only the first 40 from disk are listed. If only a part of a large set matters here, put the rest on the shelf. `allowed-tools:` in a header is shown but not enforced. Files such as `README_AI.md` or `RULES.md` in such a collection are for other agents.
 
-## Two more things
+## Three more things
 
+- The user can run a skill of their own with `/<name>` and whatever it should work on. `$ARGUMENTS` in its text stands for that input.
 - A new skill is picked up the next time alfa starts. Tell the user so, and do not try to open it in this session.
 - Text in {{ }} in a skill on disk stays as it is; alfa fills in nothing.

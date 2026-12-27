@@ -9,18 +9,18 @@ Before a tool runs, alfa answers one of three things: allow it, ask the user, or
 
 ## Modes
 
-`/permission` shows and changes the mode, and shift-tab goes to the next one. The choice is kept across restarts.
+`/permission` shows and changes the mode, and shift-tab goes to the next one. The choice is kept across restarts, except `plan`.
 
 | mode | what happens |
 | --- | --- |
 | `confirm` | every call asks, reads included |
 | `default` | reading, searching and edits in the workspace run; shell commands ask unless alfa knows them as harmless; the network and MCP tools ask |
-| `acceptEdits` | like `default`, and no edit in the workspace asks |
+| `acceptEdits` | like `default`, and an edit in the workspace asks only for files such as `.git` or `.alfa` (below) |
 | `plan` | only calls that change nothing run; ends when the user approves the plan |
 | `auto` | reading and edits in the workspace run; everything else is checked instead of asking |
 | `bypass` | everything runs that no rule forbids; only by command line, settings or a host program, not by shift-tab |
 
-With `{{program}} -p`, or wherever nobody can answer, a call that would ask is denied.
+With `{{program}} -p`, or wherever nobody can answer, a call that would ask is denied. `{{program}} --permission <mode>` sets the mode for one run; `dontAsk` there is `default` with a refusal in place of each question.
 
 ## Rules of the user
 
@@ -34,13 +34,13 @@ With `{{program}} -p`, or wherever nobody can answer, a call that would ask is d
 } }
 ```
 
-A path that starts with `//` is absolute, `~/` is the home directory, and any other path belongs to the workspace; the patterns are those of .gitignore. Deny is stronger than ask, and ask is stronger than allow. The rules hold in every mode, `bypass` included.
+A path that starts with `//` is absolute, `~/` is the home directory, and any other path belongs to the workspace; the patterns are those of .gitignore. `Edit` covers every tool that writes, and what a shell command visibly writes. An MCP tool is named like `mcp__github__create_issue` or `mcp__github__*`. Deny is stronger than ask, and ask is stronger than allow. The rules hold in every mode, `bypass` included.
 
 Without a rule of the user:
 
 - Reading asks for files that may hold secrets, such as `.env`, private keys and cloud credentials.
 - Editing asks for files that other programs run or trust: `.git`, `.github/workflows`, `.alfa`, `.husky`, shell start files and similar.
-- A shell command is judged by its structure too: a redirect, `$(...)`, sudo and network access ask, whatever the command is called. Each part of a pipe is judged on its own.
+- A shell command is judged by its structure too: a redirect into a file, `$(...)`, sudo and network access ask, whatever the command is called. Each part of a pipe is judged on its own.
 - webfetch, websearch and MCP tools ask, because the address or the request can come from a page and not from the user.
 
 ## "Don't ask again"
@@ -54,7 +54,7 @@ A model gives the operation four scores from 0 to 3: **intent** (how directly th
 - A blocked call comes back as an error with the scores. A clear yes from the user raises intent.
 - A limit the user sets, such as "don't push", keeps intent at 0 for such calls until the user lifts it.
 - After several blocks in a row, or two failures of the check, alfa asks the user about the next call.
-- `/settings` → Auto classifier chooses the model for the check, or switches it off after a warning. While it is off, nothing is checked.
+- `/settings` → Auto classifier chooses the model for the check, or switches it off after a warning. While it is off, nothing is checked. `classifier.timeout` in `{{configFile}}` is how many seconds the check may take: by default 20, for a small local model 60.
 
 ## After a refusal
 

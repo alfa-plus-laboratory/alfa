@@ -57,6 +57,6 @@ Under `providers.<id>.models.<name>`:
 
 On the provider, `"local": true` says that a server runs on the user's own hardware when its address does not show it.
 
-`/effort low|medium|high|xhigh|max|default` sets how hard the model thinks; `default` sends nothing. An endpoint that rejects the setting needs `/effort default`. `/think` decides whether thinking is shown.
+`/effort none|low|medium|high|xhigh|max|default` sets how hard the model thinks; `none` turns thinking off where that is possible, and `default` sends nothing. An endpoint that rejects the setting needs `/effort default`. `/think on|off` switches thinking itself.
 
 `/context` shows how full the window is. `/cache-hit` shows how much of recent requests came from the provider's cache; a value shown as unknown was not reported and is not zero.
