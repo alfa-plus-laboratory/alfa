@@ -267,8 +267,6 @@ export interface ToolContext {
    * Absent = every tool is in the list. Texts that name a tool go through callHint
    */
   declares?(id: string): boolean
-  /** ToolResult.images reach the model on this path. Absent = it gets the text only */
-  images?: boolean
   /** Push intermediate progress to the UI (never enters the model's context). */
   onProgress(text: string): void
   /** Accumulate into this call's metadata; visible to both the UI and storage. */
@@ -319,18 +317,9 @@ export interface ContextView {
   slices: Array<{ key: string; tokens: number }>
 }
 
-/** Same shape as an attached image: data is a `data:` URL */
-export interface ToolImage {
-  mediaType: string
-  data: string
-  filename?: string
-}
-
 export interface ToolResult {
   /** The text returned to the model. */
   output: string
-  /** Pictures that belong to the text. Only set where ToolContext.images says they arrive */
-  images?: ToolImage[]
   /** Structured extras for the UI / storage. truncated is a convention field, required. */
   metadata: Record<string, unknown> & { truncated: boolean }
   /** A one-line summary, used as the tool card title in terminal rendering. */

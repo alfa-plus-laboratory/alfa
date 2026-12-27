@@ -75,17 +75,9 @@ describe("a folder", () => {
 })
 
 describe("what isn't text", () => {
-  test("★ an image goes to a model that can see, by its real type", async () => {
+  test("an image: it says what to do instead", async () => {
     space.write("shot.jpg", PNG)
-    const result = await ReadTool.execute({ filePath: "shot.jpg" }, space.ctx({ images: true }))
-    expect(result.output).toBe("The image shot.jpg (png, 1 KB).")
-    expect(result.images).toEqual([{ mediaType: "image/png", data: `data:image/png;base64,${PNG.toString("base64")}`, filename: "shot.jpg" }])
-  })
-
-  test("without that it says what to do instead", async () => {
     expect(await failure(read("shot.jpg"))).toBe("shot.jpg is an image, and read returns text only. If the user attached it, it is already in their message as an image: look at it there. If not, ask them to attach it with @shot.jpg. Do not decode it with other tools.")
-    space.write("photo.heic", Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]))
-    expect(await failure(read("photo.heic", {}, { images: true }))).toContain("in a format that can't be shown to you")
   })
 
   test("a binary file", async () => {

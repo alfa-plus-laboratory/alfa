@@ -10,10 +10,10 @@
  * A log of 300 MB, or one line of 30 MB, must neither fill the memory nor take seconds.
  */
 import { z } from "zod"
-import { readdirSync, readFileSync, statSync } from "node:fs"
+import { readdirSync, statSync } from "node:fs"
 import { basename, dirname, join, relative } from "node:path"
 import { authorizePath } from "../fs/guard.ts"
-import { imageType, isBinaryFile } from "../fs/binary.ts"
+import { isBinaryFile } from "../fs/binary.ts"
 import { noteRead, type SeenLines } from "../fs/freshness.ts"
 import { workspacePattern } from "../permission/pattern.ts"
 import { resultTokens } from "./fit.ts"
@@ -23,8 +23,6 @@ import type { ToolContext, ToolDef, ToolResult, ToolSetup } from "./types.ts"
 
 const MAX_LINE_LENGTH = 2000
 const IMAGE = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|avif|ico)$/i
-/** 5 MB as base64, the tightest limit any provider has for one image */
-const MAX_IMAGE_BYTES = 3_750_000
 /** For the last line and what the registry may still add */
 const FOOTER_TOKENS = 60
 
@@ -47,7 +45,7 @@ export const ReadTool: ToolDef<Args> = {
 - Read enough to understand what you will change: a file of ordinary size as a whole, a very large one in the range around what grep found. A small window hides what an edit will break.
 - Up to ${lines} lines or ${Math.round(bytes / 1024)} KB come back. The last line says whether the file ended and which offset continues it.
 - Lines come back as \`12: text\`. The number, the colon and the space are not in the file, so leave them out of an edit.
-- Folders end in "/". Binary files are refused. An image the user attached is already in their message: look at it there.`
+- Folders end in "/". Images and other binary files are refused. An image the user attached is already in their message: look at it there.`
   },
   parameters: Parameters,
   compact: {
@@ -74,7 +72,10 @@ export const ReadTool: ToolDef<Args> = {
     // ⚠ Before anything opens it: opening a named pipe waits for a writer, and that wait
     //   holds the whole program, not only this call
     if (!stat.isFile()) throw new Error(`${args.filePath} is not a regular file (a pipe, a socket or a device), so there is nothing to read.`)
-    if (IMAGE.test(path)) return readImage(path, display, args.filePath, stat.size, ctx)
+    // ★ Its own sentence. "Cannot read binary file" sent the model off to decode the PNG in
+    //   Python and compile a Swift OCR tool, for a picture the user had already attached to
+    //   the message it was answering
+    if (IMAGE.test(path)) throw new Error(`${args.filePath} is an image, and read returns text only. If the user attached it, it is already in their message as an image: look at it there. If not, ask them to attach it with @${args.filePath}. Do not decode it with other tools.`)
     if (isBinaryFile(path)) throw new Error(`${args.filePath} is a binary file, and read returns text only. If you need something from it, use a program made for it in bash.`)
 
     // ★ The stamp is taken from **before the read**; for why, see noteRead in
@@ -113,29 +114,6 @@ function readDirectory(path: string, display: string, args: Args, ctx: ToolConte
     output: [...shown, footer].join("\n"),
     title: display + "/",
     metadata: { truncated, preview: shown.slice(0, 20).join("\n"), entries: entries.length },
-  }
-}
-
-// ────────────────────────────────────────────────── Images
-
-function readImage(path: string, display: string, label: string, size: number, ctx: ToolContext): ToolResult {
-  // ★ Its own sentence. "Cannot read binary file" sent the model off to decode the PNG in
-  //   Python and compile a Swift OCR tool, for a picture the user had already attached to
-  //   the message it was answering
-  if (!ctx.images) {
-    throw new Error(`${label} is an image, and read returns text only. If the user attached it, it is already in their message as an image: look at it there. If not, ask them to attach it with @${label}. Do not decode it with other tools.`)
-  }
-  if (size > MAX_IMAGE_BYTES) throw new Error(`${label} is an image of ${(size / 1_000_000).toFixed(1)} MB, and at most ${MAX_IMAGE_BYTES / 1_000_000} MB can be shown to you. Make a smaller copy with an image program and read that.`)
-  const bytes = readFileSync(path)
-  // By its first bytes: a `.png` that is really a JPEG, sent under the wrong type, is refused
-  // by the provider with an error that doesn't say which image it means
-  const mediaType = imageType(bytes)
-  if (!mediaType) throw new Error(`${label} is an image in a format that can't be shown to you. PNG, JPEG, GIF and WebP can: convert a copy with an image program and read that.`)
-  return {
-    output: `The image ${label} (${mediaType.slice(6)}, ${Math.max(1, Math.round(size / 1024))} KB).`,
-    images: [{ mediaType, data: `data:${mediaType};base64,${bytes.toString("base64")}`, filename: basename(path) }],
-    title: display,
-    metadata: { truncated: false, image: mediaType },
   }
 }
 

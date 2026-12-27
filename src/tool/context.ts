@@ -33,11 +33,10 @@ export interface ToolContextDeps {
   history?(): import("../session/schema.ts").MessageWithParts[]
   /** See ToolContext.checkpoint */
   checkpoint?(path: string): Promise<void>
-  /** See ToolContext.limits, declares, mayRead and images */
+  /** See ToolContext.limits, declares and mayRead */
   limits?: ToolContext["limits"]
   declares?: ToolContext["declares"]
   mayRead?: ToolContext["mayRead"]
-  images?: boolean
   /** See ToolContext.exitPlan. The call is named so the question lands on its card */
   exitPlan?(plan: string, callID: string): Promise<PlanDecision>
   /** If this path belongs to a subagent, its name. See ToolContext.owner */
@@ -86,7 +85,6 @@ export function createToolContext(
     ...(deps.limits ? { limits: deps.limits } : {}),
     ...(deps.declares ? { declares: deps.declares } : {}),
     ...(deps.mayRead ? { mayRead: deps.mayRead } : {}),
-    ...(deps.images ? { images: true } : {}),
     ...(deps.exitPlan ? { exitPlan: (plan: string) => deps.exitPlan!(plan, call.callID) } : {}),
     ...(deps.skills ? { skills: deps.skills } : {}),
     ...(deps.owner ? { owner: deps.owner } : {}),
