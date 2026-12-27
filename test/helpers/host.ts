@@ -11,13 +11,15 @@ import { loadConfig } from "../../src/config/config.ts"
 import { openSession } from "../../src/host/session.ts"
 import type { HostOptions, HostSession, HostView, Notice } from "../../src/host/types.ts"
 import { buildRegistry } from "../../src/llm/setup.ts"
+import type { ModelInfo } from "../../src/llm/types.ts"
 
 export interface HostBench {
   root: string
   /** What the front end was told, in order */
   events: UIEvent[]
   notices: Notice[]
-  open(options?: Partial<HostOptions>, view?: Partial<HostView>): Promise<HostSession>
+  /** @param info what is known about the model, whatever its server or the configuration says */
+  open(options?: Partial<HostOptions>, view?: Partial<HostView>, info?: Partial<ModelInfo>): Promise<HostSession>
   /** The user's config.json as it is on disk now */
   config(): any
   /** Merged over it, for the sessions opened from now on */
@@ -42,8 +44,12 @@ export function hostBench(server: { url: string }, config: Record<string, unknow
   const opened: HostSession[] = [], events: UIEvent[] = [], notices: Notice[] = []
   return {
     root, events, notices,
-    async open(options = {}, view = {}) {
+    async open(options = {}, view = {}, info) {
       const stored = options.config ?? loadConfig(), registry = options.registry ?? buildRegistry({ config: stored, auth: options.auth ?? loadAuth() })
+      if (info) {
+        const resolve = registry.resolve.bind(registry)
+        registry.resolve = (spec, more) => { const found = resolve(spec, more); return { ...found, info: { ...found.info, ...info } } }
+      }
       const resolved = registry.resolve("stub/m")
       if (options.model && !options.registry) {
         // What a test says about its model holds, whatever the session finds out about the server

@@ -20,5 +20,5 @@
       "~/*": ["./src/*"]
     }
   },
-  "include": ["src/**/*.ts", "script/**/*.ts", "test/**/*.ts"]
+  "include": ["src/**/*.ts", "script/**/*.ts", "test/**/*.ts", "eval/**/*.ts"]
 }

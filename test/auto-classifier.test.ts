@@ -404,6 +404,8 @@ describe("evidence", () => {
 
   test("a subagent's brief is its session's first message", () => {
     expect(delegatedTask([message("user", [text("Refactor the parser")]), message("assistant", [text("ok")])])).toBe("Refactor the parser")
+    // The program's notes stand in front of it, and none of them is a reason for a call
+    expect(delegatedTask([message("user", [text("<alfa-note>Your name is scout</alfa-note>", true), text("<git-status>", true), text("Refactor the parser")])])).toBe("Refactor the parser")
   })
 
   /**

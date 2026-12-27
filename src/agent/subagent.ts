@@ -184,8 +184,12 @@ export interface SubagentDeps {
    *   `model:` line the environment block reports
    */
   system(model?: { spec: string; info: ModelInfo }, only?: readonly string[]): string[]
-  /** What holds as it starts, one sentence each (openingLines in prompt/session-note.ts) */
-  openingLines?(model?: ModelInfo): string[]
+  /**
+   * What holds in the session, one sentence each (openingLines in prompt/session-note.ts).
+   *
+   * @param all also what a small model needs no word about
+   */
+  openingLines?(model?: ModelInfo, all?: boolean): string[]
   /**
    * Turn a task's `model` into something runnable, or throw a sentence the calling model
    * can act on (unknown provider, no key — and what is configured instead). Absent =
@@ -327,6 +331,8 @@ interface AgentJob {
    * AgentJobs.resume).
    */
   after: string[]
+  /** What it was last told about the session */
+  told?: string
   /** See JobSetup. Kept across resume */
   setup: JobSetup
   /**
@@ -541,7 +547,7 @@ export class SubagentJobs implements AgentJobs {
     }
     if (job.status === "running") {
       // Its loop may be running: see the ⚠ on message()
-      appendUserMessage(this.deps.store, { sessionID: job.sessionID, text: fromMainAgent(body) })
+      appendUserMessage(this.deps.store, { sessionID: job.sessionID, text: this.fromMainAgent(job, body) })
       this.append(job, `--- message from the main agent: ${firstLine(body).slice(0, 120)} ---`)
       return `Delivered to "${job.id}". It is working and reads this at its next step. Its answer still reaches you on its own.`
     }
@@ -673,7 +679,7 @@ export class SubagentJobs implements AgentJobs {
       abortSignal: job.controller.signal,
     })
     // Woken up, it reads this below a conversation of its own
-    const brief = this.deps.store.hasUserMessage(sessionID) ? fromMainAgent(job.prompt) : job.prompt
+    const brief = this.deps.store.hasUserMessage(sessionID) ? this.fromMainAgent(job, job.prompt) : job.prompt
     const run = (async () => {
       let result = await runOnce(brief)
       let steps = result.steps
@@ -1055,10 +1061,26 @@ export class SubagentJobs implements AgentJobs {
       const failed = dep.exit === 0 ? "" : " (failed, take that into account)"
       return ["", `## ${id}${failed}`, `Its job was: ${dep.description}`, "", (dep.report ?? "(it finished without a word)").slice(0, HANDOFF_CHARS)]
     })
+    job.told = this.standing(job)
     return [
       note([`Your name in this session is "${job.id}". The main agent gives you the job below.`, ...(this.deps.openingLines?.(job.setup.model?.info) ?? [])].join("\n")),
       ...(reports.length > 0 ? [note(["You waited for these subagents. Their reports, as information for your job:", ...reports].join("\n"))] : []),
     ]
+  }
+
+  /**
+   * A message below the first. It counts as much as the job did, so its text stands outside
+   * the note. One that planned in plan mode is often woken to do the work, and would go on
+   * believing that nothing may be changed.
+   */
+  private fromMainAgent(job: AgentJob, text: string): string {
+    const now = this.standing(job), changed = job.told !== undefined && job.told !== now
+    job.told = now
+    return `${note([...(changed ? ["What holds now, in place of what you were told before:", now, ""] : []), "The main agent writes to you:"].join("\n"))}\n${text}`
+  }
+
+  private standing(job: AgentJob): string {
+    return (this.deps.openingLines?.(job.setup.model?.info, true) ?? []).join("\n")
   }
 
   private snap(job: AgentJob): JobSnapshot {
@@ -1256,9 +1278,6 @@ const UNFINISHED: Partial<Record<Verdict, string>> = {
   "leaked-tool-call": "It was stopped because its tool calls came out as text",
   empty: "It stopped answering",
 }
-
-/** A message below the first. It counts as much as the job did, so its text stands outside the note */
-const fromMainAgent = (text: string): string => `${note("The main agent writes to you:")}\n${text}`
 
 function snapshot(job: AgentJob, feeds: string[] = []): JobSnapshot {
   return {

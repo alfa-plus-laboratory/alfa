@@ -7,9 +7,8 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
 import { clearSession } from "../src/host/actions.ts"
-import type { HostOptions, HostSession } from "../src/host/types.ts"
-import { buildRegistry } from "../src/llm/setup.ts"
-import { loadConfig } from "../src/config/config.ts"
+import type { HostOptions, HostSession, HostView } from "../src/host/types.ts"
+import type { ModelInfo } from "../src/llm/types.ts"
 import type { ToolDef } from "../src/tool/types.ts"
 import { stubServer, type StubReply, type StubServer } from "./helpers/cli.ts"
 import { hostBench, type HostBench } from "./helpers/host.ts"
@@ -18,11 +17,10 @@ let server: StubServer, bench: HostBench, reply: (body: any, index: number) => S
 beforeEach(() => { reply = () => ({ text: "done" }); server = stubServer((body, index) => reply(body, index)); bench = hostBench(server) })
 afterEach(async () => { await bench.close(); await server.stop() })
 
+const LARGE: Partial<ModelInfo> = { profile: "full", local: false, limit: { context: 200_000, output: 8_000 } }
 /** A model of a small machine */
-function small(context = 32_768): Pick<HostOptions, "model"> {
-  const { info } = buildRegistry({ config: loadConfig() }).resolve("stub/m")
-  return { model: { spec: "stub/m", ref: info.ref, info: { ...info, profile: "compact", local: true, limit: { context, output: 4_096 } } } }
-}
+const SMALL: Partial<ModelInfo> = { profile: "compact", local: true, limit: { context: 32_768, output: 4_096 } }
+const open = (options: Partial<HostOptions> = {}, view: Partial<HostView> = {}, info = LARGE) => bench.open(options, view, info)
 const front = (body: any): string => JSON.stringify([body.messages.filter((one: any) => one.role === "system"), body.tools])
 const names = (body: any): string[] => (body.tools ?? []).map((one: any) => one.function.name)
 /** The notes of a request, the newest last */
@@ -45,7 +43,7 @@ function expectGrows(requests: any[]): void {
 
 test("★ mode, agentflow, grants and trust change in the conversation, and nothing in front of it", async () => {
   await Bun.write(`${bench.root}/AGENTS.md`, "PROJECT RULE ONE")
-  const host = await bench.open({ trust: "untrusted" })
+  const host = await open({ trust: "untrusted" })
   await host.runTurn({ text: "one" })
   expect(notes(server.requests[0])).toHaveLength(1)
   expect(notes(server.requests[0])[0]).toContain("Permission mode auto")
@@ -76,7 +74,7 @@ test("★ mode, agentflow, grants and trust change in the conversation, and noth
 
 test("★ what a compaction has to say again: the notes it folds were the only place", async () => {
   await Bun.write(`${bench.root}/AGENTS.md`, "PROJECT RULE ONE")
-  const host = await bench.open({ trust: "untrusted", mode: "bypass" })
+  const host = await open({ trust: "untrusted", mode: "bypass" })
   await host.runTurn({ text: "one" })
   expect(host.standingLines().join("\n")).toContain("Permission mode bypass")
   expect(host.standingLines().join("\n")).not.toMatch(/PROJECT RULE|agentflow/i)
@@ -116,7 +114,7 @@ test("★ a switch during a turn is told after the tool call, not behind the fin
     await host.setMode("confirm")
     return { text: "finished" }
   }
-  host = await bench.open({ mode: "default", tools: [tool(() => host.setMode("bypass"))] })
+  host = await open({ mode: "default", tools: [tool(() => host.setMode("bypass"))] })
   await host.runTurn({ text: "go" })
   expect(server.requests).toHaveLength(2)
   expect(server.requests[1].messages.at(-1).role).toBe("user")
@@ -128,15 +126,15 @@ test("★ a switch during a turn is told after the tool call, not behind the fin
 })
 
 test("a new session starts with what holds now, and a resumed one hears what changed since", async () => {
-  const first = await bench.open({ mode: "bypass" })
+  const first = await open({ mode: "bypass" })
   await first.runTurn({ text: "one" })
   const id = first.session.id
   await first.close()
-  const again = await bench.open({ mode: "bypass", sessionID: id })
+  const again = await open({ mode: "bypass", sessionID: id })
   await again.runTurn({ text: "two" })
   expect(notes(server.requests[1])).toHaveLength(1)
   await again.close()
-  const other = await bench.open({ mode: "default", sessionID: id })
+  const other = await open({ mode: "default", sessionID: id })
   await other.runTurn({ text: "three" })
   expect(notes(server.requests[2])).toHaveLength(2)
   expect(notes(server.requests[2])[1]).toContain("The user changed a setting.")
@@ -144,18 +142,18 @@ test("a new session starts with what holds now, and a resumed one hears what cha
 })
 
 test("nobody there is said once, and no tool asks", async () => {
-  const host = await bench.open({ unattended: true })
+  const host = await open({ unattended: true })
   await host.runTurn({ text: "go" })
   expect(notes(server.requests[0]).join("\n")).toContain("Nobody can answer in this run.")
   expect(names(server.requests[0])).not.toContain("ask")
   await host.close()
-  await (await bench.open()).runTurn({ text: "go" })
+  await (await open()).runTurn({ text: "go" })
   expect(names(server.requests[1])).toContain("ask")
 })
 
 test("★ a small local model gets the compact texts, its capped files and no title request", async () => {
   await Bun.write(`${bench.root}/AGENTS.md`, Array.from({ length: 400 }, (_, at) => `rule ${at}: keep it short`).join("\n"))
-  const host = await bench.open({ ...small(), title: true, mode: "default" })
+  const host = await open({ title: true, mode: "default" }, {}, SMALL)
   await host.runTurn({ text: "What does this do?" })
   await Bun.sleep(20)
   expect(server.requests).toHaveLength(1)
@@ -171,7 +169,7 @@ test("★ a small local model gets the compact texts, its capped files and no ti
 test("★ a call through more_tools is stored as the tool that ran and sent back as it was made", async () => {
   reply = (_body, index) => index === 0 ? { tools: [{ name: "more_tools", args: { name: "poke", arguments: {} } }] } : { text: "ok" }
   const asked: string[] = []
-  const host = await bench.open({ ...small(), tools: [tool(() => {})], mode: "confirm" }, { permission: async (request) => { asked.push(request.permission); return "once" } })
+  const host = await open({ tools: [tool(() => {})], mode: "confirm" }, { permission: async (request) => { asked.push(request.permission); return "once" } }, SMALL)
   await host.runTurn({ text: "go" })
   const part = host.store.listAll(host.session.id).flatMap((message) => message.parts).find((one) => one.type === "tool")
   expect(part).toMatchObject({ tool: "poke", via: "more_tools", state: { status: "completed", input: {}, output: "poked" } })
@@ -186,7 +184,7 @@ const REDIRECTS = readFileSync(join(import.meta.dir, "../src/llm/stream.ts"), "u
 
 test.skipIf(!REDIRECTS)("★ a tool from the list of more_tools called by its own name runs as well", async () => {
   reply = (_body, index) => index === 0 ? { tools: [{ name: "environment", args: {} }] } : { text: "ok" }
-  const host = await bench.open(small())
+  const host = await open({}, {}, SMALL)
   await host.runTurn({ text: "go" })
   expect(host.store.listAll(host.session.id).flatMap((message) => message.parts).find((one) => one.type === "tool"))
     .toMatchObject({ tool: "environment", via: "more_tools", state: { status: "completed" } })
@@ -208,7 +206,7 @@ test("★ a message of a subagent that has finished by now doesn't say that it g
     if (!text.includes("tool_calls")) return { text: "DISPATCH", tools: [{ name: "task", args: { name: "scout", prompt: "LOOK AROUND" } }, { name: "poke", args: {} }] }
     return { text: "ok" }
   }
-  const host = await bench.open({ tools: [tool(() => finished)] })
+  const host = await open({ tools: [tool(() => finished)] })
   const turn = host.runTurn({ text: "DISPATCH somebody" })
   for (let i = 0; i < 200 && !host.subagents.list().some((job) => job.status === "exited"); i++) await Bun.sleep(10)
   release()
@@ -219,11 +217,34 @@ test("★ a message of a subagent that has finished by now doesn't say that it g
   expect(last).not.toContain("It goes on working")
 })
 
+test("★ a subagent woken after the mode changed hears of it with the message", async () => {
+  reply = (body) => {
+    const text = JSON.stringify(body.messages)
+    if (text.includes("Your name in this session is")) return { text: "PLAN READY" }
+    if (body.messages.at(-1).role === "tool" || text.includes("DO THE WORK")) return { text: "ok" }
+    return { tools: [text.includes("AND NOW DO IT") ? { name: "message", args: { to: "planner", text: "DO THE WORK" } } : { name: "task", args: { name: "planner", prompt: "MAKE A PLAN" } }] }
+  }
+  const host = await open({ mode: "plan" })
+  const idle = async () => { for (let i = 0; i < 200 && (host.runner.isBusy(host.session.id) || host.subagents.list().some((job) => job.status !== "exited")); i++) await Bun.sleep(10) }
+  const own = () => server.requests.filter((body) => JSON.stringify(body.messages).includes("Your name in this session is"))
+  await host.runTurn({ text: "go" })
+  await idle()
+  expect(notes(own()[0])[0]).toContain("Permission mode plan")
+  expect(notes(own()[0])[0]).toContain("give the plan as your answer")
+  await host.setMode("bypass")
+  await host.runTurn({ text: "AND NOW DO IT" })
+  await idle()
+  expect(own()).toHaveLength(2)
+  expect(notes(own()[1]).at(-1)).toContain("What holds now, in place of what you were told before:\nPermission mode bypass")
+  expect(notes(own()[1]).at(-1)).toContain("The main agent writes to you:")
+  expect(front(own()[1])).toBe(front(own()[0]))
+})
+
 test("a server that connects late changes the tool list once", async () => {
   const gate = join(bench.root, "go"), serverFile = join(import.meta.dir, "fixtures", "mcp-server.ts")
   const late = { command: "sh", args: ["-c", `while [ ! -e '${gate}' ]; do sleep 0.02; done; exec '${process.execPath}' '${serverFile}'`] }
   bench.setConfig({ mcp: { servers: { late } } })
-  const host = await bench.open()
+  const host = await open()
   await host.runTurn({ text: "one" })
   expect(names(server.requests[0]).some((name) => name.startsWith("mcp__late__"))).toBe(false)
   await Bun.write(gate, "")

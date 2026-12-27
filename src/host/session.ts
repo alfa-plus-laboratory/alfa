@@ -834,7 +834,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       return [...reach.declared, ...reach.deferred].filter((id) => id !== MORE_TOOLS).sort()
     },
     system: subagentSystem,
-    openingLines: (info = model.info) => openingLines(sessionState(true), profileOf(info)),
+    openingLines: (info = model.info, all) => openingLines(sessionState(true), all ? "full" : profileOf(info)),
     resolveModel: resolveSubagentModel,
     // Read live, like model: a subagent started after /effort follows the new level
     effort: () => effort,
