@@ -217,6 +217,29 @@ test("★ a message of a subagent that has finished by now doesn't say that it g
   expect(last).not.toContain("It goes on working")
 })
 
+test("★ a subagent woken after the mode changed hears of it with the message", async () => {
+  reply = (body) => {
+    const text = JSON.stringify(body.messages)
+    if (text.includes("Your name in this session is")) return { text: "PLAN READY" }
+    if (body.messages.at(-1).role === "tool" || text.includes("DO THE WORK")) return { text: "ok" }
+    return { tools: [text.includes("AND NOW DO IT") ? { name: "message", args: { to: "planner", text: "DO THE WORK" } } : { name: "task", args: { name: "planner", prompt: "MAKE A PLAN" } }] }
+  }
+  const host = await open({ mode: "plan" })
+  const idle = async () => { for (let i = 0; i < 200 && (host.runner.isBusy(host.session.id) || host.subagents.list().some((job) => job.status !== "exited")); i++) await Bun.sleep(10) }
+  const own = () => server.requests.filter((body) => JSON.stringify(body.messages).includes("Your name in this session is"))
+  await host.runTurn({ text: "go" })
+  await idle()
+  expect(notes(own()[0])[0]).toContain("Permission mode plan")
+  expect(notes(own()[0])[0]).toContain("give the plan as your answer")
+  await host.setMode("bypass")
+  await host.runTurn({ text: "AND NOW DO IT" })
+  await idle()
+  expect(own()).toHaveLength(2)
+  expect(notes(own()[1]).at(-1)).toContain("What holds now, in place of what you were told before:\nPermission mode bypass")
+  expect(notes(own()[1]).at(-1)).toContain("The main agent writes to you:")
+  expect(front(own()[1])).toBe(front(own()[0]))
+})
+
 test("a server that connects late changes the tool list once", async () => {
   const gate = join(bench.root, "go"), serverFile = join(import.meta.dir, "fixtures", "mcp-server.ts")
   const late = { command: "sh", args: ["-c", `while [ ! -e '${gate}' ]; do sleep 0.02; done; exec '${process.execPath}' '${serverFile}'`] }
