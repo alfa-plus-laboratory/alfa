@@ -296,7 +296,7 @@ async function linuxClipboard(path: string): Promise<true | ClipboardResult> {
     const proc = Bun.spawn(command, { stdout: "pipe", stderr: "ignore" })
     const bytes = new Uint8Array(await new Response(proc.stdout).arrayBuffer())
     if ((await proc.exited) !== 0 || bytes.length === 0) return { error: "no-image" }
-    await Bun.write(path, bytes)
+    await Bun.write(path, bytes, { mode: 0o600 })
     return true
   } catch {
     return { error: "unsupported", hint: wayland ? "wl-paste (wl-clipboard)" : "xclip" }
@@ -349,7 +349,7 @@ export function saveDataImages(text: string, dir: string, home: string = homedir
     }
     const path = clipboardPath(dir, EXTENSION[mediaType]!)
     try {
-      writeFileSync(path, bytes)
+      writeFileSync(path, bytes, { mode: 0o600 })
     } catch {
       return match
     }

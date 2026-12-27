@@ -67,7 +67,8 @@
 import { forgetReads } from "../fs/freshness.ts"
 import { killAll as killProcessJobs } from "../tool/bash/jobs.ts"
 import { inspectLocalText, LOCAL_SOURCES } from "../tool/untrusted.ts"
-import { newMessageID, newPartID, newSessionID } from "../session/id.ts"
+import { newSessionID } from "../session/id.ts"
+import { appendUserMessage } from "./user-message.ts"
 import type { Store } from "../session/store.ts"
 import type { MessageWithParts, ToolPart } from "../session/schema.ts"
 import type { LLMStreamFn, ModelInfo, ModelRef, ReasoningEffort, Tokens } from "../llm/types.ts"
@@ -524,7 +525,8 @@ export class SubagentJobs implements AgentJobs {
       return `Delivered to "${job.id}". It was waiting on you; this is its answer, and it carries on now.`
     }
     if (job.status === "running") {
-      appendUserText(this.deps.store, job.sessionID, `${MESSAGE_HEADING}\n\n${body}`)
+      // Its loop may be running: see the ⚠ on message()
+      appendUserMessage(this.deps.store, { sessionID: job.sessionID, text: `${MESSAGE_HEADING}\n\n${body}` })
       this.append(job, `--- message from the main agent: ${firstLine(body).slice(0, 120)} ---`)
       return `Delivered to "${job.id}". It is working and reads this at its next step. Its answer still reaches you on its own.`
     }
@@ -647,7 +649,7 @@ ${prompt}`
       //   and before this line: the loop has finished, but the session ends on a user
       //   message nobody answered. Without this, its report would be empty (lastAssistantText
       //   stops at that message) and the message would go unread.
-      while (!result.error && !result.interrupted && !result.hitStepLimit && !isSettled(this.deps.store.listAll(sessionID))) {
+      while (!result.error && !result.interrupted && !result.hitStepLimit && !isSettled(this.deps.store.listLive(sessionID))) {
         result = await runOnce()
         steps += result.steps
       }
@@ -1230,18 +1232,6 @@ ${prompt}`
 type Delivery = "assignment" | "message"
 
 const MESSAGE_HEADING = "# Message from the main agent (the one that dispatched you)"
-
-/**
- * One plain user message into a subagent's session, while its loop may be running. See
- * the ⚠ on SubagentJobs.message
- */
-function appendUserText(store: Store, sessionID: string, text: string): void {
-  const now = Date.now()
-  const id = newMessageID()
-  store.upsertMessage({ id, sessionID, role: "user", timeCreated: now })
-  store.upsertPart({ id: newPartID(), sessionID, messageID: id, timeCreated: now, type: "text", text })
-  store.touchSession(sessionID)
-}
 
 function snapshot(job: AgentJob, feeds: string[] = []): JobSnapshot {
   return {

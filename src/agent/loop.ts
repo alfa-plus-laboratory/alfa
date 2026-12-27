@@ -6,8 +6,8 @@
  * persisted (running → error). If the loop clung to an in-memory copy and kept going,
  * those rewrites wouldn't take effect, and what the model sees would fork from what's in
  * storage — a fork that raises no error and only shows up as "why is it reading that file
- * it already read, again". The cost of re-reading is one full SQLite table scan, a few
- * hundred microseconds.
+ * it already read, again". Only the live part is read (Store.listLive): parsing the whole
+ * of a long session cost 50 ms per step.
  *
  * ── Why not the SDK's stopWhen ──
  * Handing multi-round control to the AI SDK also hands over everything between rounds:
@@ -27,7 +27,7 @@ import {
   type Tokens,
 } from "../llm/types.ts"
 import { MAX_STEPS, MAX_STEPS_PROMPT } from "../prompt/max-steps.ts"
-import { newMessageID, newPartID } from "../session/id.ts"
+import { newMessageID } from "../session/id.ts"
 import type { AssistantMessage, MessageWithParts, ToolPart } from "../session/schema.ts"
 import type { Store } from "../session/store.ts"
 import type { ToolContext } from "../tool/types.ts"
@@ -35,6 +35,7 @@ import { Emitter, type UIEvent } from "./events.ts"
 import { Processor } from "./processor.ts"
 import { toLLMMessages } from "./to-model-messages.ts"
 import { accumulateBilled, emptyTokens } from "./tokens.ts"
+import { appendUserMessage, type Attachment, type UserMessageInput } from "./user-message.ts"
 
 export interface LoopDeps {
   store: Store
@@ -125,18 +126,6 @@ export interface VerifyInput {
  */
 const MAX_VERIFY_ROUNDS = 2
 
-/**
- * An image the user attached to this turn's message; becomes a file part right after the
- * text (see FilePartSchema in session/schema.ts). Built by the host — only it knows where
- * the user's files are (cli/attachments.ts).
- */
-export interface Attachment {
-  mediaType: string
-  filename: string
-  /** `data:` URL */
-  url: string
-}
-
 export interface RunInput {
   execution?: AgentExecutionContext
   sessionID: string
@@ -152,6 +141,8 @@ export interface RunInput {
   effort?: ReasoningEffort
   /** Images on this turn's message. Ignored without text */
   attachments?: Attachment[]
+  /** See UserMessage.clientID. Ignored without text */
+  clientID?: string
 }
 
 export interface RunResult {
@@ -175,7 +166,13 @@ export class Loop {
       rootSessionId: input.sessionID, agentInstanceId: input.sessionID, depth: 0,
     }
 
-    if (input.text !== undefined) this.appendUserMessage(input.sessionID, input.text, false, input.attachments)
+    if (input.text !== undefined) {
+      this.append({
+        sessionID: input.sessionID, text: input.text,
+        ...(input.clientID ? { clientID: input.clientID } : {}),
+        ...(input.attachments ? { attachments: input.attachments } : {}),
+      })
+    }
 
     let steps = 0
     let billed = emptyTokens()
@@ -190,9 +187,9 @@ export class Loop {
         break
       }
 
-      let history = store.listAll(input.sessionID)
+      let history = store.listLive(input.sessionID)
       if (steps > 0 && !isSettled(history) && this.deps.between) {
-        if (await this.deps.between({ abortSignal: input.abortSignal })) history = store.listAll(input.sessionID)
+        if (await this.deps.between({ abortSignal: input.abortSignal })) history = store.listLive(input.sessionID)
         if (input.abortSignal.aborted) {
           interrupted = true
           break
@@ -205,7 +202,7 @@ export class Loop {
         const reminder = await this.verify(input, history, verifyRounds)
         if (reminder === undefined) break
         verifyRounds++
-        this.appendUserMessage(input.sessionID, reminder, true)
+        this.append({ sessionID: input.sessionID, text: reminder, synthetic: true })
         continue
       }
 
@@ -337,107 +334,28 @@ export class Loop {
 
   // ───────────────────────────────────────────── Internals
 
-  private appendUserMessage(sessionID: string, text: string, synthetic = false, attachments: Attachment[] = []): void {
-    const now = Date.now()
-    const id = newMessageID()
+  private append(input: UserMessageInput): void {
     // ★ "Is this the first message" must be asked **before** inserting. Ask afterwards and
     //   the message just inserted is itself that user message, so the test can never hold
-    const first = !synthetic && !this.hasUserMessage(sessionID)
-    this.deps.store.upsertMessage({ id, sessionID, role: "user", timeCreated: now })
-    // The snapshot and memory both hang on **this message**, not a separate user message:
-    // given two user messages in a row, some providers merge them and some error out, and
-    // these two are background for this very message anyway
-    if (first) {
-      this.attachGitContext(sessionID, id, now)
-      this.attachMemory(sessionID, id, now)
-    }
-    this.deps.store.upsertPart({
-      id: newPartID(),
-      sessionID,
-      messageID: id,
-      timeCreated: now,
-      type: "text",
-      text,
-      ...(synthetic ? { synthetic: true } : {}),
-    })
-    // After the text, in the order they were named: the text says which image is which
-    // ("compare @before.png with @after.png"), and the model reads them in that order
-    for (const file of attachments) {
-      this.deps.store.upsertPart({
-        id: newPartID(),
-        sessionID,
-        messageID: id,
-        timeCreated: now,
-        type: "file",
-        mediaType: file.mediaType,
-        filename: file.filename,
-        url: file.url,
-      })
-    }
-    this.deps.store.touchSession(sessionID)
+    const first = !input.synthetic && !this.deps.store.hasUserMessage(input.sessionID)
+    appendUserMessage(this.deps.store, { ...input, ...(first ? { background: this.background(input.sessionID) } : {}) }, this.deps.emitter)
   }
 
   /**
-   * Whether the user has spoken yet in this session.
+   * What goes in front of a session's first message: the repo snapshot, then the project
+   * memory. Facts first, then conventions, the question last — the later something sits,
+   * the more likely it is acted on.
    *
-   * The test is "is there a user message in the store", not "the process just started":
-   * `/clear` switches sessions, `/resume` picks up a session that already has a beginning —
-   * this one test tells both cases apart naturally.
+   * The snapshot is a synthetic text rather than a part type of its own: compaction,
+   * replay and "is this turn answered" already leave synthetic text out, and a type of its
+   * own would only buy one more slice in `/context` that nobody can cut.
    */
-  private hasUserMessage(sessionID: string): boolean {
-    return this.deps.store.listAll(sessionID).some((entry) => entry.info.role === "user")
-  }
-
-  /**
-   * Attach the repo snapshot to this user message. Only called on a session's first
-   * message.
-   *
-   * It uses a synthetic text part rather than a part type of its own: the UI doesn't
-   * render it anyway (see TextPart.synthetic in session/schema.ts — that field is exactly
-   * about "environment blocks"), and the three checks in compaction, replay and "is this
-   * turn answered" excluded synthetic long ago. A new part type for one fixed-length piece
-   * of background would mean changing schema, conversion and `/context` all at once, just
-   * to gain one more slice in the report — a slice the user can neither cut nor delete.
-   */
-  private attachGitContext(sessionID: string, messageID: string, now: number): void {
-    if (!this.deps.gitContext) return
-    const text = this.deps.gitContext()
-    if (!text || text.length === 0) return
-    this.deps.store.upsertPart({
-      id: newPartID(),
-      sessionID,
-      messageID,
-      // One millisecond earlier still than memory (now-1). The three blocks go: repo state
-      // → project memory → the user's words. Facts first, then conventions, the question
-      // last — the later something sits, the more likely it's acted on, and this block is
-      // exactly the one of the three that least needs emphasis
-      timeCreated: now - 2,
-      type: "text",
-      text,
-      synthetic: true,
-    })
-  }
-
-  /**
-   * Attach the project memory to this user message. Only called on a session's first
-   * message
-   */
-  private attachMemory(sessionID: string, messageID: string, now: number): void {
-    if (!this.deps.memory) return
-    const memory = this.deps.memory(sessionID)
-    if (!memory || memory.text.length === 0) return
-    this.deps.store.upsertPart({
-      id: newPartID(),
-      sessionID,
-      messageID,
-      // ★ One millisecond before the text. Parts are ordered by (time_created, id), and id
-      //   is random — under the same timestamp, which comes first is pure luck, and this
-      //   one must come **before** the question: background first, then the question
-      timeCreated: now - 1,
-      type: "memory",
-      text: memory.text,
-      notes: memory.notes,
-    })
+  private background(sessionID: string): NonNullable<UserMessageInput["background"]> {
+    const git = this.deps.gitContext?.(), memory = this.deps.memory?.(sessionID)
+    return [
+      ...(git ? [{ type: "text" as const, text: git }] : []),
+      ...(memory?.text ? [{ type: "memory" as const, text: memory.text, notes: memory.notes }] : []),
+    ]
   }
 
   /**

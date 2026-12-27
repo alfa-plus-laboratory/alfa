@@ -31,7 +31,7 @@ import { mkdir } from "node:fs/promises"
 export interface EnsureDirOptions {
   /**
    * Permission bits for a new directory. An existing directory is **not changed** —
-   * that's the user's directory, not ours
+   * that's the user's directory, not ours (ours: ensureDataDir in util/xdg.ts)
    */
   mode?: number
 }

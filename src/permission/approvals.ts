@@ -148,7 +148,7 @@ function readFile(path: string): Stored {
 function writeFile(path: string, workspaces: Stored): void {
   ensureDirSync(dirname(path))
   const tmp = `${path}.tmp-${process.pid}`
-  writeFileSync(tmp, JSON.stringify({ version: 1, workspaces }, null, 2) + "\n")
+  writeFileSync(tmp, JSON.stringify({ version: 1, workspaces }, null, 2) + "\n", { mode: 0o600 })
   renameSync(tmp, path)
 }
 

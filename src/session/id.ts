@@ -61,7 +61,11 @@ export type SessionID = string
 export type MessageID = string
 export type PartID = string
 
-export const newSessionID = (): SessionID => next("ses")
+/**
+ * A plain UUID: host programs that keep sessions of several engines expect one. Nothing
+ * sorts sessions by id, and the `ses_…` ids of older sessions stay valid.
+ */
+export const newSessionID = (): SessionID => crypto.randomUUID()
 export const newMessageID = (): MessageID => next("msg")
 export const newPartID = (): PartID => next("prt")
 

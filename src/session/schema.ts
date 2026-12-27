@@ -231,6 +231,11 @@ export const UserMessageSchema = z.object({
   sessionID: z.string(),
   role: z.literal("user"),
   timeCreated: z.number(),
+  /**
+   * The id a host program gave this message. Kept next to ours, never instead of it:
+   * order within one millisecond depends on our ids growing.
+   */
+  clientID: z.string().optional(),
 })
 
 export const AssistantMessageSchema = z.object({

@@ -170,6 +170,8 @@ export class Renderer {
         this.headerPending = this.speakers
         break
 
+      // The input box echoes what was typed, and synthetic text is not for the user
+      case "message.user":
       case "message.end":
         break
     }

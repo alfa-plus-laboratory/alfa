@@ -5,12 +5,13 @@
  * turns. Responses item metadata stays on each text part: the session part ID is local,
  * and discarding the provider item ID/phase would turn progress into an apparent answer.
  *
- * ── Why every event is persisted immediately ──
+ * ── Why every event is persisted, and deltas only twice a second ──
  * The main loop's correctness rests on "storage is the single source of truth": every turn
- * it re-reads the full history from the Store instead of carrying on with an in-memory
- * array. Only that way are interrupt wind-down, external history edits and post-crash
- * recovery all the same code path. The cost is one SQLite write per delta — bun:sqlite
- * writes the WAL synchronously, a few microseconds each, negligible next to network latency.
+ * it re-reads history from the Store instead of carrying on with an in-memory array. Only
+ * that way are interrupt wind-down, external history edits and post-crash recovery all the
+ * same code path. A save writes the whole part, so one per delta grew with the square of
+ * the reply: 16,000 deltas took 5 seconds and wrote 830 MB. The end of a block, a tool
+ * state and the wind-down always save; a crash loses at most SAVE_EVERY_MS of text.
  *
  * ── The single most important thing on interrupt ──
  * A tool part stuck at running must be rewritten to error. Leaving it running isn't a
@@ -47,6 +48,8 @@ export interface ProcessorOutcome {
   toolCalls: number
 }
 
+const SAVE_EVERY_MS = 500
+
 export class Processor {
   private text = new Map<string, TextPart>()
   private reasoning = new Map<string, ReasoningPart>()
@@ -55,6 +58,8 @@ export class Processor {
   private toolMetadata = new Map<string, Record<string, unknown>>()
   /** Calls whose executor really began. "running" only says the arguments are complete */
   private started = new Set<string>()
+  /** When a streaming part was last saved. See saveSoon */
+  private savedAt = new Map<string, number>()
   private finishReason: string | undefined
   private contextTokens: Tokens = emptyTokens()
   private billedTokens: Tokens = emptyTokens()
@@ -86,7 +91,7 @@ export class Processor {
       case "text-delta": {
         const part = this.openText(event.id)
         part.text += event.text
-        this.save(part)
+        this.saveSoon(part)
         this.emitter.emit({ type: "part.delta", part, delta: event.text })
         break
       }
@@ -108,7 +113,7 @@ export class Processor {
       case "reasoning-delta": {
         const part = this.openReasoning(event.id)
         part.text += event.text
-        this.save(part)
+        this.saveSoon(part)
         this.emitter.emit({ type: "part.delta", part, delta: event.text })
         break
       }
@@ -383,6 +388,13 @@ export class Processor {
     this.tools.set(callID, part)
     this.save(part)
     return part
+  }
+
+  private saveSoon(part: Part): void {
+    const now = performance.now()
+    if (now - (this.savedAt.get(part.id) ?? 0) < SAVE_EVERY_MS) return
+    this.savedAt.set(part.id, now)
+    this.save(part)
   }
 
   private save(part: Part): void {

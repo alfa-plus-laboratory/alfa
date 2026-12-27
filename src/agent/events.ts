@@ -10,9 +10,11 @@
  * can redraw a whole block at any moment without accumulating state of its own. delta is
  * just a fast path offered along the way.
  */
-import type { AssistantMessage, Part, StepFinishPart, ToolPart } from "../session/schema.ts"
+import type { AssistantMessage, Part, StepFinishPart, ToolPart, UserMessage } from "../session/schema.ts"
 
 export type UIEvent =
+  /** A user message landed, synthetic ones included (every text part says so) */
+  | { type: "message.user"; message: UserMessage; parts: Part[] }
   | { type: "message.start"; message: AssistantMessage }
   | { type: "message.end"; message: AssistantMessage }
   | { type: "part.start"; part: Part }

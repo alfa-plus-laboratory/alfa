@@ -41,7 +41,8 @@ import { checkReminder, detectChecker, runCheck, worthChecking } from "../agent/
 import { applyCompaction, createCompactor, midTurnNote, type CompactFn, type CompactResult } from "../agent/compact.ts"
 import { ContextMeter, contextReport, unmeasuredTokens, type ContextReport, type ContextSnapshot } from "../agent/context.ts"
 import { Emitter, type UIEvent } from "../agent/events.ts"
-import { isSettled, Loop, type Attachment } from "../agent/loop.ts"
+import { isSettled, Loop } from "../agent/loop.ts"
+import { appendUserMessage, type Attachment } from "../agent/user-message.ts"
 import { createSessionTitler } from "../agent/session-title.ts"
 import { Runner } from "../agent/runner.ts"
 import { compactionIndex, liveHistory } from "../agent/to-model-messages.ts"
@@ -119,8 +120,8 @@ import { delegatedTask, userVoice } from "../permission/auto/evidence.ts"
 import { createLLMClassifier } from "../permission/auto/llm.ts"
 import { modeInfo, MODES, normalizeMode, type PermissionMode } from "../permission/mode.ts"
 import type { Answer, AskDecision, Question } from "../tool/types.ts"
-import { newMessageID, newPartID, newSessionID } from "../session/id.ts"
-import { Store, type Mail, type Peer, type SessionInfo } from "../session/store.ts"
+import { newSessionID } from "../session/id.ts"
+import { processAlive, Store, type Mail, type Peer, type SessionInfo } from "../session/store.ts"
 import type { Messenger } from "../tool/message.ts"
 import { envelope, inspectLocalText, LOCAL_SOURCES, sanitize, scanForInjection } from "../tool/untrusted.ts"
 import type { MessageWithParts, ToolPart } from "../session/schema.ts"
@@ -534,7 +535,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   // section (see openResume)
   const continued = flags.continue === true ? store.latestSession(cwd) : undefined
   if (continued) session.id = continued.id
-  else store.createSession(session.id, cwd)
+  /**
+   * Make a session the one this process writes to. A returned sentence = another process
+   * has it open, and nothing changed. See Store.claim
+   */
+  const claimSession = (id: string): string | undefined => {
+    const holder = store.claim(process.pid, id, cwd, { reachable: !oneShot })
+    return holder ? sessionInUse(holder) : undefined
+  }
+  const taken = claimSession(session.id)
+  if (taken) {
+    process.stderr.write(theme.red(`${taken}\n`))
+    store.close()
+    return 1
+  }
   startToolOutputGC()
   // The .old left by the last self-update on Windows is no longer held by anyone (see
   // update/upgrade.ts)
@@ -1476,6 +1490,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     // The interactive box already did this on paste (ShellDeps.pasteText); -p and piped
     // input arrive here with the data: URL still in them
     if (text !== undefined) text = saveDataImages(text, join(dataDir(), "clipboard"))
+    store.createSession(session.id, cwd)
     if (!oneShot && text !== undefined) void titleSession(session.id, store.getSession(session.id)?.preview || text)
     // Land the pending "settings were just changed" note first. ★ It goes **before** the
     // user's message — reading down, it's "the switch was flipped, then they said this";
@@ -1535,7 +1550,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    * twice and sooner or later "the UI thinks it's answered, while the loop wants another
    * turn".
    */
-  const hasUnanswered = (): boolean => !isSettled(store.listAll(session.id))
+  const hasUnanswered = (): boolean => !isSettled(store.listLive(session.id))
 
   /**
    * The "settings were just changed" note not yet inserted. See noteToModel.
@@ -1554,19 +1569,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    * something the user said.
    */
   const injectSynthetic = (text: string): void => {
-    const now = Date.now()
-    const id = newMessageID()
-    store.upsertMessage({ id, sessionID: session.id, role: "user", timeCreated: now })
-    store.upsertPart({
-      id: newPartID(),
-      sessionID: session.id,
-      messageID: id,
-      timeCreated: now,
-      type: "text",
-      text,
-      synthetic: true,
-    })
-    store.touchSession(session.id)
+    store.createSession(session.id, cwd)
+    appendUserMessage(store, { sessionID: session.id, text, synthetic: true }, emitter)
   }
 
   notifyTrustOutcome = (note) => {
@@ -1598,18 +1602,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    *   from under it — those still queue and run after this turn ends.
    */
   const injectUser = (text: string): void => {
-    const now = Date.now()
-    const id = newMessageID()
-    store.upsertMessage({ id, sessionID: session.id, role: "user", timeCreated: now })
-    store.upsertPart({
-      id: newPartID(),
-      sessionID: session.id,
-      messageID: id,
-      timeCreated: now,
-      type: "text",
-      text,
-    })
-    store.touchSession(session.id)
+    appendUserMessage(store, { sessionID: session.id, text }, emitter)
     appendHistory(text)
   }
 
@@ -1838,10 +1831,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   //   untrusted, since the sender works for a different user request, maybe in a
   //   different repository with a different trust state.
 
-  /** How long a session's heartbeat counts as alive. pollMail announces every 5 s */
-  const PEER_FRESH_MS = 20_000
   const livePeers = (): Peer[] =>
-    store.peers(PEER_FRESH_MS).filter((peer) => peer.pid !== process.pid && processAlive(peer.pid))
+    store.peers().filter((peer) => peer.pid !== process.pid && processAlive(peer.pid))
 
   const deliverChildMessage = (id: string, text: string, wait: boolean): void => {
     const job = subagents.list().find((each) => each.id === id)
@@ -1948,9 +1939,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     try {
       const now = Date.now()
       if (now - announced >= 5_000) {
-        store.announce(process.pid, session.id, cwd)
+        store.announce(process.pid, session.id, cwd, !oneShot)
         announced = now
       }
+      // A -p run is gone before anyone could read a reply
+      if (oneShot) return
       const mail = store.takeMail(session.id)
       if (mail.length === 0) return
       for (const one of mail) injectSynthetic(peerMessage(one))
@@ -1978,6 +1971,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   process.on("SIGTERM", () => onSignal(143))
   process.on("SIGINT", () => onSignal(130))
 
+  pollMail()
+  mailTimer = setInterval(pollMail, 1_000)
+  mailTimer.unref?.()
+
   // ── One-shot mode ──
   if (oneShot) {
     let result = await runTurn(expandOneShot(flags.prompt!, { root, receipt, reply }))
@@ -1990,10 +1987,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 
   // ── Interactive mode ──
-  // Only interactive sessions are reachable: a -p run is gone before anyone could reply
-  pollMail()
-  mailTimer = setInterval(pollMail, 1_000)
-  mailTimer.unref?.()
   keyboard = new Keyboard()
   // ★ When the terminal is gone we must leave. Nobody is watching the UI and keypresses
   //   will never come again, and the cost of staying is an orphan process spinning at
@@ -2277,6 +2270,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     // can't browse might as well not exist
     mcpShelf: () => mcpConfig.shelf,
     mcpProblems: () => mcpConfig.problems,
+    claimSession,
     onSignal: (before) => {
       const next = onSignal
       onSignal = (code) => { before(); next(code) }
@@ -2800,6 +2794,9 @@ interface InteractiveDeps {
    * the star in mcpCommand
    */
   mcpProblems(): McpProblem[]
+  /** Take over writing to a session, before session.id changes to it. A returned sentence
+   *  = another process has it open */
+  claimSession(id: string): string | undefined
   /** Run this before the shutdown a signal starts: the input box restores the terminal */
   onSignal(before: () => void): void
   /** This folder's trust piece. See cli/trust.ts */
@@ -3284,7 +3281,7 @@ function clearCommand(deps: InteractiveDeps): void {
   deps.gate.clearSession()
   void killAllJobs()
   const id = newSessionID()
-  deps.store.createSession(id, deps.cwd)
+  deps.claimSession(id)
   deps.session.id = id
   // ★ Reset first, then clear — same reason as restore(): the renderer may be holding a
   //   half line of markdown the previous session never closed, and the other order would
@@ -3816,6 +3813,11 @@ function restore(
   info: SessionInfo,
   options: { replay?: boolean; clear?: () => void } = {},
 ): void {
+  const taken = deps.claimSession(info.id)
+  if (taken) {
+    deps.receipt(theme.yellow(`  ⌁ ${taken}`), "warn", taken)
+    return
+  }
   // Same reason as `/clear`: after resuming another session, the conclusions the previous
   // session's subagents bring back have nowhere to go. See InteractiveDeps.stopAgents
   const stopped = deps.stopAgents()
@@ -4952,15 +4954,10 @@ if (import.meta.main) {
   process.exitCode = await run()
 }
 
-/**
- * Is this pid a running process. EPERM means it exists but belongs to someone else, which
- * still counts: the presence row says it is an alfa of this user.
- */
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM"
-  }
+function sessionInUse(holder: Peer): string {
+  return uiText(
+    `This session is open in another alfa (process ${holder.pid}, ${holder.directory}). Close it there first.`,
+    `此会话已在另一个 alfa 中打开（进程 ${holder.pid}，${holder.directory}）。请先在那里关闭。`,
+    `このセッションは別の alfa（プロセス ${holder.pid}、${holder.directory}）で開かれています。先にそちらを閉じてください。`,
+  )
 }

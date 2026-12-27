@@ -73,7 +73,7 @@ export class OutputCollector {
       //   output gets appended after stale content, and the model reads garbage spliced
       //   from two runs. Upstream uses "a" because it assumes the file is necessarily new
       //   at the moment of writing — that assumption doesn't hold.
-      this.sink = createWriteStream(this.file, { flags: "w" })
+      this.sink = createWriteStream(this.file, { flags: "w", mode: 0o600 })
       this.sink.write(this.full)
       this.full = ""
       this.cut = true
@@ -96,7 +96,7 @@ export class OutputCollector {
     // do it once here, otherwise the model has no way in to the full output
     if (cut && !this.file) {
       this.file = join(toolOutputDir(), `tool_${this.id}.log`)
-      await Bun.write(this.file, raw)
+      await Bun.write(this.file, raw, { mode: 0o600 })
     }
 
     if (this.sink) {
