@@ -60,15 +60,20 @@ import { parseModelRef } from "../llm/registry.ts"
 import { isReasoningEffort, NoCredentialsError, REASONING_EFFORTS, UnknownModelError, type ModelInfo, type ModelRef, type ReasoningEffort } from "../llm/types.ts"
 import { discoverInstructions } from "../prompt/instructions.ts"
 import { clearSession, compactSession, resumeSession, type SwitchResult } from "../host/actions.ts"
+import { forgetMachineModels, readEndpoint } from "../host/endpoint.ts"
+import { inputLines, pipedText } from "../host/input.ts"
+import { hostCommand, storedSession } from "../host/ops.ts"
 import { TurnQueue } from "../host/queue.ts"
 import { openSession } from "../host/session.ts"
-import { ContextTooSmallError, finished, SessionInUseError, type HostSession, type HostView, type Notice, type NoteTone } from "../host/types.ts"
+import { Driver, LineWriter, offered, refuseUnasked, ResultWriter } from "../host/stdio.ts"
+import { isUUID } from "../host/stream-json.ts"
+import { ContextTooSmallError, finished, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type Notice, type NoteTone } from "../host/types.ts"
 import { trustConcernNote, trustSummary } from "../host/trust.ts"
 import { firstFolderReview } from "./trust.ts"
 import { discoverMemories } from "../prompt/memory.ts"
 import { AGENTS_FILE, initPrompt, initScaffold } from "../prompt/init.ts"
 import { forgetApprovals } from "../permission/approvals.ts"
-import { modeInfo, MODES, normalizeMode, type PermissionMode } from "../permission/mode.ts"
+import { fromWireMode, modeInfo, MODES, normalizeMode, WIRE_MODES, type PermissionMode } from "../permission/mode.ts"
 import { type SessionInfo } from "../session/store.ts"
 import type { ToolPart } from "../session/schema.ts"
 import { killAll as killAllJobs } from "../tool/bash/jobs.ts"
@@ -131,19 +136,22 @@ function usage(): string {
 
 Usage:
   ${me} [options]              start an interactive session
-  ${me} -p "<prompt>"          run one prompt and exit
+  ${me} -p "<prompt>"          run one prompt and exit; text piped in is added to it
   ${me} auth <cmd>             manage saved API credentials
   ${me} upgrade [--force]      replace this binary with the latest release
                               (also /upgrade inside a session)
   ${me} uninstall              remove alfa and everything it stored
                               (lists what goes first; add "confirm" to do it)
+  ${me} host <op>              for programs that manage alfa: JSON in, JSON out
 
 Options:
-  -p, --prompt <text>   non-interactive: run once, print, exit
+  -p, --prompt <text>   non-interactive: run once, print the answer, exit
   -m, --model <spec>    provider/model (default: $ALFA_MODEL)
   -c, --cwd <dir>       working directory (default: current)
       --continue        pick up the most recent session in this directory
-      --resume          choose an earlier session from a list
+      --resume [id]     go on with this session; without an id, choose from a list
+      --session-id <id> id of the new session, a UUID
+      --fork-session    with --resume or --continue: go on in a copy
       --report <path>   write machine-readable invocation metrics
       --thinking        enable extended thinking where supported
       --effort <level>  low | medium | high | xhigh | max (default: provider's)
@@ -153,6 +161,18 @@ Options:
       --plain           compatibility alias (scrollback is now the default)
       --no-mouse        compatibility alias; native selection is always enabled
       --permission <m>  confirm | default | auto (shift-tab switches it live)
+      --permission-mode <m>
+                        the same, by the names other programs use:
+                        default | acceptEdits | plan | auto | bypassPermissions | dontAsk
+      --trust           use this folder's instruction files, for this run
+      --append-system-prompt <text>
+                        added to the end of the system prompt
+      --max-turns <n>   model requests per prompt at most
+      --output-format <f>
+                        with -p: text | json | stream-json
+      --input-format <f>
+                        text | stream-json (JSON lines from a program, both ways)
+      --endpoint-stdin  the first line of stdin names the model server to use
   -h, --help            show this help
   -v, --version         print version
 
@@ -194,11 +214,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   // anymore" shouldn't be made to configure a provider before being allowed to leave. It
   // also has **only** this one entry point — see the header comment of cli/uninstall.ts
   if (argv[0] === "uninstall") return uninstallSubcommand(argv.slice(1))
+  if (argv[0] === "host") return hostCommand(argv.slice(1), VERSION)
 
   let parsed
   try {
     parsed = parseArgs({
-      args: argv,
+      args: withOptionalValues(argv),
       options: {
         report: { type: "string" },
         prompt: { type: "string", short: "p" },
@@ -220,8 +241,17 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         // would trade one letter for a whole class of "I thought it changed directory"
         // accidents
         continue: { type: "boolean", default: false },
-        resume: { type: "boolean", default: false },
+        resume: { type: "string" },
+        "session-id": { type: "string" },
+        "fork-session": { type: "boolean", default: false },
         permission: { type: "string" },
+        "permission-mode": { type: "string" },
+        trust: { type: "boolean", default: false },
+        "append-system-prompt": { type: "string" },
+        "max-turns": { type: "string" },
+        "input-format": { type: "string" },
+        "output-format": { type: "string" },
+        "endpoint-stdin": { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
         version: { type: "boolean", short: "v", default: false },
       },
@@ -242,6 +272,27 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return 0
   }
 
+  /** A wrong command line stops here: nothing is read, sent or stored */
+  const refuse = (why: string): number => {
+    process.stderr.write(theme.red(`${why}\n`) + theme.dim(`\n${programName()} --help\n`))
+    return 2
+  }
+  // ★ A stray word is no detail to skip over. `alfa hots probe` used to start a session, and
+  //   what the caller piped in, a key included, went to the model as the first message
+  if (parsed.positionals.length > 0) return refuse(`Unknown command "${parsed.positionals[0]}".`)
+  const inputFormat = flags["input-format"] ?? "text", outputFormat = flags["output-format"] ?? "text"
+  if (!["text", "stream-json"].includes(inputFormat)) return refuse(`Unknown input format "${inputFormat}". Try: text, stream-json`)
+  if (!["text", "json", "stream-json"].includes(outputFormat)) return refuse(`Unknown output format "${outputFormat}". Try: text, json, stream-json`)
+  const driven = inputFormat === "stream-json"
+  if (driven && outputFormat !== "stream-json") return refuse("--input-format stream-json needs --output-format stream-json.")
+  if (driven && flags.prompt !== undefined) return refuse("--input-format stream-json takes its prompts from stdin, not from -p.")
+  const newSession = flags["session-id"], resume = flags.resume, fork = flags["fork-session"] === true
+  if (newSession !== undefined && !isUUID(newSession)) return refuse("--session-id must be a UUID.")
+  if (fork && !resume && flags.continue !== true) return refuse("--fork-session needs --resume <id> or --continue.")
+  if (newSession !== undefined && (resume !== undefined || flags.continue === true) && !fork) return refuse("--session-id with --resume or --continue needs --fork-session.")
+  const maxTurns = flags["max-turns"] === undefined ? undefined : Number(flags["max-turns"])
+  if (maxTurns !== undefined && !(Number.isSafeInteger(maxTurns) && maxTurns > 0)) return refuse("--max-turns must be a positive number.")
+
   // Color: an explicit --no-color wins; otherwise go with picocolors' NO_COLOR / TTY check
   if (flags["no-color"] === true) setColorEnabled(false)
 
@@ -256,6 +307,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
     startMode = resolved
   }
+  let dontAsk = false
+  if (flags["permission-mode"] !== undefined) {
+    const wire = fromWireMode(flags["permission-mode"])
+    if (!wire || !offered(wire.mode)) return refuse(`Unknown permission mode "${flags["permission-mode"]}". Try: ${WIRE_MODES.filter((name) => offered(fromWireMode(name)!.mode)).join(", ")}`)
+    startMode = wire.mode
+    dontAsk = wire.dontAsk
+  }
   // Checked here, before any config is read, for the same reason as --permission: a typo
   // must stop the run, not quietly fall back to the provider default and leave the user
   // believing they asked for max
@@ -267,7 +325,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 
   const cwd = flags.cwd ? resolve(flags.cwd) : process.cwd()
   const root = findWorkspaceRoot(cwd)
-  const oneShot = flags.prompt !== undefined
+  const lines = driven || flags["endpoint-stdin"] === true ? inputLines(process.stdin, () => { process.stderr.write("A line on stdin was too long and was ignored.\n") }) : undefined
+  /** One prompt, whichever way it comes in and whatever form the answer has */
+  const oneShot = !driven && (flags.prompt !== undefined || outputFormat !== "text")
   /**
    * Whether we can ask the user something right now.
    *
@@ -276,7 +336,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    * log). Same for -p — its contract is "run once, print, exit", and popping a prompt
    * midway would leave the calling script hanging.
    */
-  const canPrompt = (): boolean => !oneShot && process.stdin.isTTY === true && process.stdout.isTTY === true
+  const canPrompt = (): boolean => !oneShot && !lines && process.stdin.isTTY === true && process.stdout.isTTY === true
 
   // ── Model ──
   let config: import("../config/config.ts").Config
@@ -304,6 +364,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   setInterfaceLanguage(config.language?.interface ?? "auto")
   setTheme(config.appearance?.theme ?? "terminal")
 
+  if (lines && flags["endpoint-stdin"] === true) {
+    try {
+      const endpoint = readEndpoint((await lines.next()).value ?? undefined, config, flags.model)
+      forgetMachineModels()
+      config = endpoint.config
+      auth = endpoint.auth
+      flags.model = endpoint.spec
+    } catch (error) {
+      process.stderr.write(theme.red(`${describe(error)}\n`))
+      process.stdin.destroy()
+      return 1
+    }
+  }
+  const ownAuth = flags["endpoint-stdin"] === true ? auth : undefined
   let registry = buildRegistry({ config, auth })
   let spec = flags.model ?? defaultModelSpec({ config, auth })
   /**
@@ -377,6 +451,65 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
   }
 
+  let sessionID: string | undefined
+  if (resume) {
+    sessionID = storedSession(resume)
+    if (sessionID === undefined) {
+      process.stderr.write(theme.red(`${new UnknownSessionError(resume).message}\n`))
+      process.stdin.destroy()
+      return 1
+    }
+  }
+  const options: HostOptions = {
+    cwd, root, config, registry, model,
+    ...(ownAuth ? { auth: ownAuth } : {}),
+    ...(startMode ? { mode: startMode } : {}),
+    ...(flags.thinking === true ? { thinking: true } : {}),
+    ...(flags.effort === undefined ? {} : { effort: isReasoningEffort(flags.effort) ? flags.effort : null }),
+    ...(sessionID !== undefined ? { sessionID } : flags.continue === true ? { continueLatest: true } : {}),
+    ...(fork ? { fork } : {}),
+    ...(newSession !== undefined ? { newSessionID: newSession.toLowerCase() } : {}),
+    ...(flags.trust === true ? { trust: "trusted" as const } : {}),
+    ...(flags["append-system-prompt"] ? { appendSystemPrompt: flags["append-system-prompt"] } : {}),
+    ...(maxTurns !== undefined ? { maxTurns } : {}),
+    title: !oneShot,
+    // A -p run is gone before anyone could read a reply
+    reachable: !oneShot,
+    ...(flags.report ? { report: flags.report } : {}),
+  }
+
+  // ── Driven by another program, or one prompt ──
+  let prompt = ""
+  if (oneShot) {
+    try {
+      const piped = lines ? await Array.fromAsync(lines).then((rest) => rest.join("\n")) : await pipedText(process.stdin)
+      prompt = [flags.prompt ?? "", piped.trim()].filter((part) => part.length > 0).join("\n\n")
+    } catch (error) {
+      process.stderr.write(theme.red(`${describe(error)}\n`))
+      return 1
+    }
+    if (prompt.length === 0) return refuse("No prompt: give one with -p, or pipe it in.")
+  }
+  if (driven || outputFormat !== "text") {
+    const driver = new Driver({
+      session: { ...options, ...(driven ? { persist: false } : {}) },
+      input: driven ? { lines: lines! } : { prompt },
+      output: outputFormat === "json" ? new ResultWriter(process.stdout) : new LineWriter(process.stdout, () => leave(0)),
+      version: VERSION, dontAsk,
+      init: (note) => initCommand(note, { root, receipt: () => {}, reply: () => {} }),
+    })
+    const leave = (code: number): void => {
+      const forced = new Promise<void>((resolve) => { setTimeout(resolve, HANGUP_SHUTDOWN_MS).unref?.() })
+      void Promise.race([driver.close(), forced]).finally(() => process.exit(code))
+    }
+    process.on("SIGTERM", () => leave(143))
+    process.on("SIGINT", () => leave(130))
+    const code = await driver.run()
+    // An open stdin would keep the process, and with it the host, waiting
+    process.stdin.destroy()
+    return code
+  }
+
   // ── The terminal's view of the session ──
   // The .old left by the last self-update on Windows is no longer held by anyone (see
   // update/upgrade.ts)
@@ -392,6 +525,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   let onResize = (): void => {}
   const region = new LiveRegion({
     enabled: !oneShot && isTTY,
+    // stdout of a one-shot run is for the answer alone
+    ...(oneShot ? { output: process.stderr } : {}),
     onResize: () => onResize(),
   })
   /**
@@ -444,6 +579,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       // At a line start first: the receipt hangs under the tool's `●` line as its own row
       print: text => { renderer.newlineIfNeeded(); renderer.write(text) },
       ...(keyboard ? { keyboard } : {}),
+      ...(oneShot ? { output: process.stderr } : {}),
       region,
       ...(signal ? { signal } : {}),
     }))
@@ -516,7 +652,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       if (text === undefined) ui.clearPreview()
       else ui.preview(tool, text)
     },
-    permission,
+    permission: (request, signal) => dontAsk ? Promise.reject(refuseUnasked(request)) : permission(request, signal),
     ask: inquire,
     notice: (one) => receipt(noticeLine(one), one.tone, one.text),
     reply: (text, tone) => reply(tone === undefined ? text : (tone === "bad" ? theme.red : tone === "warn" ? theme.yellow : tone === "good" ? theme.green : theme.dim)(text)),
@@ -525,21 +661,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     modelsChanged: setModelChoices,
   }
 
+  const answer = new FinalAnswer((text) => { renderer.newlineIfNeeded(); renderer.write(`${text}\n`) })
   let host: HostSession
   try {
-    host = await openSession({
-      cwd, root, config, registry, model,
-      ...(startMode ? { mode: startMode } : {}),
-      ...(flags.thinking === true ? { thinking: true } : {}),
-      ...(flags.effort === undefined ? {} : { effort: isReasoningEffort(flags.effort) ? flags.effort : null }),
-      ...(flags.continue === true ? { continueLatest: true } : {}),
-      title: !oneShot,
-      // A -p run is gone before anyone could read a reply
-      reachable: !oneShot,
-      ...(flags.report ? { report: flags.report } : {}),
-    }, view)
+    host = await openSession(options, oneShot ? { ...view, event: (event) => { if (!answer.take(event)) view.event(event) } } : view)
   } catch (error) {
-    if (!(error instanceof SessionInUseError || error instanceof ContextTooSmallError)) throw error
+    if (!(error instanceof SessionInUseError || error instanceof ContextTooSmallError || error instanceof SessionExistsError)) throw error
     process.stderr.write(theme.red(`${error.message}\n`))
     return 1
   }
@@ -592,9 +719,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   if (oneShot) {
     // The run is over with the last answer, so nothing is compacted behind it
     const queue = new TurnQueue(host, {}, { compactWhenIdle: false })
-    queue.submit({ text: expandOneShot(flags.prompt!, { root, receipt, reply }) })
+    queue.submit({ text: expandOneShot(prompt, { root, receipt, reply }) })
     const result = await queue.drain()
     await shutdown()
+    const text = result.error === undefined && !result.interrupted ? answer.text() : ""
+    if (text.length > 0) await new Promise<void>((resolve) => process.stdout.write(`${redact(text)}\n`, () => resolve()))
     return result.interrupted ? 130 : finished(result) ? 0 : 1
   }
 
@@ -636,7 +765,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     },
     onSignal: (before) => { beforeClose = before },
     wantContinue: flags.continue === true,
-    askResume: flags.resume === true,
+    askResume: resume === "",
   }
   try {
     // ★ The terminal was gone before we even came up (automation setsid'd the process
@@ -654,6 +783,41 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   } finally {
     await shutdown()
   }
+}
+
+/**
+ * `-p` prints its answer and nothing else on stdout. Whether a text is the answer shows only
+ * when its message is over: "Let me look at the file" is followed by a tool call.
+ */
+class FinalAnswer {
+  private texts: string[] = []
+
+  /** @param aside where text goes that turned out not to be the answer */
+  constructor(private readonly aside: (text: string) => void) {}
+
+  /** True = it is about the text of a message, which the view must not print itself */
+  take(event: UIEvent): boolean {
+    if (event.type === "message.start" || (event.type === "tool.state" && this.texts.length > 0) || (event.type === "message.end" && event.message.error)) {
+      for (const text of this.texts.splice(0)) this.aside(text)
+    }
+    if (event.type !== "part.start" && event.type !== "part.delta" && event.type !== "part.end") return false
+    if (event.part.type !== "text") return false
+    if (event.type === "part.end" && event.part.text.trim().length > 0) this.texts.push(event.part.text)
+    return true
+  }
+
+  text(): string {
+    return this.texts.join("\n\n").trim()
+  }
+}
+
+/** parseArgs knows options with a value and options without. These two may have one */
+function withOptionalValues(argv: string[]): string[] {
+  return argv.map((arg, at) => {
+    const next = argv[at + 1]
+    if (next !== undefined && !next.startsWith("-")) return arg
+    return arg === "--resume" ? "--resume=" : arg === "-p" || arg === "--prompt" ? "--prompt=" : arg
+  })
 }
 
 /**

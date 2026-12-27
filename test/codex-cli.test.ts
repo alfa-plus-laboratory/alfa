@@ -53,9 +53,9 @@ test("CLI Codex profile exposes native patch and reports execution while generic
       const timeout = setTimeout(() => child.kill(), 15_000)
       try {
         const exit = await child.exited
-        const stderr = await errors
-        expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" })
-        expect(await output).toContain("CLI fixture complete.")
+        // The answer alone on stdout; what happened on the way to it on stderr
+        expect({ exit, answer: await output }).toEqual({ exit: 0, answer: "CLI fixture complete.\n" })
+        expect((await errors).includes("apply_patch create created.ts")).toBe(index === 0)
       } finally { clearTimeout(timeout); if (child.exitCode === null) child.kill() }
       const metrics = JSON.parse(readFileSync(report, "utf8"))
       expect(metrics.requests.length).toBe(index === 0 ? 2 : 1)
