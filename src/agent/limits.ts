@@ -55,7 +55,13 @@ const HOSTED: Omit<Caps, "maxOutput"> = {
 /** What the prompt estimate may be short by */
 const MARGIN = 512
 
-export function contextLimits(limit: { context: number; output: number }): ContextLimits {
+/** @param limit.compactAt relieve history earlier than the window alone would ask for */
+export function contextLimits(limit: { context: number; output: number; compactAt?: number }): ContextLimits {
+  const limits = windowLimits(limit)
+  return limit.compactAt === undefined ? limits : { ...limits, compactAt: Math.min(limits.compactAt, limit.compactAt) }
+}
+
+function windowLimits(limit: { context: number; output: number }): ContextLimits {
   const { context } = limit
   if (context >= HOSTED_CONTEXT) return { ...HOSTED, context, maxOutput: limit.output, compactAt: Math.ceil(hostedBudget(limit) * AUTO_COMPACT_AT) }
   const { caps } = TIERS.find((tier) => context >= tier.from)!
@@ -71,8 +77,9 @@ export function contextLimits(limit: { context: number; output: number }): Conte
  * From 200k up the gauge ends a tenth later, so the reminder and the compaction both come
  * before it reads full.
  */
-export function usable(limit: { context: number; output: number }): number {
-  return limit.context >= HOSTED_CONTEXT ? hostedBudget(limit) : contextLimits(limit).compactAt
+export function usable(limit: { context: number; output: number; compactAt?: number }): number {
+  if (limit.context < HOSTED_CONTEXT) return contextLimits(limit).compactAt
+  return Math.min(hostedBudget(limit), limit.compactAt ?? Infinity)
 }
 
 /** At what fraction of the budget to act on our own. Above WARN_AT, so the user is told first */

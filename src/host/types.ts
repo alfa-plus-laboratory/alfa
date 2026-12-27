@@ -104,6 +104,13 @@ export interface HostOptions {
   maxTurns?: number
 }
 
+export interface LimitCaps {
+  context?: number
+  output?: number
+  /** Where history is relieved, in percent of the window */
+  compactPercent?: number
+}
+
 export class UnknownSessionError extends Error {
   constructor(id: string) {
     super(uiText(`No session "${id}".`, `没有会话“${id}”。`, `セッション「${id}」はありません。`))
@@ -285,6 +292,8 @@ export interface HostSession {
    * server has nothing to do with which session you're in.
    */
   stopAgents(): number
+  /** What the model is offered now, by id */
+  toolIDs(): string[]
   /**
    * The permission gatekeeper. Both commands and the UI read its mode — there's only one
    * source of truth.
@@ -311,6 +320,11 @@ export interface HostSession {
   /** Read and written by `/model` and the `/setting` screen */
   models: {
     limit(): { context: number; output: number }
+    /**
+     * Upper limits for this run, whichever model it uses. They never raise what the model
+     * has. A returned sentence = the window would be too small, and nothing changed.
+     */
+    cap(caps: LimitCaps): string | undefined
     setLimit(limit: { context: number; output: number }): void
     /**
      * Which ones to list on tab. Empty doesn't mean broken, just that nobody configured any

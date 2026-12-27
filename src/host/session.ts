@@ -85,7 +85,7 @@ import { configDir, dataDir, startToolOutputGC } from "../util/xdg.ts"
 import { collectImages, hasDataImage, imageReferences, saveDataImages, type ImageProblem } from "./attachments.ts"
 import { compactBetweenRounds } from "./actions.ts"
 import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyNote, trustReviewPrompt } from "./trust.ts"
-import { ContextTooSmallError, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
+import { ContextTooSmallError, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type LimitCaps, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
 
 /** A sentence for the user if the model's window can't hold a session at all */
 function windowTooSmall(spec: string, info: Pick<ModelInfo, "limit">): string | undefined {
@@ -96,6 +96,14 @@ function windowTooSmall(spec: string, info: Pick<ModelInfo, "limit">): string | 
     `${spec} 的上下文窗口为 ${context} tokens，${PRODUCT} 至少需要 ${MIN_CONTEXT}。Ollama 可这样启动：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
     `${spec} のコンテキストウィンドウは ${context} トークンです。${PRODUCT} には ${MIN_CONTEXT} 以上が必要です。Ollama の場合：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
   )
+}
+
+function capLimit(limit: ModelInfo["limit"], caps: LimitCaps): ModelInfo["limit"] {
+  const context = Math.min(limit.context, caps.context ?? Infinity)
+  return {
+    context, output: Math.min(limit.output, caps.output ?? Infinity),
+    ...(caps.compactPercent !== undefined ? { compactAt: Math.floor(context * caps.compactPercent / 100) } : {}),
+  }
 }
 
 export async function openSession(options: HostOptions, view: HostView): Promise<HostSession> {
@@ -117,6 +125,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     config = next
   }
   let { config, registry, model } = options
+  /** See HostSession.models.cap */
+  let caps: LimitCaps = {}
+  const capped = (info: ModelInfo): ModelInfo => ({ ...info, limit: capLimit(info.limit, caps) })
   const reachable = options.reachable !== false
   const invocationStarted = Date.now()
   const usageRecords: UsageRecord[] = []
@@ -1592,8 +1603,19 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       changeConfig((next) => { next.sandbox = enabled })
       access.sandboxEnabled = enabled
     },
+    toolIDs: () => activeTools().map((tool) => tool.id).toSorted(),
     models: {
       limit: () => ({ ...model.info.limit }),
+      cap: (next) => {
+        const info = registry.resolve(model.spec).info, limit = capLimit(info.limit, next)
+        const small = windowTooSmall(model.spec, { limit })
+        if (small) return small
+        caps = next
+        model = { ...model, info: capped(info) }
+        meter.retarget(model.info)
+        remeasure()
+        return undefined
+      },
       setLimit: limit => {
         if (![limit.context, limit.output].every(n => Number.isSafeInteger(n) && n > 0) || limit.output > limit.context) throw new Error(uiText(
           "Use positive integer token limits; output must not exceed context.",
@@ -1612,12 +1634,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           provider.models[ref.modelID] = { ...provider.models[ref.modelID], limit: { ...limit } }
         })
         registry = buildRegistry({ config, auth: auth() })
-        model = { ...model, info: registry.resolve(model.spec).info }
+        model = { ...model, info: capped(registry.resolve(model.spec).info) }
         meter.retarget(model.info)
         remeasure()
         view.modelsChanged?.(registry.catalog())
       },
-      reload: () => { if (persist) config = loadConfig(); registry = buildRegistry({ config, auth: auth() }); view.modelsChanged?.(registry.catalog()); model = { ...model, info: registry.resolve(model.spec).info }; meter.retarget(model.info); remeasure() },
+      reload: () => { if (persist) config = loadConfig(); registry = buildRegistry({ config, auth: auth() }); view.modelsChanged?.(registry.catalog()); model = { ...model, info: capped(registry.resolve(model.spec).info) }; meter.retarget(model.info); remeasure() },
       choices: () => registry.catalog(),
       supportsThinking: () => model.info.supportsThinking,
       // The only reason it can't be remembered. The environment variable overrides config
@@ -1631,7 +1653,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           //   it) not a single field may change — a half-switched model is far worse than
           //   none: spec shows the new one while every turn's request still goes to the
           //   old one, or every turn reports the same credential error
-          info = registry.resolve(next).info
+          info = capped(registry.resolve(next).info)
         } catch (error) {
           if (error instanceof NoCredentialsError || error instanceof UnknownModelError) return error.message
           throw error
