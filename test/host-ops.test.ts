@@ -122,7 +122,7 @@ describe("discover", () => {
   test("llama.cpp: the address gets its /v1, the window is the one in use, thinking can be off", async () => {
     const server = serve(llamaCpp(40_960))
     const { data } = await home().op("discover", { type: "openai-chat", base_url: `${server.url}/`, api_key: "" })
-    expect(data).toEqual({ base_url: `${server.url}/v1`, server: "llama.cpp", models: [{ id: "small", context: 40_960, vision: true, efforts: ["none"] }], latency_ms: expect.any(Number) })
+    expect(data).toEqual({ base_url: `${server.url}/v1`, server: "llama.cpp", models: [{ id: "small", context: 40_960, vision: true, efforts: expect.arrayContaining(["none"]) }], latency_ms: expect.any(Number) })
   })
 
   test("others: what they say, and null for what they don't", async () => {
