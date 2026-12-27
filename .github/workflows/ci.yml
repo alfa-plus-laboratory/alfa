@@ -50,7 +50,7 @@ jobs:
       - name: Test
         run: bun test
 
-      # ★ Three architecture boundaries. Nothing they guard would ever turn a test red —
+      # ★ Four architecture boundaries. Nothing they guard would ever turn a test red —
       #   break one and everything still runs fine, the design just gets quietly taken
       #   apart, and that kind of damage only surfaces **months later**, in some other
       #   form. The comment above each check says what it guards against.
@@ -66,8 +66,16 @@ jobs:
           # The LLM SDK may only live in src/llm/. Once the tool and prompt layers import
           # it directly, "switch to another provider" goes from editing one file to
           # editing a whole swath
-          if grep -rnE 'from "(ai|@ai-sdk/)' src/tool src/agent src/prompt src/cli; then
-            echo "::error::src/{tool,agent,prompt,cli} must not import the LLM SDK — it belongs in src/llm/" >&2
+          if grep -rnE 'from "(ai|@ai-sdk/)' src/tool src/agent src/prompt src/host src/cli; then
+            echo "::error::src/{tool,agent,prompt,host,cli} must not import the LLM SDK — it belongs in src/llm/" >&2
+            fail=1
+          fi
+
+          # The session has front ends without a terminal. One import of the CLI from the
+          # host layer brings back the colors, the keyboard and the writes to stdout, and
+          # a program reading that stdout gets lines it can't parse
+          if grep -rnE '(from|import\() ?"[^"]*/cli/' src/host src/agent src/tool src/llm src/prompt src/session src/permission; then
+            echo "::error::only src/cli may import from src/cli — a session runs without a terminal too" >&2
             fail=1
           fi
 

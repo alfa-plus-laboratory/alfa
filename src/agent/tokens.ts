@@ -17,6 +17,9 @@ import type { ModelInfo, Tokens } from "../llm/types.ts"
  */
 export const COMPACTION_BUFFER = 20_000
 
+/** Where the gauge turns yellow and the user is told once that the window is nearly full */
+export const WARN_AT = 0.8
+
 /** Providers occasionally send undefined / NaN / negative numbers; treat all of them as 0. */
 export function safe(value: number | undefined | null): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0

@@ -6,16 +6,16 @@
 import type { ContextReport, ContextSnapshot, SliceKey } from "../agent/context.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { summarizeDiagnostics, groupDiagnosticsByModelEffort, type DiagnosticSnapshot } from "../llm/diagnostics.ts"
+import { WARN_AT } from "../agent/tokens.ts"
 import { t, uiText as tr } from "../i18n/index.ts"
 import { compact } from "../util/format.ts"
 import { color256, theme } from "./theme.ts"
 import { displayWidth, padToWidth } from "./width.ts"
 
 /**
- * Yellow line / red line. At the yellow line you should know `/compact` exists; at the red
- * line it's time for it to happen
+ * Yellow line (WARN_AT) / red line. At the yellow line you should know `/compact` exists; at
+ * the red line it's time for it to happen
  */
-export const WARN_AT = 0.8
 export const DANGER_AT = 0.95
 
 /**
