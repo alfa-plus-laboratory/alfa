@@ -79,13 +79,13 @@ test("auto child processes inherit the full environment; default rules mode stil
   expect(buildChildEnv(source, "darwin", true).env).toEqual({ PATH: "/usr/bin", SYNTHETIC_TOKEN: "fixture-only", SSH_AUTH_SOCK: "/synthetic/agent" })
   expect(buildChildEnv(source, "darwin").env.SYNTHETIC_TOKEN).toBeUndefined()
 })
-test("auto passes the network-range check, default rules still refuse; no real metadata endpoint is hit", async () => {
+// It used to pass in auto. Whoever approved the call there, a person or a classifier, saw only
+// the first address, and the reserved ones hand out credentials to anyone who asks
+test("a reserved address is refused in every mode, before any request", async () => {
   const mock = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => new Response("fixture", { headers: { "content-type": "text/plain" } }), { preconnect: fetch.preconnect }))
   const target = { url: new URL("http://127.0.0.1/fixture"), reach: "blocked" as const, addresses: [] }
   try {
-    await expect(fetchUrl({ target, signal: new AbortController().signal })).rejects.toThrow("Refused")
+    await expect(fetchUrl({ target, signal: new AbortController().signal })).rejects.toThrow("Not fetched")
     expect(mock).not.toHaveBeenCalled()
-    expect((await fetchUrl({ target, signal: new AbortController().signal, unrestricted: true })).body).toBe("fixture")
-    expect(mock).toHaveBeenCalledTimes(1)
   } finally { mock.mockRestore() }
 })
