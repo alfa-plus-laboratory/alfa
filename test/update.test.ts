@@ -6,7 +6,12 @@
  * wrong judgment costs something concrete and hard to trace — hand an arm64 build to an
  * armv7 user and what they get is "cannot execute binary file", with no clue in it.
  */
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterAll, beforeEach, describe, expect, test } from "bun:test"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { gzipSync } from "node:zlib"
+import { fetchBinary, type UpgradeEvent } from "../src/update/upgrade.ts"
 import { assetName, assetURL, currentPlatform, isNewer, latestRelease, VERSION } from "../src/update/release.ts"
 
 describe("platform", () => {
@@ -162,6 +167,98 @@ describe("★ the tag gets spliced into the download URL, so its shape is a secu
       tag: "v1.2.3-rc.1",
       version: "1.2.3-rc.1",
     })
+  })
+})
+
+describe("★ fetching the new binary: what ends up on disk is what the release published", () => {
+  const NAME = "alfa-linux-x64"
+  const BINARY = Buffer.from("binary ".repeat(50_000))
+  const PACKED = gzipSync(BINARY)
+  const line = (content: Uint8Array, name: string) => `${new Bun.CryptoHasher("sha256").update(content).digest("hex")}  ${name}\n`
+  const RAW_LINE = line(BINARY, NAME)
+  const PACKED_LINE = line(PACKED, `${NAME}.gz`)
+
+  let files: Record<string, string | Uint8Array | ReadableStream<Uint8Array>> = {}
+  let asked: string[] = []
+  // A real server, so that streaming, headers and aborts are the runtime's own
+  const server = Bun.serve({
+    port: 0,
+    idleTimeout: 0,
+    fetch(request) {
+      const name = new URL(request.url).pathname.split("/").at(-1)!
+      asked.push(name)
+      const file = files[name]
+      return file === undefined ? new Response("", { status: 404 }) : new Response(file as string)
+    },
+  })
+  const fetchImpl = ((url: string, init?: RequestInit) =>
+    fetch(url.replace("https://github.com/", server.url.href), init)) as unknown as typeof fetch
+  const dir = mkdtempSync(join(tmpdir(), "alfa-update-"))
+  const target = join(dir, ".download")
+  const get = (more: { signal?: AbortSignal; stallMs?: number; say?: (event: UpgradeEvent) => void; target?: string } = {}) =>
+    fetchBinary({ tag: "v9.9.9", name: NAME, target, fetchImpl, ...more })
+
+  beforeEach(() => {
+    asked = []
+    rmSync(target, { force: true })
+  })
+  afterAll(async () => {
+    await server.stop(true)
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test("takes the .gz and unpacks it, leaving no second file behind", async () => {
+    files = { "checksums.txt": RAW_LINE + PACKED_LINE, [NAME]: BINARY, [`${NAME}.gz`]: PACKED }
+    const events: UpgradeEvent[] = []
+    expect(await get({ say: (event) => events.push(event) })).toEqual({ ok: true })
+    expect(asked).toEqual(["checksums.txt", `${NAME}.gz`])
+    expect(readFileSync(target).equals(BINARY)).toBe(true)
+    expect(readdirSync(dir)).toEqual([".download"])
+    // The bar counts what is downloaded, not what it unpacks to
+    expect(events.findLast((event) => event.phase === "progress")).toEqual({ phase: "progress", received: PACKED.length, total: PACKED.length })
+  })
+
+  test("a release without a .gz, and a .gz that is listed but missing, both end with the raw file", async () => {
+    files = { "checksums.txt": RAW_LINE, [NAME]: BINARY }
+    expect(await get()).toEqual({ ok: true })
+    expect(asked).toEqual(["checksums.txt", NAME])
+
+    asked = []
+    files = { "checksums.txt": PACKED_LINE + RAW_LINE, [NAME]: BINARY }
+    expect(await get()).toEqual({ ok: true })
+    expect(asked).toEqual(["checksums.txt", `${NAME}.gz`, NAME])
+    expect(readFileSync(target).equals(BINARY)).toBe(true)
+  })
+
+  test("★ a .gz with the wrong checksum ends it: not unpacked, and no second try with the raw file", async () => {
+    files = { "checksums.txt": RAW_LINE + PACKED_LINE, [NAME]: BINARY, [`${NAME}.gz`]: gzipSync("something else") }
+    expect(await get()).toMatchObject({ ok: false, why: expect.stringContaining("checksum mismatch") })
+    expect(asked).toEqual(["checksums.txt", `${NAME}.gz`])
+    expect(existsSync(target)).toBe(false)
+  })
+
+  test("★ a raw file with the wrong checksum is refused too", async () => {
+    files = { "checksums.txt": RAW_LINE, [NAME]: "something else" }
+    expect(await get()).toMatchObject({ ok: false, why: expect.stringContaining("checksum mismatch") })
+  })
+
+  test("★ without a checksum nothing is downloaded at all", async () => {
+    files = { [NAME]: BINARY, [`${NAME}.gz`]: PACKED }
+    expect(await get()).toMatchObject({ ok: false, reason: "unreachable" })
+    files["checksums.txt"] = line(BINARY, "alfa-linux-arm64")
+    expect(await get()).toMatchObject({ ok: false, why: `checksums.txt has no entry for ${NAME}` })
+    expect(asked).toEqual(["checksums.txt", "checksums.txt"])
+  })
+
+  test("a connection that goes quiet is given up on", async () => {
+    const stalled = new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(PACKED.subarray(0, 100)) })
+    files = { "checksums.txt": PACKED_LINE, [`${NAME}.gz`]: stalled }
+    await expect(get({ stallMs: 200 })).rejects.toThrow("stalled")
+  })
+
+  test("a folder that can't be written to is an error, not a hang", async () => {
+    files = { "checksums.txt": PACKED_LINE, [`${NAME}.gz`]: PACKED }
+    await expect(get({ target: join(dir, "missing", "file") })).rejects.toThrow("ENOENT")
   })
 })
 
