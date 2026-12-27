@@ -257,9 +257,15 @@ export type LLMStreamFn = (request: LLMRequest) => LLMStreamHandle
 // ─────────────────────────────────────────────── Errors
 
 export class ContextOverflowError extends Error {
-  constructor(message: string) {
+  /** What the server counted, where its message says so */
+  readonly promptTokens?: number
+  /** The window it really runs with */
+  readonly contextTokens?: number
+  constructor(message: string, sizes: { promptTokens?: number; contextTokens?: number } = {}) {
     super(message)
     this.name = "ContextOverflowError"
+    if (sizes.promptTokens !== undefined) this.promptTokens = sizes.promptTokens
+    if (sizes.contextTokens !== undefined) this.contextTokens = sizes.contextTokens
   }
 }
 

@@ -150,13 +150,18 @@ export function assertFresh(
  * often says "next step: change X to Y in foo.ts". Without clearing the ledger it would
  * edit straight off that sentence — exactly why this module exists. The cost is one
  * re-read, and the compaction prompt already says "files must be re-read".
+ *
+ * @param keep Paths whose content is still in the context, because the read that brought it
+ *   was kept. Forgotten too, a file read right before a compaction had to be read again before
+ *   the edit it was read for, and in a small window that read filled it up again.
  */
-export function forgetReads(sessionID?: string): void {
+export function forgetReads(sessionID?: string, keep: ReadonlySet<string> = new Set()): void {
   // No id = clear everything. `/clear` and `/resume` go this way: after switching
   // sessions, the subagents' ledgers are voided too (they've already been stopped
   // anyway, see stopAgents in cli/main.ts)
   if (sessionID === undefined) ledgers.clear()
-  else ledgers.delete(sessionID)
+  else if (keep.size === 0) ledgers.delete(sessionID)
+  else for (const path of ledgers.get(sessionID)?.keys() ?? []) if (!keep.has(path)) ledgers.get(sessionID)!.delete(path)
 }
 
 /** For tests only. */

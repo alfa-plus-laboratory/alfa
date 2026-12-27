@@ -270,6 +270,11 @@ export class Store {
     this.db.close()
   }
 
+  /** Several writes that mean something only together: all of them, or none if the process dies */
+  transaction<T>(write: () => T): T {
+    return this.db.transaction(write)()
+  }
+
   // ───────────────────────────────────────────── session
 
   /**
@@ -675,6 +680,11 @@ export class Store {
       })
   }
 
+  /** With its parts. For a reply that was given up and is asked for again */
+  deleteMessage(id: string): void {
+    this.db.query(`DELETE FROM message WHERE id = $id`).run({ id })
+  }
+
   getMessage(id: string): Message | undefined {
     const row = this.db.query(`SELECT data FROM message WHERE id = $id`).get({ id }) as { data: string } | null
     return row ? MessageSchema.parse(JSON.parse(row.data)) : undefined
@@ -747,7 +757,8 @@ export class Store {
 
   /**
    * The end of the history the main loop needs every step: whatever still reaches the model
-   * (liveHistory in agent/to-model-messages.ts), back to the last message somebody typed.
+   * (liveHistory in agent/to-model-messages.ts), back to the last message somebody typed, or
+   * sent with nothing but an image in it.
    *
    * ★ That second bound isn't about the model. "Is this turn answered" and "which files did
    *   this turn change" (agent/loop.ts) both walk back to the typed message, which a
@@ -769,8 +780,8 @@ export class Store {
       .query(
         `SELECT m.time_created AS at FROM message m
          WHERE m.session_id = $sessionID AND m.role = 'user' AND EXISTS (
-           SELECT 1 FROM part p WHERE p.message_id = m.id AND p.type = 'text'
-             AND COALESCE(json_extract(p.data, '$.synthetic'), 0) = 0 AND json_extract(p.data, '$.text') <> '')
+           SELECT 1 FROM part p WHERE p.message_id = m.id AND (p.type = 'file' OR (p.type = 'text'
+             AND COALESCE(json_extract(p.data, '$.synthetic'), 0) = 0 AND json_extract(p.data, '$.text') <> '')))
          ORDER BY m.time_created DESC, m.id DESC LIMIT 1`,
       )
       .get({ sessionID }) as { at: number } | null
