@@ -20,7 +20,7 @@ const texts = (host: Awaited<ReturnType<HostBench["open"]>>): string[] =>
 
 test("the driver names the session and its messages", async () => {
   const id = crypto.randomUUID(), host = await bench.open({ newSessionID: id })
-  await host.runTurn({ text: "hello", id: "msg-1" })
+  expect(await host.runTurn({ text: "hello", id: "msg-1" })).toEqual({ verdict: "answered" })
   expect(host.session.id).toBe(id)
   expect(host.store.getSession(id)).toBeDefined()
   expect(bench.events.find(event => event.type === "message.user")).toMatchObject({ message: { clientID: "msg-1" } })
@@ -93,7 +93,7 @@ test("the driver's tools, its system prompt and its step limit reach the model",
   reply = body => body.tools?.length ? { tools: [{ name: "lookup", args: { key: "k" } }] } : { text: "summary" }
   const host = await bench.open({ tools: [lookup], appendSystemPrompt: "SPEAK LIKE A HOST", maxTurns: 3 })
   const outcome = await host.runTurn({ text: "go" })
-  expect(outcome.hitStepLimit).toBe(true)
+  expect(outcome).toMatchObject({ hitStepLimit: true, verdict: "step-limit" })
   expect(server.requests).toHaveLength(3)
   expect(seen).toEqual([{ key: "k" }, { key: "k" }])
   expect(system(server.requests[0]).trimEnd().endsWith("SPEAK LIKE A HOST")).toBe(true)

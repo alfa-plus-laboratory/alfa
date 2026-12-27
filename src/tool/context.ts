@@ -31,6 +31,8 @@ export interface ToolContextDeps {
   nudge?(toolId: string): string | undefined
   /** See ToolContext.history */
   history?(): import("../session/schema.ts").MessageWithParts[]
+  /** See ToolContext.checkpoint */
+  checkpoint?(path: string): Promise<void>
   /** If this path belongs to a subagent, its name. See ToolContext.owner */
   owner?: string
   onProgress(callID: string, text: string): void
@@ -73,6 +75,7 @@ export function createToolContext(
     ...(deps.messenger ? { messenger: deps.messenger } : {}),
     ...(deps.nudge ? { nudge: deps.nudge } : {}),
     ...(deps.history ? { history: deps.history } : {}),
+    ...(deps.checkpoint ? { checkpoint: deps.checkpoint } : {}),
     ...(deps.skills ? { skills: deps.skills } : {}),
     ...(deps.owner ? { owner: deps.owner } : {}),
   }

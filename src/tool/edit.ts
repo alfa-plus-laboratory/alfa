@@ -119,6 +119,7 @@ export const EditTool: ToolDef<Args> = {
 
       if (ctx.abortSignal.aborted) throw new Error("Edit aborted before writing")
 
+      await ctx.checkpoint?.(path)
       if (creating) await ensureDir(dirname(path))
       await Bun.write(path, bomJoin(convertToLineEnding(newLF, ending), source.bom))
       // What was just written is the latest content it has "seen". Without re-stamping,

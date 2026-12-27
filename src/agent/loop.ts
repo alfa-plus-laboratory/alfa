@@ -108,6 +108,22 @@ export interface LoopDeps {
    *   is a user message — added then, it would start a round nobody asked for).
    */
   between?(input: { abortSignal: AbortSignal }): Promise<boolean>
+  /**
+   * Make room in the history. Reasons: the next prompt is at compactAt or over
+   * (agent/limits.ts), or the server just refused one as too long. "nothing" = there was
+   * nothing left to take away, so asking again would be the same.
+   *
+   * ⚠ Declared, not called yet. It takes the place of `between`, for every caller of the loop.
+   */
+  relieve?(input: RelieveInput): Promise<"freed" | "nothing">
+}
+
+export interface RelieveInput {
+  sessionID: string
+  reason: "pressure" | "overflow"
+  /** The last reported prompt plus an estimate of what was added since */
+  promptTokens: number
+  signal: AbortSignal
 }
 
 export interface VerifyInput {
@@ -147,7 +163,26 @@ export interface RunInput {
   maxSteps?: number
 }
 
+/** How a turn ended. Only "answered" is a result a script may rely on */
+export type Verdict =
+  | "answered"
+  /** No text and no tool call, or only thinking */
+  | "empty"
+  /** Cut off by the output limit */
+  | "truncated"
+  /** The model wrote a tool call as text */
+  | "leaked-tool-call"
+  /** The same calls over and over */
+  | "loop"
+  | "step-limit"
+  /** Even relieved, the history doesn't fit */
+  | "context-too-small"
+  | "error"
+  | "interrupted"
+
 export interface RunResult {
+  /** ⚠ So far only answered, step-limit, error and interrupted are told apart */
+  verdict: Verdict
   /** Number of request rounds actually sent */
   steps: number
   /** Cumulative usage, by the billing measure */
@@ -327,6 +362,7 @@ export class Loop {
     }
 
     return {
+      verdict: interrupted ? "interrupted" : error ? "error" : hitStepLimit ? "step-limit" : "answered",
       steps,
       billedTokens: billed,
       interrupted,

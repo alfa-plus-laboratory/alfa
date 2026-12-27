@@ -5,6 +5,7 @@
 import type { CompactResult } from "../agent/compact.ts"
 import type { ContextMeter, ContextReport } from "../agent/context.ts"
 import type { Emitter, UIEvent } from "../agent/events.ts"
+import type { Verdict } from "../agent/loop.ts"
 import type { Runner } from "../agent/runner.ts"
 import type { SubagentJobs } from "../agent/subagent.ts"
 import type { Attachment } from "../agent/user-message.ts"
@@ -146,6 +147,8 @@ export interface TurnInput {
  * Turn outcomes decide whether automatic continuation and compaction may proceed.
  */
 export interface TurnOutcome {
+  /** Absent if the turn never got to the model */
+  verdict?: Verdict
   interrupted?: boolean
   hitStepLimit?: boolean
   error?: string
@@ -153,7 +156,7 @@ export interface TurnOutcome {
 
 /** Ended on its own terms. Anything else must not be carried on with automatically */
 export function finished(outcome: TurnOutcome): boolean {
-  return !outcome.interrupted && !outcome.hitStepLimit && outcome.error === undefined
+  return !outcome.interrupted && !outcome.hitStepLimit && outcome.error === undefined && (outcome.verdict ?? "answered") === "answered"
 }
 
 export interface HostSession {

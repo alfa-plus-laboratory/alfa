@@ -7,6 +7,7 @@
  *   - the confirmation prompt **must** default to reject in any ambiguous situation
  */
 import { uiText } from "../src/i18n/index.ts"
+import type { PermissionMode } from "../src/permission/mode.ts"
 import { describe, expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
 import { compact, duration, firstLine } from "../src/util/format.ts"
@@ -819,7 +820,7 @@ test("Ctrl-L clears and redraws the viewport while reasserting keyboard modes", 
 
 test("the status indicator below the input follows Shift-Tab", async () => {
   const kb = fakeKeyboard(), frames: string[][] = []
-  let mode: "confirm" | "default" | "auto" = "auto"
+  let mode: PermissionMode = "auto"
   const region = { active: true, width: 80, rows: 20, set: (lines: string[]) => frames.push(lines), clear() {} } as unknown as LiveRegion
   const shell = new Shell({
     keyboard: kb.keyboard,

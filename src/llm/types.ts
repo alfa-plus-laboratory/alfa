@@ -39,12 +39,14 @@ export interface ModelInfo {
   limit: { context: number; output: number }
   /**
    * Where the limit above came from: the model's own metadata / what the user wrote in
-   * config / the fallback default.
+   * config / what the server says it runs with / the fallback default.
    *
    * Used only so `/context` can tell the truth. A gauge that draws a guessed window as a
    * progress bar is likelier to lead someone to a wrong decision than no gauge at all.
    */
-  limitSource?: "model" | "config" | "default"
+  limitSource?: "model" | "config" | "server" | "default"
+  /** Absent = "full" */
+  profile?: ModelProfile
   supportsThinking: boolean
   /** For choosing the system prompt template */
   promptTemplate: "anthropic" | "default"
@@ -78,6 +80,26 @@ export interface ModelInfo {
    * ModelConfig.images in config.ts for why a wrong yes is the expensive direction.
    */
   images?: boolean
+  /**
+   * Which of its earlier thinking goes back to the model: that of the current tool loop, or
+   * all of it, for models trained to have it. Absent = "loop".
+   */
+  keepReasoning?: "loop" | "all"
+}
+
+/**
+ * How much text and how many tools a model gets. "compact" is for models a small machine
+ * runs: a short system prompt, short tool descriptions (ToolDef.compact), few tools.
+ */
+export type ModelProfile = "full" | "compact"
+
+/** Unset = not sent, the server's default applies */
+export interface Sampling {
+  temperature?: number
+  topP?: number
+  topK?: number
+  minP?: number
+  presencePenalty?: number
 }
 
 /**

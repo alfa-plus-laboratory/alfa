@@ -74,7 +74,7 @@ test("★ an interrupted turn isn't resumed, but a report that came in meanwhile
   turns[2]!.end(); await queue.idle()
 })
 
-test.each([{ error: "refused" }, { hitStepLimit: true }])("★ a turn that didn't finish isn't started again, and ends the drain (%o)", async outcome => {
+test.each<TurnOutcome>([{ error: "refused" }, { hitStepLimit: true }, { verdict: "empty" }])("★ a turn that didn't finish isn't started again, and ends the drain (%o)", async outcome => {
   const { queue, turns, state } = bench()
   state.agents = true
   queue.submit({ text: "go" }); await settle()

@@ -92,6 +92,7 @@ export const WriteTool: ToolDef<Args> = {
 
       if (ctx.abortSignal.aborted) throw new Error("Write aborted before writing")
 
+      await ctx.checkpoint?.(path)
       if (!exists) await ensureDir(dirname(path))
       const finalText = bomJoin(convertToLineEnding(newLF, ending), source.bom)
       await Bun.write(path, finalText)

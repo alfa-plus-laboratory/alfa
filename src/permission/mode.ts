@@ -11,9 +11,14 @@
 
 import { t } from "../i18n/index.ts"
 
-export type PermissionMode = "confirm" | "default" | "auto"
+/**
+ * ⚠ acceptEdits, plan and bypass have a name so far and nothing else: the gate treats them
+ *   like default. Until it doesn't they stay out of MODES, so nobody can pick "plan" and
+ *   get edits.
+ */
+export type PermissionMode = "confirm" | "default" | "acceptEdits" | "plan" | "auto" | "bypass"
 
-/** shift-tab cycle order. Strict → loose, fixed direction, so muscle memory can form. */
+/** What can be picked, in shift-tab order. Strict → loose, so muscle memory can form. */
 export const MODES: readonly PermissionMode[] = ["confirm", "default", "auto"] as const
 
 /**
@@ -46,9 +51,40 @@ export function modeInfo(mode: PermissionMode): ModeInfo {
       return { label: t.modeConfirm, hint: t.modeConfirmHint }
     case "default":
       return { label: t.modeDefault, hint: t.modeDefaultHint }
+    case "acceptEdits":
+      return { label: t.modeAcceptEdits, hint: t.modeAcceptEditsHint }
+    case "plan":
+      return { label: t.modePlan, hint: t.modePlanHint }
     case "auto":
       return { label: t.modeAuto, hint: t.modeAutoHint }
+    case "bypass":
+      return { label: t.modeBypass, hint: t.modeBypassHint }
   }
+}
+
+/** The mode names a host program uses. `dontAsk` is default with a refusal wherever it would ask */
+export const WIRE_MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions", "dontAsk"] as const
+export type WireMode = (typeof WIRE_MODES)[number]
+
+/** confirm has no name of its own there; to a host it is default, which asks too */
+export function wireMode(mode: PermissionMode, dontAsk = false): WireMode {
+  switch (mode) {
+    case "confirm":
+    case "default":
+      return dontAsk ? "dontAsk" : "default"
+    case "bypass":
+      return "bypassPermissions"
+    default:
+      return mode
+  }
+}
+
+/** undefined = no such name. Whether the mode is one to offer is the caller's question (MODES) */
+export function fromWireMode(name: string): { mode: PermissionMode; dontAsk: boolean } | undefined {
+  if (!(WIRE_MODES as readonly string[]).includes(name)) return undefined
+  const wire = name as WireMode
+  if (wire === "dontAsk") return { mode: "default", dontAsk: true }
+  return { mode: wire === "bypassPermissions" ? "bypass" : wire, dontAsk: false }
 }
 
 export function isPermissionMode(value: string): value is PermissionMode {

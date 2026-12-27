@@ -72,6 +72,7 @@ export const ApplyPatchTool: ToolDef<z.infer<typeof Parameters>> = {
       const checked = await authorizePath(operation.path, ctx, "write")
       if (canonicalPath(checked) !== path) throw new Error("Patch target changed during approval; read it again")
       if (ctx.abortSignal.aborted) throw new Error("Patch aborted before writing")
+      await ctx.checkpoint?.(path)
       if (creating) {
         ensureDirSync(dirname(path))
         if (canonicalPath(checked) !== path) throw new Error("Patch target changed while creating its parent directory")

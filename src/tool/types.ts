@@ -235,6 +235,11 @@ export interface ToolContext {
    * Not wired = no store on this path.
    */
   history?(): import("../session/schema.ts").MessageWithParts[]
+  /**
+   * To be called with the absolute path right before a tool changes a file, so the change can
+   * be undone (see session/checkpoint.ts). Not wired = nothing keeps copies on this path.
+   */
+  checkpoint?(path: string): Promise<void>
   /** Push intermediate progress to the UI (never enters the model's context). */
   onProgress(text: string): void
   /** Accumulate into this call's metadata; visible to both the UI and storage. */
@@ -329,6 +334,11 @@ export interface ToolDef<Args = unknown> {
    * (read, webfetch, MCP) leave this unset so the warning isn't given twice.
    */
   outputSource?: "command"
+  /**
+   * What a model with the compact profile sees instead (ModelInfo.profile). `parameters`
+   * must accept no more than the full one does: execute() is the same.
+   */
+  compact?: { description: string; parameters?: ZodType }
   execute(args: Args, ctx: ToolContext): Promise<ToolResult>
 }
 

@@ -1074,6 +1074,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     const outcome: TurnOutcome = {}
     try {
       const result = await run.promise
+      outcome.verdict = result.verdict
       // ★ Images are sent by default (see ModelConfig.images), so a text-only endpoint
       //   fails every turn from the first image on — and its error rarely names the
       //   switch. Worded as "if" because the failure may be anything else; one extra line

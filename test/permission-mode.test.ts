@@ -11,7 +11,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { PermissionGate } from "../src/permission/gate.ts"
-import { isPermissionMode, MODES, nextMode, normalizeMode } from "../src/permission/mode.ts"
+import { fromWireMode, isPermissionMode, MODES, nextMode, normalizeMode, WIRE_MODES, wireMode } from "../src/permission/mode.ts"
 import { fromConfig } from "../src/permission/rules.ts"
 import { PermissionDeniedError } from "../src/tool/types.ts"
 
@@ -37,6 +37,21 @@ describe("Modes", () => {
     expect(MODES).not.toContain("trust")
     expect(normalizeMode("trust")).toBeUndefined()
     expect(normalizeMode("yolo")).toBeUndefined()
+  })
+
+  test("a host's names for the modes, there and back", () => {
+    for (const name of WIRE_MODES) {
+      const { mode, dontAsk } = fromWireMode(name)!
+      expect(wireMode(mode, dontAsk)).toBe(name)
+    }
+    expect(fromWireMode("bypassPermissions")).toEqual({ mode: "bypass", dontAsk: false })
+    expect(fromWireMode("dontAsk")).toEqual({ mode: "default", dontAsk: true })
+    expect([fromWireMode("confirm"), fromWireMode("yolo")]).toEqual([undefined, undefined])
+    expect(wireMode("confirm")).toBe("default")
+  })
+
+  test("★ a mode the gate doesn't know yet can't be picked: plan would allow edits", () => {
+    for (const mode of ["acceptEdits", "plan", "bypass"]) expect(normalizeMode(mode)).toBeUndefined()
   })
 
   test("a bare gate defaults to default — full permissions must be wired up explicitly by the host", () => {

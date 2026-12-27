@@ -48,6 +48,8 @@ export interface ResolvedProvider {
   replayReasoning?: boolean
   /** See ModelConfig.images in config.ts */
   images?: boolean
+  /** See ProviderConfig.local in config.ts */
+  local?: boolean
   /** `/model` candidates + their windows. See ProviderConfig.models in config.ts */
   models?: Record<string, ModelConfig>
   /** Where the key came from, shown by auth list */
@@ -113,6 +115,7 @@ export function resolveProviders(input: SetupInput = {}): ResolvedProvider[] {
       ...(declared?.limit ? { limit: declared.limit } : {}),
       ...(declared?.replayReasoning !== undefined ? { replayReasoning: declared.replayReasoning } : {}),
       ...(declared?.images !== undefined ? { images: declared.images } : {}),
+      ...(declared?.local !== undefined ? { local: declared.local } : {}),
       ...(declared?.models ? { models: declared.models } : {}),
       source,
     })

@@ -224,6 +224,22 @@ describe("config file", () => {
     expect(() => loadConfig(conf)).toThrow(/models\."a"\.limit must be/)
   })
 
+  test("a model's sampling, thinking budget, extra body and profile are kept, and checked", () => {
+    const tuned = { sampling: { temperature: 0.6, topP: 0.95, topK: 20, minP: 0, presencePenalty: 1.5 }, thinkingBudget: 2048, extraBody: { chat_template_kwargs: { enable_thinking: false } }, profile: "compact" }
+    const write = (model: unknown, provider: object = {}) => writeFileSync(conf, JSON.stringify({ providers: { x: { type: "openai-chat", ...provider, models: { a: model } } } }))
+    write(tuned, { local: true })
+    const config = loadConfig(conf)
+    expect(config.providers?.["x"]).toEqual({ type: "openai-chat", local: true, models: { a: tuned } } as any)
+    expect(resolveProviders({ config, env: {} }).find(one => one.id === "x")).toMatchObject({ local: true, models: { a: tuned } })
+    for (const [wrong, message] of [
+      [{ sampling: { temprature: 1 } }, "models.\"a\".sampling must be"], [{ sampling: { topP: "1" } }, "sampling must be"], [{ thinkingBudget: 0 }, "thinkingBudget must be"],
+      [{ extraBody: [] }, "extraBody must be"], [{ profile: "small" }, "profile must be"],
+    ] as const) {
+      write(wrong)
+      expect(() => loadConfig(conf)).toThrow(message)
+    }
+  })
+
   test("models accepts both forms; a wrong one says what it should look like", () => {
     writeFileSync(conf, JSON.stringify({ providers: { x: { type: "anthropic", models: "a" } } }))
     expect(() => loadConfig(conf)).toThrow(/models must be either/)

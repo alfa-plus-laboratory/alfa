@@ -32,7 +32,7 @@
 import { MAX_AGENT_JOBS } from "../agent/flow.ts"
 import { t, uiText } from "../i18n/index.ts"
 import { LANGUAGE_CHOICES } from "../i18n/index.ts"
-import { MODES } from "../permission/mode.ts"
+import { modeInfo, MODES } from "../permission/mode.ts"
 
 export interface CommandArg {
   value: string
@@ -138,10 +138,7 @@ export function commands(): SlashCommand[] {
       hint: t.cmdPermission,
       bareHint: t.bareCurrent,
       args: [
-        ...MODES.map((mode) => ({
-          value: mode,
-          hint: mode === "confirm" ? t.modeConfirmHint : mode === "default" ? t.modeDefaultHint : t.modeAutoHint,
-        })),
+        ...MODES.map((mode) => ({ value: mode, hint: modeInfo(mode).hint })),
         // Listed alongside the three modes because it answers the same question ("how are
         // tool calls approved"), and you can only revoke what you can see — a saved allow
         // rule with no visible way in is one you can't revoke

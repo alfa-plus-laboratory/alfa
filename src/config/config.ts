@@ -18,7 +18,7 @@ import { FLOW_WINDOW, FLOW_WINDOW_MAX, FLOW_WINDOW_MIN, isFlowWindow } from "../
 import { isLanguageChoice, LANGUAGE_CHOICES, type LanguageChoice } from "../i18n/index.ts"
 import { MODES, normalizeMode, type PermissionMode } from "../permission/mode.ts"
 import { configDir } from "../util/xdg.ts"
-import { isReasoningEffort, REASONING_EFFORTS, type ReasoningEffort } from "../llm/types.ts"
+import { isReasoningEffort, REASONING_EFFORTS, type ModelProfile, type ReasoningEffort, type Sampling } from "../llm/types.ts"
 
 /** The three built-in integration shapes. Extend this when adding a provider type. */
 export const PROVIDER_TYPES = ["anthropic", "openai-responses", "openai-chat"] as const
@@ -142,6 +142,13 @@ export interface ModelConfig {
    * toModelMessages in llm/to-model-messages.ts), so flipping it later loses nothing.
    */
   images?: boolean
+  sampling?: Sampling
+  /** Tokens the model may think per reply, where the server can limit it */
+  thinkingBudget?: number
+  /** Sent as is with every request, for what this server knows and alfa doesn't */
+  extraBody?: Record<string, unknown>
+  /** Unset = "auto": compact for a model on a local server or with a small window */
+  profile?: "auto" | ModelProfile
 }
 
 export interface ProviderConfig {
@@ -194,6 +201,8 @@ export interface ProviderConfig {
   replayReasoning?: boolean
   /** Default for this provider's models. See ModelConfig.images */
   images?: boolean
+  /** Runs on the user's own hardware. Unset = told from the address */
+  local?: boolean
 }
 
 export interface Config {
@@ -560,7 +569,7 @@ function parseProvider(path: string, id: string, value: unknown): ProviderConfig
   }
 
   const config: ProviderConfig = { type: type as ProviderType }
-  for (const key of ["disabled", "noKey"] as const) {
+  for (const key of ["disabled", "noKey", "local"] as const) {
     if (source[key] !== undefined) {
       if (typeof source[key] !== "boolean") throw new Error(`${path}: ${key} must be boolean`)
       config[key] = source[key]
@@ -652,9 +661,31 @@ function parseModels(path: string, id: string, value: unknown): Record<string, M
       if (typeof images !== "boolean") throw new Error(`${where}."${name}".images must be true or false`)
       out[name]!.images = images
     }
+    Object.assign(out[name]!, parseTuning(raw as Record<string, unknown>, `${where}."${name}"`))
   }
   return out
 }
+
+function parseTuning(source: Record<string, unknown>, where: string): Pick<ModelConfig, "sampling" | "thinkingBudget" | "extraBody" | "profile"> {
+  const { sampling, thinkingBudget, extraBody, profile } = source
+  const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
+  if (sampling !== undefined) {
+    // A misspelt name would otherwise be a setting that silently does nothing
+    if (!record(sampling) || Object.entries(sampling).some(([key, value]) => !SAMPLING_KEYS.includes(key) || typeof value !== "number" || !Number.isFinite(value))) {
+      throw new Error(`${where}.sampling must be an object with numbers for ${SAMPLING_KEYS.join(", ")}`)
+    }
+  }
+  if (thinkingBudget !== undefined && !(Number.isSafeInteger(thinkingBudget) && (thinkingBudget as number) > 0)) throw new Error(`${where}.thinkingBudget must be a positive integer`)
+  if (extraBody !== undefined && !record(extraBody)) throw new Error(`${where}.extraBody must be an object`)
+  if (profile !== undefined && profile !== "auto" && profile !== "full" && profile !== "compact") throw new Error(`${where}.profile must be "auto", "full" or "compact"`)
+  return {
+    ...(sampling !== undefined ? { sampling: sampling as Sampling } : {}),
+    ...(thinkingBudget !== undefined ? { thinkingBudget: thinkingBudget as number } : {}),
+    ...(extraBody !== undefined ? { extraBody: extraBody as Record<string, unknown> } : {}),
+    ...(profile !== undefined ? { profile } : {}),
+  }
+}
+const SAMPLING_KEYS: readonly string[] = ["temperature", "topP", "topK", "minP", "presencePenalty"] satisfies Array<keyof Sampling>
 
 function parseLimit(value: unknown, where: string): ModelLimit {
   const record = value as Record<string, unknown>
