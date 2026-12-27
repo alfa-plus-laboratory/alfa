@@ -56,7 +56,7 @@ export function loadAuth(path = authPath()): AuthStore {
     // Don't silently treat a corrupt file as "no credentials" — then the user sees
     // "no credentials" and has no way to guess the file is broken.
     // No program name: this file sits below the cli layer and can't get the name the user
-    // actually typed (see cli/program.ts), and hard-coding a name that may not exist is
+    // actually typed (see env/program.ts), and hard-coding a name that may not exist is
     // worse than leaving it out
     throw new Error(`${path} is not valid JSON. Fix it, or delete it and log in again.`)
   }

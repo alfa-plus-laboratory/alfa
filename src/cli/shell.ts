@@ -84,12 +84,12 @@ export interface ShellDeps {
   /**
    * ctrl-v: save the clipboard's image and return the text to insert (an `@path`), or
    * throw with the sentence to show. Absent = ctrl-v does nothing, as before. See
-   * saveClipboardImage in cli/attachments.ts for why it's a key and a file.
+   * saveClipboardImage in host/attachments.ts for why it's a key and a file.
    */
   pasteImage?(): Promise<string>
   /**
    * Rewrite a bracketed paste before it enters the line: a pasted `data:` image URL is
-   * saved and becomes its `@path` (see saveDataImages in cli/attachments.ts). Absent =
+   * saved and becomes its `@path` (see saveDataImages in host/attachments.ts). Absent =
    * pastes go in as they came.
    */
   pasteText?(text: string): string

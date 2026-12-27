@@ -13,11 +13,11 @@ import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import type { LLMRegistry } from "../llm/registry.ts"
 import { stream } from "../llm/stream.ts"
 import { InputCancelled, readLine, readSecret } from "./secret-input.ts"
-import { programName } from "./program.ts"
+import { programName } from "../env/program.ts"
 import { theme } from "./theme.ts"
 import { uiText } from "../i18n/index.ts"
 
-/** See cli/program.ts: the name in command examples must match what the user just typed. */
+/** See env/program.ts: the name in command examples must match what the user just typed. */
 export function authUsage(): string {
   const me = programName()
   return uiText(`Usage:

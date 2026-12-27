@@ -60,7 +60,7 @@ export class InvalidProviderTypeError extends Error {
  *               prompt
  *   checking  — the user chose "take a look first". A subagent is dispatched to read
  *               through those files and, if they are clean, turns it trusted by itself
- *               (see cli/trust.ts). Until then it is treated as untrusted
+ *               (see host/trust.ts). Until then it is treated as untrusted
  *   concerns  — the review explicitly found potential injection. Project text stays
  *               quarantined, but the finding is kept for the user and the main agent to
  *               clean up; only the user confirming the source or a clean re-check turns

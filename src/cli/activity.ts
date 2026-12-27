@@ -43,7 +43,7 @@ import type { UIEvent } from "../agent/events.ts"
 import { estimateTokens } from "../agent/context.ts"
 import { terminalText } from "./terminal-text.ts"
 import { uiText } from "../i18n/index.ts"
-import { duration } from "./render.ts"
+import { duration } from "../util/format.ts"
 import { theme } from "./theme.ts"
 
 export type Phase =

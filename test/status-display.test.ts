@@ -490,7 +490,7 @@ describe("todo in the transcript", () => {
   })
 
   test("★ a dropped plan leaves no pinned row, and no older list resurfaces from history", async () => {
-    const { latestPlan } = await import("../src/cli/plan.ts")
+    const { latestPlan } = await import("../src/agent/plan.ts")
     const todoPart = (id: string, metadata: Record<string, unknown>) =>
       ({ ...base, id, type: "tool", callID: id, tool: "todo", state: { status: "completed", input: {}, output: "", metadata, time: { start: 0, end: 1 } } }) as ToolPart
     const history = [{ info: { id: "m", role: "assistant" } as never, parts: [

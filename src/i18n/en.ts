@@ -451,7 +451,7 @@ export const en = {
   skillsProblems: (count: number) => `${count} could not be loaded:`,
   skillsCount: (count: number) => `${count} skill${count === 1 ? "" : "s"}`,
   cmdMcp: "MCP servers: what is connected, and allow the ones this project defines",
-  // ── /trust. See cli/trust.ts ──
+  // ── /trust. See host/trust.ts ──
   cmdTrust: "whether this folder's AGENTS.md / CLAUDE.md may reach the model",
   trustShowHint: "show the current state",
   trustOnHint: "trust it from now on",

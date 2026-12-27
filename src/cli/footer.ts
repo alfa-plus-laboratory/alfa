@@ -30,7 +30,7 @@
  * to the end: it's the one number that says whether the next message fits.
  */
 import { gradientGauge, rampPaint } from "./context.ts"
-import { compact } from "./render.ts"
+import { compact } from "../util/format.ts"
 import { theme } from "./theme.ts"
 import { displayWidth, elideLeft } from "./width.ts"
 

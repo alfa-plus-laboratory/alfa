@@ -26,7 +26,8 @@ import { displayWidth } from "../src/cli/width.ts"
 import { buildSystem } from "../src/prompt/system.ts"
 import type { InstructionFile } from "../src/prompt/instructions.ts"
 import type { SkillSet } from "../src/prompt/skills.ts"
-import { firstFolderReview, readVerdict, settleTrustReview, trustConcernNote, trustReadyNote, verdictDetail } from "../src/cli/trust.ts"
+import { firstFolderReview } from "../src/cli/trust.ts"
+import { readVerdict, settleTrustReview, trustConcernNote, trustReadyNote, verdictDetail } from "../src/host/trust.ts"
 
 let dir: string
 let configFile: string

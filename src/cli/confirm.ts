@@ -34,7 +34,7 @@ import type { LiveCursor } from "./live.ts"
 import { terminalText } from "./terminal-text.ts"
 import { t, uiText } from "../i18n/index.ts"
 import { joinToWidth, wrapToWidth } from "./width.ts"
-import { truncate } from "./render.ts"
+import { truncate } from "../util/format.ts"
 import { theme } from "./theme.ts"
 
 /**

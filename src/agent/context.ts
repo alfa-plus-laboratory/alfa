@@ -167,7 +167,7 @@ export interface ContextInput {
 /**
  * What one attached image is counted as. A flat figure, not its bytes: an image costs by
  * pixels, and providers scale anything big down before counting — Claude caps the long
- * edge at 1568 px, about 1.6k tokens, which is also where cli/attachments.ts shrinks to.
+ * edge at 1568 px, about 1.6k tokens, which is also where host/attachments.ts shrinks to.
  * ⚠ Estimating from the stored base64 instead would read a 3 MB screenshot as ~1M tokens
  *   and trigger compaction on the spot.
  */

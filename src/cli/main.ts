@@ -109,7 +109,8 @@ import {
   trustsProjectInstructions,
   folderConfig,
 } from "../config/folders.ts"
-import { firstFolderReview, settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyNote, trustReviewPrompt, trustSummary } from "./trust.ts"
+import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyNote, trustReviewPrompt, trustSummary } from "../host/trust.ts"
+import { firstFolderReview } from "./trust.ts"
 import { discoverMemories, renderMemories } from "../prompt/memory.ts"
 import { gitContextBlock } from "../prompt/git.ts"
 import { AGENTS_FILE, initPrompt, initScaffold } from "../prompt/init.ts"
@@ -134,7 +135,7 @@ import { createToolContext } from "../tool/context.ts"
 import { registerBuiltins } from "../tool/builtin.ts"
 import { ToolRegistry } from "../tool/registry.ts"
 import { forgetReads } from "../fs/freshness.ts"
-import { PRODUCT, programName } from "./program.ts"
+import { PRODUCT, programName } from "../env/program.ts"
 import { findProjectDirsCommand, performUninstall, runningFromSource, uninstallScope } from "./uninstall.ts"
 import { findWorkspaceRoot, homePath, workspaceLabel, type WorkspaceLabel } from "../fs/workspace.ts"
 import { configDir, dataDir, startToolOutputGC } from "../util/xdg.ts"
@@ -150,16 +151,17 @@ import { appendHistory, loadHistory, trimHistory } from "./history.ts"
 import { Keyboard, terminalGone } from "./keyboard.ts"
 import { LiveRegion } from "./live.ts"
 import { FileIndex } from "./mentions.ts"
-import { collectImages, displayPath, hasDataImage, imageReferences, saveClipboardImage, saveDataImages, type ImageProblem } from "./attachments.ts"
+import { collectImages, displayPath, hasDataImage, imageReferences, saveClipboardImage, saveDataImages, type ImageProblem } from "../host/attachments.ts"
 import { pickSession } from "./picker.ts"
-import { commandLines, compact as compactNumber, duration, firstLine, Renderer, shortenPaths, userLines, toolDetails } from "./render.ts"
+import { compact as compactNumber, duration, firstLine } from "../util/format.ts"
+import { commandLines, Renderer, shortenPaths, userLines, toolDetails } from "./render.ts"
 import { replay } from "./replay.ts"
 import { relativeTime } from "./sessions.ts"
 import { Shell } from "./shell.ts"
 import { Activity, turnReceipt } from "./activity.ts"
 import { footerLines } from "./footer.ts"
 import { pinnedRows } from "./pinned.ts"
-import { latestPlan } from "./plan.ts"
+import { latestPlan } from "../agent/plan.ts"
 import { Tips } from "./tips.ts"
 import { parseTodos, planLines, PlanNudge, type TodoItem } from "../tool/todo.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
@@ -198,7 +200,7 @@ const HANGUP_SHUTDOWN_MS = 3_000
 
 /**
  * Help is built on the fly rather than hard-coded as a constant: the name in the command
- * examples has to match the one the user just typed. See cli/program.ts — it may be
+ * examples has to match the one the user just typed. See env/program.ts — it may be
  * invoked under another name.
  */
 function usage(): string {
@@ -1457,7 +1459,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    *   a synthetic message, not a new user request.
    */
   /**
-   * Read the images the user's line refers to (see cli/attachments.ts) and say what was
+   * Read the images the user's line refers to (see host/attachments.ts) and say what was
    * attached — the line alone shows `@shot.png`, not whether shot.png got in.
    *
    * ★ A problem never blocks the turn: the text still goes, and the receipt says which
@@ -2799,7 +2801,7 @@ interface InteractiveDeps {
   claimSession(id: string): string | undefined
   /** Run this before the shutdown a signal starts: the input box restores the terminal */
   onSignal(before: () => void): void
-  /** This folder's trust piece. See cli/trust.ts */
+  /** This folder's trust piece. See host/trust.ts */
   trust: {
     state(): TrustState
     /**

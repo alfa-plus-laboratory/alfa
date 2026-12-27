@@ -9,9 +9,7 @@
  */
 import { theme } from "./theme.ts"
 import { truncateToWidth } from "./width.ts"
-import { parseTodos, type TodoItem, type TodoStatus } from "../tool/todo.ts"
-import { liveHistory } from "../agent/to-model-messages.ts"
-import type { MessageWithParts } from "../session/schema.ts"
+import type { TodoItem, TodoStatus } from "../tool/todo.ts"
 
 /** Done, in progress, not yet started */
 const MARKS: Record<TodoStatus, string> = { done: "✓", active: "▸", pending: "○" }
@@ -65,30 +63,6 @@ export function planWindow(items: readonly TodoItem[], room: number): { shown: r
   // what hasn't happened yet
   const from = Math.max(0, Math.min(center - 1, items.length - room))
   return { shown: items.slice(from, from + room), hidden: items.length - room }
-}
-
-/**
- * The plan the model currently holds: the latest completed `todo` call **in the history
- * it is sent** (liveHistory), not in the whole store.
- *
- * ★ Same cut as what the model sees. After compaction folds the last todo call away, the
- *   model no longer has that list; pinning it anyway would show progress on a plan nobody
- *   is following. When the call sits in the verbatim tail compaction keeps, it survives.
- */
-export function latestPlan(history: MessageWithParts[]): TodoItem[] {
-  const { messages } = liveHistory(history)
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const parts = messages[i]!.parts
-    for (let j = parts.length - 1; j >= 0; j--) {
-      const part = parts[j]!
-      if (part.type !== "tool" || part.tool !== "todo" || part.state.status !== "completed") continue
-      // A dropped plan is "no plan now" — scanning on would resurface the list before it
-      if (part.state.metadata["cleared"] === true) return []
-      const items = parseTodos(part.state.metadata["todos"])
-      if (items.length > 0) return items
-    }
-  }
-  return []
 }
 
 /**
