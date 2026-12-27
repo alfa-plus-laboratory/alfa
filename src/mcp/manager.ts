@@ -30,6 +30,17 @@ const log = logger("mcp")
  */
 export const MCP_SERVER_PERMISSION = "mcp-server"
 
+/**
+ * What an approval is stored under: the name and the command it was given for.
+ *
+ * ⚠ The name alone used to be enough, so whoever could change `.alfa/mcp.json` afterwards,
+ *   by a commit for instance, could have any command started. Approvals from before don't
+ *   match, and each server is asked about once more.
+ */
+export function serverApproval(entry: McpServerEntry): string {
+  return `${entry.name}@${entry.fingerprint ?? "unknown"}`
+}
+
 export type McpState =
   /** Config says enabled: false */
   | "off"

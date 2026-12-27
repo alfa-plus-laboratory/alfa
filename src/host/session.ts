@@ -51,7 +51,7 @@ import { stream } from "../llm/stream.ts"
 import { NoCredentialsError, UnknownModelError, type LLMRequest, type ModelInfo, type ModelRef, type ReasoningEffort } from "../llm/types.ts"
 import { observeUsage, type UsageRecord } from "../llm/usage.ts"
 import { loadMcpConfig, type McpServerConfig } from "../mcp/config.ts"
-import { McpManager, MCP_SERVER_PERMISSION } from "../mcp/manager.ts"
+import { McpManager, MCP_SERVER_PERMISSION, serverApproval } from "../mcp/manager.ts"
 import { loadApprovals, rememberApprovals, toRuleset } from "../permission/approvals.ts"
 import { delegatedTask, userVoice } from "../permission/auto/evidence.ts"
 import { createAutoDecider } from "../permission/auto/index.ts"
@@ -345,7 +345,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const mcp = new McpManager({
     root,
     entries: mcpConfig.servers,
-    isTrusted: (entry) => mcpTrusted.has(entry.name),
+    isTrusted: (entry) => mcpTrusted.has(serverApproval(entry)),
   })
   mcp.start()
 
@@ -1743,10 +1743,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       },
     },
     mcpApprove: (name) => {
-      if (!mcp.approve(name)) return false
+      const entry = mcpConfig.servers.find((one) => one.name === name)
+      if (!entry || !mcp.approve(name)) return false
       // ★ Persisting is this layer's job (src/mcp shouldn't know which file permissions
       //   live in). It goes the "don't ask again" way: separated per workspace, allow only
-      rememberApprovals(root, [{ permission: MCP_SERVER_PERMISSION, pattern: name, action: "allow" }])
+      mcpTrusted.add(serverApproval(entry))
+      rememberApprovals(root, [{ permission: MCP_SERVER_PERMISSION, pattern: serverApproval(entry), action: "allow" }])
       return true
     },
     ...(continued ? { continued } : {}),
