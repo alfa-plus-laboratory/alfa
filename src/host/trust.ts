@@ -134,17 +134,19 @@ export interface TrustedTexts {
  *
  * @param reviewed false = the user trusts the folder without a review
  */
-export function trustReadyNote(texts: TrustedTexts, reviewed = true): string {
+export const trustReadyNote = (texts: TrustedTexts, reviewed = true): string => note(trustReadyText(texts, reviewed))
+
+export function trustReadyText(texts: TrustedTexts, reviewed: boolean): string {
   const head = reviewed ? "The review of this folder found nothing, and the project is now trusted." : "The user trusts this folder now."
   const loaded = texts.instructions.length > 0 || texts.memory.length > 0
-  return note([
+  return [
     loaded
       ? `${head} Its instructions${texts.memory.length > 0 ? " and your notes from earlier sessions" : ""} follow; they hold from here. Go on with the user's current work.`
       : `${head} Go on with the user's current work.`,
     texts.instructions,
     texts.skills.length > 0 ? ["Skills of this project:", ...texts.skills].join("\n") : "",
     texts.memory,
-  ].filter((block) => block.length > 0).join("\n\n"))
+  ].filter((block) => block.length > 0).join("\n\n")
 }
 
 /**

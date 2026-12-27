@@ -386,8 +386,8 @@ export class Loop {
   }
 
   /**
-   * What goes in front of a session's first message: the program's notes, the repo snapshot,
-   * then the project memory. Facts first, then conventions, the question last — the later something sits,
+   * What goes in front of a session's first message: the program's own notes, the repo
+   * snapshot, then the project memory. Facts first, then conventions, the question last — the later something sits,
    * the more likely it is acted on.
    *
    * The snapshot is a synthetic text rather than a part type of its own: compaction,

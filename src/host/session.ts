@@ -57,7 +57,7 @@ import { delegatedTask, userVoice } from "../permission/auto/evidence.ts"
 import { createAutoDecider } from "../permission/auto/index.ts"
 import { createLLMClassifier } from "../permission/auto/llm.ts"
 import { PermissionGate, type PromptFn } from "../permission/gate.ts"
-import { agentflowNote, flowTotal, toldFlow, type FlowBlock } from "../prompt/agentflow.ts"
+import { agentflowChange, flowTotal, toldFlow, type FlowBlock } from "../prompt/agentflow.ts"
 import { builtinSkills } from "../prompt/builtin-skills.ts"
 import { gitContextBlock } from "../prompt/git.ts"
 import { discoverInstructions, renderInstructions } from "../prompt/instructions.ts"
@@ -90,7 +90,7 @@ import { redact } from "../util/redact.ts"
 import { configDir, dataDir, startToolOutputGC } from "../util/xdg.ts"
 import { collectImages, hasDataImage, imageReferences, saveDataImages, type ImageProblem } from "./attachments.ts"
 import { compactBetweenRounds } from "./actions.ts"
-import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyNote, trustReviewPrompt } from "./trust.ts"
+import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyText, trustReviewPrompt } from "./trust.ts"
 import { ContextTooSmallError, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
 
 /** A sentence for the user if the model's window can't hold a session at all */
@@ -420,6 +420,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     trusted: boolean
     /** Ids of the tools from outside it was built with */
     external: ReadonlySet<string>
+    /** What would stand in it by now, but was told by a note */
+    told: Map<"agentflow" | "project", string>
   }
   type Target = { spec: string; info: ModelInfo }
 
@@ -475,7 +477,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     const toolset = toolsetFor("main", model.info)
     return {
       key: assemblyKey(), toolset, flow: agentflow, trusted: trust === "trusted",
-      system: systemFor("main", model, toolset), external: new Set(externalIDs()),
+      system: systemFor("main", model, toolset), external: new Set(externalIDs()), told: new Map(),
     }
   }
   /** What the next request would carry. Before the first one of a session nothing is fixed yet */
@@ -556,6 +558,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     return [sessionNote(state, profileOf(model.info)) ?? [], pendingNotes.splice(0)].flat()
   }
 
+  /** For a compaction: it folds the notes that said these things. One entry may have several lines */
+  const standingLines = (): string[] => [
+    ...openingLines(sessionState(), profileOf(model.info)),
+    ...[...preview().told].flatMap(([what, text]) => what === "project" && trust !== "trusted" ? [] : [text]),
+  ]
+
   /** What the program wrote into this session, oldest first */
   const programTexts = (): string[] =>
     store.listAll(session.id).flatMap((entry) => entry.info.role === "user"
@@ -601,7 +609,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     told.facts = mergeTold(told.facts, now)
     if (told.flow !== agentflow) {
       told.flow = agentflow
-      injectSynthetic(agentflowNote(agentflow === false ? false : { ...flowOf(model.info, agentflow), profile }, MAX_AGENT_JOBS))
+      const text = agentflowChange(agentflow === false ? false : { ...flowOf(model.info, agentflow), profile }, MAX_AGENT_JOBS)
+      if (agentflow === settled().flow) settled().told.delete("agentflow")
+      else settled().told.set("agentflow", text)
+      injectSynthetic(note(text))
     }
     for (const one of pendingNotes.splice(0)) injectSynthetic(one)
   }
@@ -925,14 +936,20 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    * have held; one that hasn't finds it there.
    */
   const introduceProject = (reviewed: boolean): void => {
-    if (sent?.key !== assemblyKey() || loadedIn === session.id || !store.hasUserMessage(session.id)) return
+    if (sent?.key !== assemblyKey() || !store.hasUserMessage(session.id)) return
+    if (loadedIn === session.id) {
+      if (told?.facts.has("trust")) notifyTrustOutcome(note("The user trusts this folder again. Its instructions, skills and notes hold from here."))
+      return
+    }
     loadedIn = session.id
     const limits = contextLimits(model.info.limit)
-    notifyTrustOutcome(trustReadyNote({
+    const text = trustReadyText({
       instructions: renderInstructions(discoverInstructions({ cwd, root, maxFileBytes: limits.instructionBytes }).filter((one) => one.scope === "project")),
       skills: skillLines(skills.skills.filter((one) => one.origin === "project")),
       memory: projectMemory(session.id)?.text ?? "",
-    }, reviewed))
+    }, reviewed)
+    sent.told.set("project", text)
+    notifyTrustOutcome(note(text))
   }
 
   /** The report is in. Persist it, say something, flip the live variable */
@@ -1652,6 +1669,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     },
     agentflow: () => agentflow,
     flowTotal: subagentTotal,
+    standingLines,
     setAgentflow: (value) => {
       agentflow = value
       save(() => rememberAgentflow(value))

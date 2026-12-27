@@ -44,13 +44,15 @@ export function agentflowBlock({ window, total, profile, serial }: FlowBlock): s
  * the block travels in the note; in a long session a message at that moment also counts for
  * more than a change in a text the model has seen since the first request.
  */
-export function agentflowNote(flow: FlowBlock | false, usual: number): string {
+export const agentflowNote = (flow: FlowBlock | false, usual: number): string => note(agentflowChange(flow, usual))
+
+export function agentflowChange(flow: FlowBlock | false, usual: number): string {
   if (flow === false) {
-    return note(`The user switched agentflow off. Work as usual from here: at most ${usual} subagents at a time, and only where one clearly helps. Nothing that is finished needs redoing.`)
+    return `The user switched agentflow off. Work as usual from here: at most ${usual} subagents at a time, and only where one clearly helps. Nothing that is finished needs redoing.`
   }
   const task = callHint("task")
   const start = task === "`task`" ? "" : ` Start subagents with ${task}.`
-  return note(`The user switched agentflow on. It holds from here; nothing that is finished needs redoing.${start}\n\n${agentflowBlock(flow)}`)
+  return `The user switched agentflow on. It holds from here; nothing that is finished needs redoing.${start}\n\n${agentflowBlock(flow)}`
 }
 
 /** The last switch a conversation has told of, for a session taken up again. undefined = none */

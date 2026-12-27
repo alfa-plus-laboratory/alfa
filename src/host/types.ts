@@ -300,6 +300,8 @@ export interface HostSession {
   setAgentflow(value: number | false): void
   /** How many subagents may be queued or running at once while agentflow is on */
   flowTotal(): number
+  /** What notes in the conversation have told and still holds, for the text that replaces them */
+  standingLines(): string[]
   /** Self-compact when the window is nearly full. Read and written by `/compact auto` */
   autoCompact(): boolean
   setAutoCompact(value: boolean): void

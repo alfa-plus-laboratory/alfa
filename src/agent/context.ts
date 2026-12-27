@@ -210,22 +210,16 @@ function isIdeograph(code: number): boolean {
 /**
  * How much the tool definitions take.
  *
- * The schema is cached per definition — regenerating the JSON Schema every time the gauge
- * opens is wasted effort, and a name isn't enough: a small model gets a smaller schema. Descriptions are **not cached**:
- * bash's description is a lazy function that changes with the shell and the cap constants.
+ * Kept per schema object, not per tool: a small model gets a shorter schema for the same tool,
+ * and turning zod into JSON Schema on every look at the gauge is wasted effort.
  */
-const schemaCache = new WeakMap<ToolDef<any>, number>()
+const schemaCache = new WeakMap<object, number>()
 
 export function toolTokens(tools: ToolDef<any>[]): number {
   let total = 0
   for (const tool of tools) {
     const description = typeof tool.description === "function" ? tool.description() : tool.description
-    let schema = schemaCache.get(tool)
-    if (schema === undefined) {
-      schema = schemaTokens(tool)
-      schemaCache.set(tool, schema)
-    }
-    total += estimateTokens(tool.id) + estimateTokens(description) + schema + PER_TOOL_DEF
+    total += estimateTokens(tool.id) + estimateTokens(description) + schemaTokens(tool) + PER_TOOL_DEF
   }
   return total
 }
@@ -238,11 +232,17 @@ export function toolTokens(tools: ToolDef<any>[]): number {
  * while throwing would keep the whole `/context` from opening.
  */
 function schemaTokens(tool: ToolDef<any>): number {
-  try {
-    return estimateTokens(JSON.stringify(tool.rawSchema ?? z.toJSONSchema(tool.parameters as never)))
-  } catch {
-    return 120
+  const source = (tool.rawSchema ?? tool.parameters) as object
+  let tokens = schemaCache.get(source)
+  if (tokens === undefined) {
+    try {
+      tokens = estimateTokens(JSON.stringify(tool.rawSchema ?? z.toJSONSchema(tool.parameters as never)))
+    } catch {
+      tokens = 120
+    }
+    if (source && typeof source === "object") schemaCache.set(source, tokens)
   }
+  return tokens
 }
 
 // ─────────────────────────────────────────────── Slices

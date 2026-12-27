@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
+import { clearSession } from "../src/host/actions.ts"
 import type { HostOptions, HostSession } from "../src/host/types.ts"
 import { buildRegistry } from "../src/llm/setup.ts"
 import { loadConfig } from "../src/config/config.ts"
@@ -71,6 +72,40 @@ test("★ mode, agentflow, grants and trust change in the conversation, and noth
   await host.runTurn({ text: "four" })
   expect(notes(server.requests[3])).toHaveLength(notes(server.requests[2]).length)
   expectGrows(server.requests)
+})
+
+test("★ what a compaction has to say again: the notes it folds were the only place", async () => {
+  await Bun.write(`${bench.root}/AGENTS.md`, "PROJECT RULE ONE")
+  const host = await bench.open({ trust: "untrusted", mode: "bypass" })
+  await host.runTurn({ text: "one" })
+  expect(host.standingLines().join("\n")).toContain("Permission mode bypass")
+  expect(host.standingLines().join("\n")).not.toMatch(/PROJECT RULE|agentflow/i)
+  host.setAgentflow(5)
+  host.trust.set("trusted")
+  await host.runTurn({ text: "two" })
+  const now = host.standingLines().join("\n")
+  expect(now).toContain("The user switched agentflow on.")
+  expect(now).toContain("PROJECT RULE ONE")
+  expect(now).not.toContain("not trusted")
+
+  // Back to what the system prompt says: nothing is left to repeat
+  host.setAgentflow(false)
+  host.trust.set("untrusted")
+  await host.runTurn({ text: "three" })
+  expect(notes(server.requests[2]).at(-2)).toContain("The user no longer trusts this folder")
+  expect(host.standingLines().join("\n")).not.toMatch(/PROJECT RULE|agentflow/i)
+  host.trust.set("trusted")
+  await host.runTurn({ text: "four" })
+  expect(notes(server.requests[3]).at(-1)).toContain("trusts this folder again")
+  expectGrows(server.requests)
+
+  // In a new session the system prompt has it all
+  clearSession(host)
+  host.setAgentflow(5)
+  await host.runTurn({ text: "five" })
+  expect(JSON.stringify(server.requests[4].messages[0])).toContain("PROJECT RULE ONE")
+  expect(JSON.stringify(server.requests[4].messages[0])).toContain("# Agentflow is on")
+  expect(host.standingLines().join("\n")).not.toMatch(/PROJECT RULE|agentflow/i)
 })
 
 test("★ a switch during a turn is told after the tool call, not behind the final answer", async () => {
