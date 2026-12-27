@@ -30,13 +30,13 @@ export interface StubServer {
   stop(): Promise<void>
 }
 
-export function stubServer(reply: (body: any, index: number) => StubReply | Response): StubServer {
+export function stubServer(reply: (body: any, index: number) => StubReply | Response | Promise<StubReply | Response>): StubServer {
   const requests: any[] = []
   const server = Bun.serve({ port: 0, idleTimeout: 60, async fetch(request) {
     if (request.method !== "POST") return new Response("{}", { status: 404 })
     const body = await request.json()
     requests.push(body)
-    const answer = reply(body, requests.length - 1)
+    const answer = await reply(body, requests.length - 1)
     if (answer instanceof Response) return answer
     if (answer.delayMs) await Bun.sleep(answer.delayMs)
     const chunk = (choice: object, extra: object = {}) => ({ id: "stub", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: {}, finish_reason: null, ...choice }], ...extra })

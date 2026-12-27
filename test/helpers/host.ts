@@ -20,6 +20,8 @@ export interface HostBench {
   open(options?: Partial<HostOptions>, view?: Partial<HostView>): Promise<HostSession>
   /** The user's config.json as it is on disk now */
   config(): any
+  /** Merged over it, for the sessions opened from now on */
+  setConfig(more: Record<string, unknown>): void
   close(): Promise<void>
 }
 
@@ -57,6 +59,7 @@ export function hostBench(server: { url: string }, config: Record<string, unknow
       return host
     },
     config: () => JSON.parse(readFileSync(file, "utf8")),
+    setConfig(more) { writeFileSync(file, JSON.stringify({ ...this.config(), ...more })) },
     async close() {
       for (const host of opened) await host.close()
       for (const [key, value] of [["XDG_CONFIG_HOME", before.config], ["XDG_DATA_HOME", before.data]] as const) value === undefined ? delete process.env[key] : (process.env[key] = value)

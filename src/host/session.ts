@@ -550,9 +550,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
 
   /** In front of a session's first message */
   const openingNotes = (): string[] => {
-    const state = sessionState()
-    told = { session: session.id, facts: new Map(sessionFacts(state)), flow: settled().flow }
-    if (settled().trusted) loadedIn = session.id
+    const { flow, trusted } = settled(), state = sessionState()
+    told = { session: session.id, facts: new Map(sessionFacts(state)), flow }
+    if (trusted) loadedIn = session.id
     return [sessionNote(state, profileOf(model.info)) ?? [], pendingNotes.splice(0)].flat()
   }
 
@@ -561,6 +561,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     store.listAll(session.id).flatMap((entry) => entry.info.role === "user"
       ? entry.parts.flatMap((part) => (part.type === "text" && part.synthetic) || part.type === "compact" ? [part.text] : [])
       : [])
+
+  /** Assigned with the messages between agents, further down */
+  let settleChildMessages: () => void = () => {}
 
   /**
    * Say what changed since the model was last told, as a message at the end.
@@ -572,12 +575,15 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    */
   const tellChanges = (): void => {
     if (closing) return
+    settleChildMessages()
+    // The first message brings it all along
+    if (told?.session !== session.id && !store.hasUserMessage(session.id)) return
+    // Before the texts: they name tools the way this session can call them
+    settled()
     const profile = profileOf(model.info)
     const state = sessionState()
     const now = sessionFacts(state)
     if (told?.session !== session.id) {
-      // The first message brings it all along
-      if (!store.hasUserMessage(session.id)) return
       // Taken up again. What its notes say comes from another process, maybe in another mode
       const texts = programTexts()
       const facts = toldFacts(texts)
@@ -1373,7 +1379,6 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       return
     }
     if (job.signal !== undefined) return
-    settleChildMessages(job.id)
     // ★ If someone is waiting on this report, it's already been spliced into that one's
     //   brief (see opening() in subagent.ts). Insert another copy into the main
     //   conversation and the context that dispatching subagents was meant to save comes
@@ -1441,13 +1446,16 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     if (!runner.isBusy(session.id)) wake()
   }
 
-  /** The sender is done before its message was read */
-  const settleChildMessages = (id: string): void => {
-    for (const { messageID, text } of unread.get(id) ?? []) {
-      const part = store.listParts(messageID).find((one) => one.type === "text")
-      if (part?.type === "text") store.upsertPart({ ...part, text: childMessage(id, text, "It has finished since then.") })
+  settleChildMessages = () => {
+    const working = new Set(subagents.list().flatMap((job) => job.status === "exited" ? [] : [job.id]))
+    for (const [id, messages] of unread) {
+      if (working.has(id)) continue
+      for (const { messageID, text } of messages) {
+        const part = store.listParts(messageID).find((one) => one.type === "text")
+        if (part?.type === "text") store.upsertPart({ ...part, text: childMessage(id, text, "It has finished since then.") })
+      }
+      unread.delete(id)
     }
-    unread.delete(id)
   }
 
   const peerMessage = (mail: Mail): string => {

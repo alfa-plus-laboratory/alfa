@@ -691,6 +691,7 @@ export class Store {
         `INSERT INTO part (id, message_id, session_id, type, tool_call_id, tool_name, tool_status, time_created, data)
          VALUES ($id, $messageID, $sessionID, $type, $toolCallID, $toolName, $toolStatus, $timeCreated, $data)
          ON CONFLICT(id) DO UPDATE SET
+           tool_name   = excluded.tool_name,
            tool_status = excluded.tool_status,
            data        = excluded.data`,
       )

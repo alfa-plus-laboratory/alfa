@@ -14,7 +14,7 @@
  */
 import type { PermissionMode } from "../permission/mode.ts"
 import type { ModelProfile } from "../llm/types.ts"
-import { callHint } from "../tool/hint.ts"
+import { callHint, canCall } from "../tool/hint.ts"
 import { note } from "./note.ts"
 
 export interface SessionState {
@@ -59,7 +59,7 @@ function modeLine(state: SessionState): string {
       return `Permission mode acceptEdits: reading, searching and every edit in the workspace run at once. ${asks}`
     case "plan":
       return `Permission mode plan: only calls that change nothing will run, in the shell too. Read, search and think. ${
-        alone
+        alone || !canCall("exit_plan")
           ? "When you know what to do, give the plan as your answer."
           : `When you know what to do, call ${callHint("exit_plan")} with the plan; the work starts when the user approves it. If the user only asked a question, answer it.`
       }`
