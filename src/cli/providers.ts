@@ -316,8 +316,8 @@ export async function manageProviders(form: Form): Promise<string | undefined> {
   if (!provider) throw new Error(uiText("Edit this provider first to create a saved configuration.", "请先编辑该厂商以创建已保存的配置。", "先にこのプロバイダーを編集して設定を保存してください。"))
   if (action === "key-clear") {
     if (await form.ask(uiText(
-      `Type ${id} to remove its saved key (environment credentials are unaffected):`,
-      `输入 ${id} 以删除已保存的密钥（不影响环境变量中的凭据）：`,
+      `Type ${id} to remove its saved key (one in the environment stays):`,
+      `输入 ${id} 以删除已保存的密钥（不影响环境变量中的密钥）：`,
       `${id} と入力すると保存済みキーを削除します（環境変数の認証情報には影響しません）：`,
     )) !== id) return undefined
     delete auth[id]

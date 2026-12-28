@@ -38,7 +38,7 @@ ${" ".repeat(me.length + 17)}[--base-url <地址>] [--model <ID>] [--no-key] [--
   ${me} auth logout <名称>
 
 API 密钥输入时不会回显。标准输入为管道时，将从管道读取密钥。
-凭据以 0600 权限保存在用户目录中，不会写入项目。
+密钥以 0600 权限保存在用户目录中，不会写入项目。
 环境变量始终优先于已保存的值。`, `使用方法：
   ${me} auth login    [--provider <名前>] [--type anthropic|openai-responses|openai-chat]
 ${" ".repeat(me.length + 17)}[--base-url <URL>] [--model <ID>] [--no-key] [--no-verify]
@@ -105,7 +105,7 @@ async function login(options: AuthOptions): Promise<number> {
       ? uiText(" (input hidden, blank for none): ", "（输入内容不回显，不需要则留空）：", "（入力は表示されません。不要なら空欄）：")
       : uiText(" (input hidden): ", "（输入内容不回显）：", "（入力は表示されません）：")))).trim()
     if (!apiKey && !own) return fail(uiText("an API key is required", "请输入 API 密钥", "API キーを入力してください"))
-    if (/\s/.test(apiKey)) return fail(uiText("the API key contains whitespace — check for a stray copy/paste artifact", "API 密钥中包含空白字符，请检查复制内容", "API キーに空白が含まれています。貼り付け内容を確認してください"))
+    if (/\s/.test(apiKey)) return fail(uiText("the API key contains whitespace — check for a stray copy/paste artifact", "API 密钥中有空白字符，请检查粘贴的内容", "API キーに空白が含まれています。貼り付け内容を確認してください"))
 
     const model = (options.model ?? (await readLine(theme.bold(uiText("Default model ID", "默认模型 ID", "デフォルトモデル ID")) + theme.dim(uiText(" (e.g. claude-sonnet-4-5, blank to skip): ", "（例如 claude-sonnet-4-5，留空跳过）：", "（例：claude-sonnet-4-5、空欄でスキップ）："))))).trim()
 
@@ -124,7 +124,7 @@ async function login(options: AuthOptions): Promise<number> {
     out.write("\n")
     out.write(theme.green(`  ✓ ${uiText("saved", "已保存", "保存しました")} ${id}`) + theme.dim(` (${apiKey ? maskKey(apiKey) : uiText("no key", "无密钥", "キーなし")})\n`))
     out.write(theme.dim(`    ${uiText("settings", "设置", "設定")}   ${configPath()}\n`))
-    if (apiKey) out.write(theme.dim(`    ${uiText("credential", "凭据", "認証情報")} ${authPath()}  (mode 600)\n`))
+    if (apiKey) out.write(theme.dim(`    ${uiText("key     ", "密钥", "キー")}   ${authPath()}  (mode 600)\n`))
     if (model) out.write(theme.dim(`    ${uiText("default model", "默认模型", "デフォルトモデル")} ${id}/${model}\n`))
 
     warnIfShadowedByEnv(id)
@@ -166,7 +166,7 @@ async function resolveType(id: string, options: AuthOptions): Promise<ProviderTy
  *
  * Anthropic's version segment is detected by the connection test; static rules no longer
  * dictate the gateway's format here. The warning about a full `/messages` stays: that's
- * the final request URL, and the SDK appends it again.
+ * the final request URL, and alfa adds it again.
  */
 function checkBaseURL(url: string, type: ProviderType): string | undefined {
   if (!/^https?:\/\//i.test(url)) return uiText("base URL should start with http:// or https://", "Base URL 应以 http:// 或 https:// 开头", "Base URL は http:// または https:// で始めてください")
@@ -174,10 +174,10 @@ function checkBaseURL(url: string, type: ProviderType): string | undefined {
     return uiText("drop the /messages suffix — the connection test detects whether this base URL needs /v1", "请移除 /messages 后缀；连接测试会自动检测是否需要 /v1", "/messages を外してください。/v1 の要否は接続テストで判定します")
   }
   if (type === "openai-chat" && /\/chat\/completions\/?$/.test(url)) {
-    return uiText("drop the /chat/completions suffix — the SDK appends it", "请移除 /chat/completions 后缀，SDK 会自动添加", "/chat/completions を外してください。SDK が追加します")
+    return uiText("drop the /chat/completions suffix — alfa adds it", "请移除 /chat/completions 后缀，alfa 会自动添加", "/chat/completions を外してください。alfa が追加します")
   }
   if (type === "openai-responses" && /\/responses\/?$/.test(url)) {
-    return uiText("drop the /responses suffix — the SDK appends it", "请移除 /responses 后缀，SDK 会自动添加", "/responses を外してください。SDK が追加します")
+    return uiText("drop the /responses suffix — alfa adds it", "请移除 /responses 后缀，alfa 会自动添加", "/responses を外してください。alfa が追加します")
   }
   return undefined
 }
@@ -384,7 +384,7 @@ function list(): number {
   out.write("\n")
   if (config.model) out.write(theme.dim(`  ${uiText("default model", "默认模型", "デフォルトモデル")}  ${config.model}\n`))
   out.write(theme.dim(`  ${uiText("settings", "设置", "設定")}       ${configPath()}\n`))
-  out.write(theme.dim(`  ${uiText("credentials", "凭据", "認証情報")}    ${authPath()}\n`))
+  out.write(theme.dim(`  ${uiText("keys", "密钥", "認証情報")}    ${authPath()}\n`))
   if (providers.some((p) => p.source === "env")) {
     out.write(theme.dim(uiText(`\n  "env" means an environment variable is in effect and overrides the stored value.\n`, `\n  “env”表示环境变量正在生效，并覆盖已保存的值。\n`, `\n  「env」は環境変数が有効で、保存値より優先されていることを示します。\n`)))
   }
