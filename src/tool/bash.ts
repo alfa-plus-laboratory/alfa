@@ -21,7 +21,8 @@ import { sandboxShell } from "../security/sandbox.ts"
 import { authorizePath } from "../fs/guard.ts"
 import { z } from "zod"
 import { spawn } from "node:child_process"
-import { relative } from "node:path"
+import { statSync } from "node:fs"
+import { relative, resolve } from "node:path"
 import { resolveShell } from "../env/shell.ts"
 import { buildChildEnv, looksSecret } from "../env/whitelist.ts"
 import { uiText } from "../i18n/index.ts"
@@ -47,6 +48,9 @@ const DEFAULT_TIMEOUT = 120
  */
 const MAX_TIMEOUT = 1_800
 
+/** From here on a number is milliseconds. An hour in seconds is still below it: 3600 */
+const MILLISECONDS_FROM = 10_000
+
 /**
  * What the model sent, as milliseconds. The unit is seconds: `timeout: 30` used to end a
  * command after 30 ms. Many models learned a tool that takes milliseconds, so a number too
@@ -54,7 +58,16 @@ const MAX_TIMEOUT = 1_800
  */
 export function timeoutMs(value: number | undefined): number {
   if (value === undefined || !(value > 0)) return DEFAULT_TIMEOUT * 1000
-  return Math.min(value > MAX_TIMEOUT ? value : value * 1000, MAX_TIMEOUT * 1000)
+  return Math.min(value >= MILLISECONDS_FROM ? value : value * 1000, MAX_TIMEOUT * 1000)
+}
+
+/** ⚠ With what alfa made of the number: a second try with a larger one ended just as soon */
+export function timeoutNote(requested: number | undefined, how: string): string {
+  const seconds = timeoutMs(requested) / 1000
+  const misread = (requested ?? 0) >= MILLISECONDS_FROM ? ` ${requested} was read as milliseconds; the unit is seconds.` : ""
+  const next = seconds === MAX_TIMEOUT ? "No command may take longer. If it needs more time, or if it is a server or a watcher, set background to true."
+    : "If it needs more time, set timeout. If it is a server or a watcher, set background to true."
+  return `[Timed out after ${seconds} s and ${how}. Above is what it printed so far.${misread} ${next}]`
 }
 
 const Parameters = z.object({
@@ -184,7 +197,9 @@ export const BashTool: ToolDef<Args> = {
 
     // Where the command runs. `rm -rf build` executed in one directory or another is two
     // entirely different things
-    const workdir = ctx.access ? await authorizePath(args.workdir ?? ctx.cwd, ctx, "read") : args.workdir ?? ctx.cwd
+    const workdir = ctx.access ? await authorizePath(args.workdir ?? ctx.cwd, ctx, "read") : resolve(ctx.cwd, args.workdir ?? "")
+    // Otherwise the system says that there is no /bin/bash
+    if (!statSync(workdir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Nothing ran: there is no folder ${args.workdir ?? workdir}. ${args.workdir ? "Look for the right one with glob, or leave workdir out to run in the workspace." : "The workspace is gone, so tell the user."}`)
     await ctx.ask({
       permission: "bash",
       patterns,
@@ -339,7 +354,7 @@ export const BashTool: ToolDef<Args> = {
     const notes: string[] = []
     if (outcome.kind === "timeout") {
       const how = killed?.stopped ? "was stopped" : `could not be stopped (${killed?.detail ?? "no reason known"})`
-      notes.push(`[Timed out after ${timeout / 1000} s and ${how}. Above is what it printed so far. If it needs more time, set timeout. If it is a server or a watcher, set background to true.]`)
+      notes.push(timeoutNote(args.timeout, how))
     }
     if (outcome.kind === "abort") notes.push(`[The user stopped this command. Part of its work may be done.${killed?.stopped ? "" : ` It could not be ended: ${killed?.detail ?? "no reason known"}.`}]`)
     if (job) notes.push(`[A process that this command started is still running. It is now background job ${job}: read or stop it with ${callHint("job")}.]`)

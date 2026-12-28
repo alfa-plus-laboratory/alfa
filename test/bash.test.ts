@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
-import { BashTool, timeoutMs } from "../src/tool/bash.ts"
+import { BashTool, timeoutMs, timeoutNote } from "../src/tool/bash.ts"
 import { MAX_BYTES, MAX_LINES, OutputCollector } from "../src/tool/bash/output.ts"
 import { createToolContext } from "../src/tool/context.ts"
 import type { AskInput } from "../src/tool/types.ts"
@@ -107,9 +107,18 @@ describe("bash tool", () => {
   // nothing about what happens: the command gets the longest time there is
   test("a timeout is in seconds, and one that can only be milliseconds is read as those", () => {
     expect([undefined, 0, 30, 1_800].map(timeoutMs)).toEqual([120_000, 120_000, 30_000, 1_800_000])
-    expect([60_000, 9_999_999_999].map(timeoutMs)).toEqual([60_000, 1_800_000])
+    // An hour in seconds was read as 3.6 of them, and the command stopped before it had begun
+    expect([3_600, 7_200, 60_000, 9_999_999_999].map(timeoutMs)).toEqual([1_800_000, 1_800_000, 60_000, 1_800_000])
+    expect(timeoutNote(10_800, "was stopped")).toBe("[Timed out after 10.8 s and was stopped. Above is what it printed so far. 10800 was read as milliseconds; the unit is seconds. If it needs more time, set timeout. If it is a server or a watcher, set background to true.]")
+    expect(timeoutNote(3_600, "was stopped")).toContain("No command may take longer. If it needs more time, or if it is a server or a watcher, set background to true.]")
     expect(BashTool.parameters.safeParse({ command: "echo hi", timeout: 9_999_999_999 }).success).toBe(true)
     expect(BashTool.parameters.safeParse({ command: "echo hi", timeout: -1 }).success).toBe(false)
+  })
+
+  test("★ a folder that isn't there is named, not the shell", async () => {
+    for (const over of [{}, { background: true }]) {
+      await expect(BashTool.execute({ command: "echo hi", workdir: "packages/nowhere", ...over }, ctx())).rejects.toThrow("Nothing ran: there is no folder packages/nowhere. Look for the right one with glob, or leave workdir out to run in the workspace.")
+    }
   })
 
   test("abort: output produced so far is kept as well", async () => {
