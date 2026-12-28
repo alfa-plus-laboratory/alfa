@@ -11,6 +11,7 @@ import { homedir } from "node:os"
 import { loadAuth, removeCredential, setCredential } from "../config/auth.ts"
 import { loadConfig, saveConfig, type Config, type ModelConfig, type ModelLimit, type ProviderConfig, type ProviderType } from "../config/config.ts"
 import { MIN_CONTEXT } from "../agent/limits.ts"
+import { setReader } from "../env/reader.ts"
 import { uiText } from "../i18n/index.ts"
 import { DiscoverError, discoverEndpoint, type DiscoveredEndpoint } from "../llm/discover.ts"
 import { isLocalEndpoint } from "../llm/endpoint.ts"
@@ -62,6 +63,7 @@ export async function hostCommand(argv: readonly string[], version: string): Pro
     process.stderr.write(`Usage: alfa host <${Object.keys(OPS).join("|")}>   (arguments as JSON on stdin)\n`)
     return 2
   }
+  setReader("program")
   let answer: { ok: true; data: unknown } | { ok: false; error: string }
   try {
     answer = { ok: true, data: await op(await readArgs(), version) }

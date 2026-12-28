@@ -103,6 +103,11 @@ describe("probe", () => {
     expect(data).toMatchObject({ installed: true, configured: false, error: expect.stringMatching(/^config_unparseable: /) })
   })
 
+  test("a model without its key is named, without a command for a shell the host's user may not have", async () => {
+    const { data } = await home({ model: "far/m", providers: { far: { type: "openai-chat", baseURL: "https://far.invalid/v1", models: { m: {} } } } }).op("probe")
+    expect(data).toMatchObject({ configured: false, model: "far/m", error: 'No API key for provider "far".' })
+  })
+
   test("★ the window the server runs with counts, whether it has more or less since, and a server that is off doesn't undo the setup", async () => {
     const server = serve(llamaCpp(32_768)), bench = home()
     await bench.op("configure", { provider: { id: "desk", base_url: `${server.url}/v1`, no_key: true }, model: "small" })
