@@ -335,6 +335,8 @@ describe.skipIf(process.platform === "win32")("what a patch shows", () => {
     const shows = [
       "git log -p HEAD:src/a.ts..HEAD", "git show HEAD~2:src/a.ts..HEAD~2", "git diff HEAD:.env..HEAD:src/a.ts", "git diff HEAD~2:..HEAD:", "git diff HEAD~2: HEAD:", "git diff HEAD~2:src..HEAD:src", "git show HEAD:src/a.ts..", "git diff HEAD:src/a.ts src/a.ts", "git log HEAD:src", "git show HEAD:src/a.ts:src/a.ts", "git show --all HEAD:src/a.ts", "git show HEAD:src/a.ts HEAD~2", "git show --stat 'HEAD@{2020-01-01 10:00}:.env'",
       `git diff ${key}..${code}`, `git diff ${key}...${code}`, `git diff ${code}..${key.slice(0, 8)}`, `git diff ${key} ${code}`, `git show ${key}`, `git show -s ${key}`, `git show --stat ${key} HEAD`, `git diff ${tree}..HEAD`, `git diff ${tree}`, `git log -p ${key}..HEAD`,
+      // One side that is no commit, or that git doesn't know
+      `git log -p ${tree}..HEAD`, `git show HEAD~2...${tree}`, "git log -p nowhere..HEAD",
     ]
     expect(lines(...shows)).toEqual(shows.map((line) => [line, undefined]))
     const fine = ["git diff HEAD~2..HEAD", "git diff HEAD~2...HEAD -- src", "git log -p HEAD~2..HEAD", "git log -p HEAD~1..", "git log --oneline HEAD~2..HEAD", "git diff --name-only HEAD~2..HEAD", "git show HEAD~1:src/a.ts", "cd src && git show HEAD:./a.ts"]
