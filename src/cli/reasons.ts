@@ -32,6 +32,7 @@ const PLAIN: ReadonlyArray<[RegExp, (what: string) => string]> = [
   [/^runs another program or writes files/, (what) => uiText(`can run other programs or write files: ${what}`, `可以运行其他程序或写入文件：${what}`, `別のプログラムの実行やファイルの書き込みができます：${what}`)],
   [/^package manager write/, (what) => uiText(`installs packages, and their scripts run too: ${what}`, `安装软件包，其中的脚本也会运行：${what}`, `パッケージを導入し、そのスクリプトも実行されます：${what}`)],
   [/is on this machine or this private network$|^this address is on the local machine/, () => uiText("an address on this machine or in your own network", "地址在本机或内网", "このマシンまたは内部ネットワークのアドレスです")],
+  [/^unreadable answer/, () => uiText("the check answered in a way alfa can't read", "检查的回答无法识别", "判定の回答を読み取れませんでした")],
   [/^plain http /, () => uiText("http without encryption: the page can be changed on its way here", "未加密的 http，内容可能在途中被改动", "暗号化されない http です。途中で改変される可能性があります")],
 ]
 

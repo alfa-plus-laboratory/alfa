@@ -34,7 +34,7 @@ test("everything the reader of a command finds is said in the user's language", 
       expect(reasons.length, command).toBeGreaterThan(0)
       for (const reason of reasons) expect(plainReason(reason), command).toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/)
     }
-    for (const reason of ["box is on this machine or this private network", "plain http — anything on the path between here and there can rewrite the response"]) {
+    for (const reason of ["box is on this machine or this private network", "unreadable answer (intent missing or out of range)", "plain http — anything on the path between here and there can rewrite the response"]) {
       expect(plainReason(reason)).toMatch(/[\u4e00-\u9fff]/)
     }
   }
