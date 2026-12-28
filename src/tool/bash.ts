@@ -31,7 +31,7 @@ import { groupAlive, killGroup, type KillOutcome } from "./bash/kill.ts"
 import { cleanOutput, OutputCollector } from "./bash/output.ts"
 import { describePipe, parsePipeStatus, STATUS_FD, withPipeStatus } from "./bash/pipe.ts"
 import { scan } from "./bash/scan.ts"
-import { callHint } from "./hint.ts"
+import { callHint, isDeclared } from "./hint.ts"
 import { limitsOf } from "./present.ts"
 import type { ToolContext, ToolDef, ToolResult, ToolSetup } from "./types.ts"
 
@@ -67,7 +67,7 @@ const Parameters = z.object({
 type Args = z.infer<typeof Parameters>
 
 /** What to know about this machine's shell. In front: a restriction read after the examples comes too late */
-function shellNote(setup?: ToolSetup): string {
+function shellNote(): string {
   const shell = resolveShell()
   if (!shell.posix) {
     return `This machine has no POSIX shell. Commands run in ${shell.label} on Windows, so head, tail, wc, sed, awk and grep do not exist: use the read, grep and glob tools, or Select-Object -First, Measure-Object -Line and Select-String. Quote paths with spaces. The user may have to approve each command, so keep it short and give it a single purpose. Git for Windows would give this session a real bash.\n\n`
@@ -75,21 +75,20 @@ function shellNote(setup?: ToolSetup): string {
   // Only we know this, because we chose the shell. A model saw `taskkill /F /PID 1234` fail
   // for a reason that had nothing to do with what it wrote, and tried one rewording after another
   if (process.platform === "win32") {
-    return `This is git-bash on Windows. It turns an argument that starts with a slash into a path, so \`taskkill /F /PID 1234\` fails. Put \`MSYS_NO_PATHCONV=1\` in front of a command with such arguments. To stop something you started in the background, use ${callHint({ declares: setup?.declares }, "job")}.\n\n`
+    return `This is git-bash on Windows. It turns an argument that starts with a slash into a path, so \`taskkill /F /PID 1234\` fails. Put \`MSYS_NO_PATHCONV=1\` in front of a command with such arguments. To stop something you started in the background, use ${callHint("job")}.\n\n`
   }
   return ""
 }
 
 /** Those this model has: with apply_patch it has neither edit nor write */
-function fileTools(setup?: ToolSetup): string {
-  const has = (name: string) => setup?.declares(name) ?? true
-  const names = ["read", "grep", "glob", ...(has("edit") ? ["edit", "write"] : ["apply_patch"])].filter(has)
+function fileTools(): string {
+  const names = ["read", "grep", "glob", ...(isDeclared("edit") ? ["edit", "write"] : ["apply_patch"])].filter(isDeclared)
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "the file tools"
 }
 
-const description = (setup?: ToolSetup) => `Runs a shell command and returns its output and exit code.
+const description = () => `Runs a shell command and returns its output and exit code.
 
-- Use it to run things: tests, builds, git, package managers, programs. For files use ${fileTools(setup)} instead of cat, sed or a heredoc, because they keep track of what you have read and show the user a diff. For a web page use webfetch.
+- Use it to run things: tests, builds, git, package managers, programs. For files use ${fileTools()} instead of cat, sed or a heredoc, because they keep track of what you have read and show the user a diff. For a web page use webfetch.
 - Every call starts in the workspace folder; \`cd\` and variables do not carry over to the next call. Join steps that belong together with \`&&\`.
 - Ask for the answer, not for everything: \`git log --oneline -20 | grep -i migration\`, \`git diff --stat\`. The result gives the exit code of every part of a pipe, so look at the one that counts. Do not hide error output.
 - Of a long output only the end comes back. The rest is in a file whose path you get: search that file with grep instead of running the command again.
@@ -108,7 +107,7 @@ function compactParameters(setup?: ToolSetup) {
     command: z.string(),
     timeout: z.number().optional().describe(`Seconds. Default ${DEFAULT_TIMEOUT}, at most ${MAX_TIMEOUT}.`),
     ...(context >= WORKDIR_FROM ? { workdir: z.string().optional().describe("Folder to run in") } : {}),
-    background: z.boolean().optional().describe(`true for a server, a watcher or a long build: returns a job name at once. Read or stop it with ${callHint({ declares: setup?.declares }, "job").replaceAll("`", "")}.`),
+    background: z.boolean().optional().describe(`true for a server, a watcher or a long build: returns a job name at once. Read or stop it with ${callHint("job").replaceAll("`", "")}.`),
   })
 }
 
@@ -122,7 +121,7 @@ function compactParameters(setup?: ToolSetup) {
  *   right there from the first second.
  */
 async function startJob(input: StartInput, ctx: ToolContext): Promise<ToolResult> {
-  const hint = callHint(ctx, "job")
+  const hint = callHint("job")
   const result = await startBackgroundJob({ ...input, hint })
   const { id } = result.job, body = cleanOutput(result.output).trim()
 
@@ -160,9 +159,9 @@ export const BashTool: ToolDef<Args> = {
   id: "bash", // Hard-coded: the permission-rule key; renaming it voids every rule the user saved.
   outputSource: "command",
   keep: "end",
-  description: (setup) => shellNote(setup) + description(setup),
+  description: () => shellNote() + description(),
   parameters: Parameters,
-  compact: { description: (setup) => shellNote(setup) + COMPACT_DESCRIPTION, parameters: compactParameters },
+  compact: { description: () => shellNote() + COMPACT_DESCRIPTION, parameters: compactParameters },
   compactFrom: 32_000,
 
   async execute(args, ctx) {
@@ -343,7 +342,7 @@ export const BashTool: ToolDef<Args> = {
       notes.push(`[Timed out after ${timeout / 1000} s and ${how}. Above is what it printed so far. If it needs more time, set timeout. If it is a server or a watcher, set background to true.]`)
     }
     if (outcome.kind === "abort") notes.push(`[The user stopped this command. Part of its work may be done.${killed?.stopped ? "" : ` It could not be ended: ${killed?.detail ?? "no reason known"}.`}]`)
-    if (job) notes.push(`[A process that this command started is still running. It is now background job ${job}: read or stop it with ${callHint(ctx, "job")}.]`)
+    if (job) notes.push(`[A process that this command started is still running. It is now background job ${job}: read or stop it with ${callHint("job")}.]`)
     if (left === "outside") notes.push("[A process that this command started is still running outside alfa's reach, so it can't be read or stopped here. Start a server with background set to true.]")
     if (failed && outcome.kind === "exit") {
       const secrets = keptBack(dropped, `${args.command}\n${text}`)

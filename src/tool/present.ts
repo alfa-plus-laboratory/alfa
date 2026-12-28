@@ -11,8 +11,8 @@ import { z, type ZodType } from "zod"
 import { contextLimits, type ContextLimits } from "../agent/limits.ts"
 import type { ToolContext, ToolDef, ToolSetup, ToolText, ToolTexts } from "./types.ts"
 
-/** A large window, and every tool in the list: what holds where nobody says otherwise */
-const DEFAULT_SETUP: ToolSetup = { limits: contextLimits({ context: 200_000, output: 32_000 }), declares: () => true }
+/** A large window: what holds where nobody says otherwise */
+const DEFAULT_SETUP: ToolSetup = { limits: contextLimits({ context: 200_000, output: 32_000 }) }
 
 export function limitsOf(ctx: Pick<ToolContext, "limits">): ContextLimits {
   return ctx.limits ?? DEFAULT_SETUP.limits
@@ -24,7 +24,7 @@ export interface Presentation extends Partial<ToolSetup> {
 }
 
 export function presentTool<Args>(def: ToolDef<Args>, options: Presentation = {}): ToolDef<Args> {
-  const setup: ToolSetup = { limits: options.limits ?? DEFAULT_SETUP.limits, declares: options.declares ?? DEFAULT_SETUP.declares }
+  const setup: ToolSetup = { limits: options.limits ?? DEFAULT_SETUP.limits }
   const role: ToolTexts & { compact?: ToolTexts } = (options.subagent ? def.subagent : undefined) ?? def
   const texts = (options.profile === "compact" ? role.compact : undefined) ?? role
   const shown = typeof texts.parameters === "function" ? texts.parameters(setup) : texts.parameters

@@ -102,7 +102,7 @@ const sorted = (tools: readonly ToolDef<any>[]): ToolDef<any>[] => tools.toSorte
 /** The tool as this agent sees it, and with this agent's names in the texts it returns */
 function show(tool: ToolDef<any>, { info, role }: ToolsetInput, reach: Reach): ToolDef<any> {
   const compact = info.profile === "compact"
-  const setup = { limits: contextLimits(info.limit), declares: (id: string) => reach.declared.has(id) }
+  const setup = { limits: contextLimits(info.limit) }
   const face = withReach(reach, () => presentTool(tool, { profile: compact ? "compact" : "full", subagent: role === "subagent", ...setup }))
   return {
     ...face,

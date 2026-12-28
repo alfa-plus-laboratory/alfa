@@ -47,11 +47,6 @@ describe("callHint", () => {
     expect(callHint("job")).toBe("`job`")
     expect(await inside).toBe("`job` in more_tools")
   })
-
-  test("the context of a running tool knows best", () => {
-    expect(callHint({ declares: (id) => id === "read" }, "job")).toBe("`job` in more_tools")
-    expect(callHint({ declares: () => true }, "job")).toBe("`job`")
-  })
 })
 
 describe("session note", () => {

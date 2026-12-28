@@ -150,15 +150,15 @@ describe("texts and schemas", () => {
   test("★ a tool's texts and errors name the tools of the agent that reads them", async () => {
     const bash = tool("bash", {
       description: () => `Long ones: ${callHint("job")}.`,
-      execute: async (_input, context) => ({ output: `${callHint("job")} ${context.limits?.bash.lines} ${context.declares?.("job")}`, metadata: { truncated: false } }),
+      execute: async (_input, context) => ({ output: `${callHint("job")} ${context.limits?.bash.lines}`, metadata: { truncated: false } }),
     })
     const builtin = [bash, tool("job")], info = (context: number) => ({ limit: { context, output: 4_000 }, profile: "compact" as const })
     setMainReach({ declared: new Set(["job"]), deferred: new Set() })
     const set = selectTools({ builtin, info: info(32_768), role: "subagent" }), shown = set.declared.find((one) => one.id === "bash")!
     expect(shown.description).toBe("Long ones: `job` in more_tools.")
-    expect((await shown.execute({}, ctx)).output).toBe("`job` in more_tools 150 false")
+    expect((await shown.execute({}, ctx)).output).toBe("`job` in more_tools 150")
     const large = selectTools({ builtin, info: info(131_072), role: "main" }).declared.find((one) => one.id === "bash")!
-    expect((await large.execute({}, ctx)).output).toBe("`job` 600 true")
+    expect((await large.execute({}, ctx)).output).toBe("`job` 600")
   })
 })
 

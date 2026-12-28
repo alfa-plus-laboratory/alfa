@@ -36,20 +36,16 @@ export function canCall(name: string): boolean {
   return reach === undefined || reach.declared.has(name) || reach.deferred.has(name)
 }
 
-/**
- * `job`, or `job` in more_tools, or with the arguments of the call to make.
- *
- * @param ctx the context of the running tool, where there is one
- */
-export function callHint(name: string, args?: Record<string, unknown>): string
-export function callHint(ctx: Declares, name: string, args?: Record<string, unknown>): string
-export function callHint(...given: [string, Record<string, unknown>?] | [Declares, string, Record<string, unknown>?]): string {
-  const [ctx, name, args] = typeof given[0] === "string" ? [{}, given[0], given[1] as Record<string, unknown> | undefined] as const : [given[0], given[1] as string, given[2]] as const
+/** Whether it is in the tool list itself. Without a session, everything counts as there */
+export function isDeclared(name: string): boolean {
   const reach = current()
-  const declared = ctx.declares?.(name) ?? (reach === undefined || reach.declared.has(name) || !reach.deferred.has(name))
-  if (args === undefined) return declared ? `\`${name}\`` : `\`${name}\` in more_tools`
-  const json = JSON.stringify(args)
-  return declared ? `\`${name}\` with ${json}` : `more_tools with name ${name} and arguments ${json}`
+  return reach === undefined || reach.declared.has(name)
 }
 
-type Declares = { declares?(id: string): boolean }
+/** `job`, or `job` in more_tools, or with the arguments of the call to make */
+export function callHint(name: string, args?: Record<string, unknown>): string {
+  const direct = isDeclared(name) || !canCall(name)
+  if (args === undefined) return direct ? `\`${name}\`` : `\`${name}\` in more_tools`
+  const json = JSON.stringify(args)
+  return direct ? `\`${name}\` with ${json}` : `more_tools with name ${name} and arguments ${json}`
+}

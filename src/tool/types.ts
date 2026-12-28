@@ -262,11 +262,6 @@ export interface ToolContext {
   checkpoint?(path: string): Promise<void>
   /** What the model's window allows. Absent = the numbers of a large window; read it through limitsOf */
   limits?: ContextLimits
-  /**
-   * Whether the model has this tool in its list. false = it reaches it through more_tools.
-   * Absent = every tool is in the list. Texts that name a tool go through callHint
-   */
-  declares?(id: string): boolean
   /** Push intermediate progress to the UI (never enters the model's context). */
   onProgress(text: string): void
   /** Accumulate into this call's metadata; visible to both the UI and storage. */
@@ -333,11 +328,9 @@ export interface ToolResult {
  */
 export interface ToolSetup {
   limits: ContextLimits
-  /** See ToolContext.declares */
-  declares(id: string): boolean
 }
 
-/** Fixed, or rendered for the model. Without a setup: a large window, every tool declared */
+/** Fixed, or rendered for the model. Without a setup: a large window */
 export type ToolText = string | ((setup?: ToolSetup) => string)
 
 /** The texts of a tool. Who gets which is decided in tool/present.ts */

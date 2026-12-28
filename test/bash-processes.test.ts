@@ -15,6 +15,7 @@ import { cleanOutput } from "../src/tool/bash/output.ts"
 import { describePipe, parsePipeStatus, withPipeStatus } from "../src/tool/bash/pipe.ts"
 import { scan } from "../src/tool/bash/scan.ts"
 import { JobTool } from "../src/tool/job.ts"
+import { withReach } from "../src/tool/hint.ts"
 import type { ToolContext } from "../src/tool/types.ts"
 import { failure, workspace, type Workspace } from "./helpers/tool.ts"
 
@@ -179,7 +180,7 @@ describe("background", () => {
   })
 
   test("started, and how to go on, in the words this model can use", async () => {
-    const result = await bash("sleep 20", { background: true }, { declares: () => false })
+    const result = await withReach({ declared: new Set(["bash"]), deferred: new Set(["job"]) }, () => bash("sleep 20", { background: true }))
     expect(result.output).toBe("Started background job sleep. Read its output with `job` in more_tools, action output, id sleep, wait 10. Stop it with action kill when you no longer need it.")
   })
 

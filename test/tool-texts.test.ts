@@ -3,13 +3,14 @@ import { describe, expect, test } from "bun:test"
 import { z } from "zod"
 import { contextLimits } from "../src/agent/limits.ts"
 import { registerBuiltins } from "../src/tool/builtin.ts"
-import { callHint } from "../src/tool/hint.ts"
+import { withReach, type Reach } from "../src/tool/hint.ts"
 import { presentTool, type Presentation } from "../src/tool/present.ts"
 import { ToolRegistry } from "../src/tool/registry.ts"
 import type { ToolDef } from "../src/tool/types.ts"
 
 const tools = registerBuiltins(new ToolRegistry()).list()
 const limits = (context: number) => contextLimits({ context, output: 8_000 })
+const reach = (declared: string[], deferred: string[] = []): Reach => ({ declared: new Set(declared), deferred: new Set(deferred) })
 type Schema = { properties: Record<string, { description?: string; type?: string }>; required?: string[] }
 const schema = (tool: ToolDef<any>) => (tool.rawSchema ?? z.toJSONSchema(tool.parameters, { io: "input" })) as Schema
 const shown = (id: string, options: Presentation = {}) => {
@@ -55,18 +56,16 @@ describe("texts that depend on the session", () => {
   })
 
   test("★ a tool is named the way the model can reach it", () => {
-    const background = (declares: boolean) => shown("bash", { profile: "compact", declares: () => declares }).schema.properties["background"]!.description
+    const background = (declared: boolean) => withReach(reach(declared ? ["job"] : [], ["job"]), () => shown("bash", { profile: "compact" })).schema.properties["background"]!.description
     expect(background(true)).toEndWith("Read or stop it with job.")
     expect(background(false)).toEndWith("Read or stop it with job in more_tools.")
-    expect(callHint({ declares: () => false }, "job")).toBe("`job` in more_tools")
-    expect(callHint({}, "job")).toBe("`job`")
   })
 
   test("a model that changes files with apply_patch isn't sent to edit", () => {
-    const codex = { declares: (id: string) => id !== "edit" && id !== "write" }
+    const codex = <T>(run: () => T) => withReach(reach(["read", "grep", "glob", "apply_patch"]), run)
     expect(shown("bash").description).toContain("For files use read, grep, glob, edit and write instead of cat")
-    expect(shown("bash", codex).description).toContain("For files use read, grep, glob and apply_patch instead of cat")
-    expect(shown("read", codex).description).not.toContain("`edit`")
+    expect(codex(() => shown("bash")).description).toContain("For files use read, grep, glob and apply_patch instead of cat")
+    expect(codex(() => shown("read")).description).not.toContain("`edit`")
   })
 
   test("a folder to run in is only offered where there is room for it, and always obeyed", () => {
