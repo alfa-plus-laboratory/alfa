@@ -13,6 +13,7 @@ import { loadConfig, saveConfig, type ProviderConfig } from "../config/config.ts
 import { loadAuth, saveAuth } from "../config/auth.ts"
 import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import { discoverModels } from "../llm/discover.ts"
+import { isLocalEndpoint, isPrivateAddress } from "../llm/endpoint.ts"
 import { PROVIDER_TEMPLATES } from "../llm/templates.ts"
 import { verifyConfiguredModel, verifyModel, type VerifyOutput } from "./auth.ts"
 import { choose, section, type Choice, type Form } from "./form.ts"
@@ -90,8 +91,7 @@ ${provider.baseURL}`)
     }
     if (stage === 3) {
       section(form, 3, 5, tr("API credentials", "API 凭据", "API 認証情報"), tr("Input is hidden. Keys are stored separately from ordinary settings.", "输入不会回显。密钥单独存储，不进入普通配置。", "入力は非表示。キーは設定とは別に保存されます。"))
-      const local = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(provider.baseURL!).hostname)
-      const noKey = local && await choose(form, tr("Local authentication", "本地端点认证", "ローカル認証"), [
+      const noKey = isPrivateAddress(provider.baseURL!) && await choose(form, tr("Local authentication", "本地端点认证", "ローカル認証"), [
         { value: "none", label: tr("No API key needed", "不需要 API 密钥", "API キー不要") },
         { value: "key", label: tr("Use an API key", "使用 API 密钥", "API キーを使用") },
       ], provider.noKey ? "none" : "key") === "none"
@@ -108,10 +108,10 @@ ${provider.baseURL}`)
     const auth = { ...oldAuth }
     if (apiKey && !provider.noKey) auth[id] = { apiKey }; else delete auth[id]
     const effective = resolveProviders({ config, auth }).find(p => p.id === id)!
-    if (provider.noKey && !["localhost", "127.0.0.1", "[::1]"].includes(new URL(effective.baseURL!).hostname)) throw new Error(tr(
-      "An environment override moved a no-key endpoint away from loopback. Check ALFA_BASE_URL_<NAME>.",
-      "环境变量把免密端点改到了非本机地址。请检查 ALFA_BASE_URL_<NAME>。",
-      "環境変数により、キー不要の接続先がループバック以外へ変更されています。ALFA_BASE_URL_<NAME> を確認してください。",
+    if (provider.noKey && !isPrivateAddress(effective.baseURL!)) throw new Error(tr(
+      "An environment override moved a no-key endpoint out of your own network. Check ALFA_BASE_URL_<NAME>.",
+      "环境变量把免密端点改到了内网以外的地址。请检查 ALFA_BASE_URL_<NAME>。",
+      "環境変数により、キー不要の接続先が内部ネットワーク以外へ変更されています。ALFA_BASE_URL_<NAME> を確認してください。",
     ))
     if (stage === 4) {
       section(form, 4, 5, tr("Choose a model", "选择模型", "モデルを選択"), tr("Use the exact model ID available to your account.", "填写你的账号 / 套餐可用的精确模型 ID。", "アカウントで利用可能な正確なモデル ID を指定。"))
@@ -126,11 +126,14 @@ ${provider.baseURL}`)
       model = selected === "__manual" ? (await form.ask(tr(`Model ID${model ? ` [${model}]` : ""}`, `模型 ID${model ? ` [${model}]` : ""}`, `モデル ID${model ? ` [${model}]` : ""}`))).trim() || model : selected
       if (!model) { form.say(tr("A model ID is required.", "模型 ID 不能为空。", "モデル ID が必要です。")); continue }
       const currentRecord = provider.models?.[model] ?? {}
-      const effectiveLimit = buildRegistry({
+      const registry = buildRegistry({
         config: { ...config, providers: { ...config.providers, [id]: { ...provider, models: { ...provider.models, [model]: currentRecord } } } },
         auth,
         env: process.env,
-      }).resolve(`${id}/${model}`).info.limit
+      })
+      // A server of the user's own says how large its window is; without that the form shows a guess
+      if (isLocalEndpoint(provider)) await registry.probe(`${id}/${model}`)
+      const effectiveLimit = registry.resolve(`${id}/${model}`).info.limit
       const window = (await form.ask(tr(
         `Context window tokens [${effectiveLimit.context}]`,
         `最大上下文 token 数 [${effectiveLimit.context}]`,

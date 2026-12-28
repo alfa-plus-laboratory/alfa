@@ -10,6 +10,7 @@ import { loadAuth } from "../src/config/auth.ts"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { LLAMA_MODELS, LLAMA_PROPS, modelServer } from "./helpers/model-server.ts"
 test("named endpoint source, disabled state and keyless local models are each preserved", () => {
   const config = { providers: { local: { type:"openai-chat" as const, baseURL:"http://127.0.0.1:11434/v1", noKey:true, models:{ enabled:{}, disabled:{disabled:true} } }, off:{type:"anthropic" as const,disabled:true} } }
   expect(resolveProviders({config,env:{}}).some(p=>p.id==="off")).toBe(false)
@@ -58,6 +59,31 @@ test("a failed connection test saves no provider or credentials, and the error d
   }
 })
 
+
+test("a model server on another machine of the network can be set up without a key, a public one can't", async () => {
+  const asked = async (address: string): Promise<string[]> => {
+    const answers = ["fixture", address], choices = ["custom", "openai-chat"]
+    let offered: string[] = []
+    await configureProvider({
+      choose: async (_label, options) => { if (choices.length) return choices.shift()!; offered = options.map(option => option.value); throw new Error("stop") },
+      ask: async () => { if (answers.length) return answers.shift()!; throw new Error("stop") }, say() {},
+    }).catch(() => {})
+    return offered
+  }
+  expect(await asked("http://10.0.0.5:8080/v1")).toEqual(["none", "key"])
+  expect(await asked("http://gpu.lan:8080/v1")).toEqual(["none", "key"])
+  expect(await asked("https://models.example.com/v1")).toEqual([])
+})
+
+test("the window offered for a server of one's own is the one it runs with", async () => {
+  const server = modelServer({ get: { "/v1/models": LLAMA_MODELS, "/props": { ...LLAMA_PROPS, default_generation_settings: { n_ctx: 49_152 } } } })
+  const answers = ["fixture", server.url], choices = ["custom", "openai-chat", "none", "qwen3.5-2b"], labels: string[] = []
+  await configureProvider({
+    choose: async () => choices.shift() ?? "cancel",
+    ask: async (label) => { labels.push(label); return answers.shift() ?? "" }, say() {},
+  }).finally(() => server.stop())
+  expect(labels.at(-1)).toContain("[49152]")
+})
 
 test("official provider setup reaches the optional context-window prompt without repeated advanced protocol prompts", async () => {
   const dir=mkdtempSync(join(tmpdir(),"alfa-provider-"))
