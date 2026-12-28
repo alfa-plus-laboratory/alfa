@@ -206,7 +206,7 @@ describe("the scan behind it", () => {
   })
 
   // One NUL character makes grep pass over a whole file, and with it over the start in there
-  test.failing("no file hides from a search for text", () => {
+  test("no file hides from a search for text", () => {
     expect([...files].filter(([, source]) => source.includes("\0")).map(([file]) => file)).toEqual([])
   })
 })

@@ -93,7 +93,9 @@ jobs:
           #   ninety MB binary from `bun run build` (full of control characters,
           #   naturally), so this guard is red on any machine that has built locally — a
           #   check that's always red is as good as no check
-          if git ls-files -z src script test bin | xargs -0 grep -lP '[\x00-\x08\x0b\x0c\x0e-\x1f]'; then
+          #
+          # -a, because a NUL makes grep take the file for a binary one and say nothing
+          if git ls-files -z src script test bin | xargs -0 grep -laP '[\x00-\x08\x0b\x0c\x0e-\x1f]'; then
             echo "::error::raw control characters in source — write them as \\u001b escapes" >&2
             fail=1
           fi

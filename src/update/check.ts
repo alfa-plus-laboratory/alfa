@@ -19,6 +19,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { readEnv } from "../env/vars.ts"
 import { dataDir } from "../util/xdg.ts"
 import { isNewer, latestRelease, VERSION } from "./release.ts"
 
@@ -35,11 +36,12 @@ interface Cache {
 
 /**
  * Ask once (or use the cached answer). Returns the version if there is an update,
- * otherwise undefined.
+ * otherwise undefined. With ALFA_NO_UPDATE=1 nobody is asked.
  *
  * @param now for injection, pinned in tests
  */
 export async function checkForUpdate(options: { now?: number; force?: boolean } = {}): Promise<string | undefined> {
+  if (readEnv("NO_UPDATE") === "1") return undefined
   const now = options.now ?? Date.now()
   const path = join(dataDir(), CACHE_FILE)
   const cached = read(path)
