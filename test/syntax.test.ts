@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { chmodSync, existsSync } from "node:fs"
 import { join } from "node:path"
-import { jsonProblem, syntaxProblem } from "../src/tool/syntax.ts"
+import { jsonProblem, syntaxProblem, syntaxReport } from "../src/tool/syntax.ts"
 import { workspace } from "./helpers/tool.ts"
 
 const line = async (path: string, text: string) => (await syntaxProblem(path, text, "/nowhere"))?.line
@@ -25,6 +25,43 @@ describe("syntaxProblem", () => {
     expect(await line("a.py", "def f():\n    return 1\n")).toBeUndefined()
     expect(await line("a.py", "def f():\nreturn 1\n")).toBe(2)
     expect((await syntaxProblem("a.py", "x = (1\n", "/nowhere"))?.message).toMatch(/\(checked with Python 3\.\d+\)$/)
+  })
+
+  // Told that right code is wrong, a model "repairs" it
+  test("★ declarations, extglob and JSON with comments are not mistakes", async () => {
+    for (const path of ["a.d.ts", "a.d.mts", "a.d.cts", "style.d.css.ts"]) expect(await line(path, "export const version: string\n")).toBeUndefined()
+    expect(await line("c.sh", "shopt -s extglob\nrm -f build/!(keep).o\n")).toBeUndefined()
+    const commented = '{\n  // see https://x.example\n  "a": "/* no */", /* b */\n}\n'
+    for (const path of ["turbo.json", "biome.json", "whatever.json", "tsconfig.build.json"]) expect(await line(path, commented)).toBeUndefined()
+    expect(await line("package.json", commented)).toBe(2)
+    expect(await line("whatever.json", '{\n  // a\n  "a": 1\n  "b": 2\n}')).toBe(4)
+    expect(await line("turbo.json", '{\n  "a": 1,\n}')).toBeUndefined()
+    expect(await line("data.json", '{\n  "a": 1,\n}')).toBe(3)
+  })
+
+  test.skipIf(!Bun.which("python3"))("★ syntax this Python may be too old for is no order to change it", async () => {
+    const space = workspace("syntax"), path = process.env["PATH"], bin = workspace("bin")
+    try {
+      // What Python 3.9 answers, whatever is installed here
+      const python = (answer: string) => chmodSync(bin.write("python3", `#!/bin/sh\ncat >/dev/null\necho "${answer}"\n`), 0o755)
+      process.env["PATH"] = `${bin.root}:${path}`
+      const report = (text: string) => syntaxReport({ sessionID: "s", path: "/x/t.py", label: "t.py", before: undefined, after: text, root: space.root })
+      for (const [text, since] of [
+        ["def first[T = int](x: list[T]) -> T:\n    return x", 13], ["class A[T]: pass", 12], ["type X = int", 12], [`x = f"{a["b"]}"`, 12],
+        ["except A, B:", 14], ["x = t'{a}'", 14], ["except* A:", 11], ["match x:", 10],
+      ] as const) {
+        python("1 3 9 invalid syntax")
+        expect((await report(text))?.text).toBe(`t.py, line 1: invalid syntax (checked with Python 3.9). This may be syntax of Python 3.${since} that Python 3.9 cannot read. If the project uses 3.${since} or later, leave it as it is.`)
+        python(`1 3 ${since} invalid syntax`)
+        expect((await report(text))?.text).toEndWith("Fix it before you go on.")
+      }
+      python("1 3 9 invalid syntax")
+      expect((await report("x = (1"))?.text).toEndWith("Fix it before you go on.")
+    } finally {
+      process.env["PATH"] = path
+      space.dispose()
+      bin.dispose()
+    }
   })
 
   test("shell", async () => {

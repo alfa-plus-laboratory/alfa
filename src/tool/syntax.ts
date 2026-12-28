@@ -15,20 +15,37 @@
  */
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
-import { basename, extname } from "node:path"
+import { basename, delimiter, extname, isAbsolute } from "node:path"
 import { within } from "../fs/guard.ts"
 
 export interface SyntaxProblem {
   /** 1-based */
   line: number
   message: string
+  /** Set when the text may be right and the parser here too old for it: what to tell instead */
+  doubt?: string
 }
 
 const SCRIPT: Record<string, "ts" | "tsx" | "jsx"> = {
   ".ts": "ts", ".mts": "ts", ".cts": "ts", ".tsx": "tsx", ".js": "jsx", ".jsx": "jsx", ".mjs": "jsx", ".cjs": "jsx",
 }
-/** These have .json in their name and allow comments */
-const WITH_COMMENTS = /^(?:tsconfig|jsconfig|devcontainer|\.eslintrc|\.babelrc|\.swcrc|language-configuration|settings|launch|tasks|extensions)\b.*\.json$/i
+/** Declarations: here `export const version: string` is complete, and the parser wants a value */
+const DECLARATIONS = /\.d\.(?:[^.]+\.)?[cm]?ts$/i
+/** These have .json in their name and allow comments and a comma behind the last item */
+const RELAXED_JSON = /^(?:tsconfig|jsconfig|devcontainer|\.eslintrc|\.oxlintrc|\.babelrc|\.swcrc|language-configuration|settings|launch|tasks|extensions|api-extractor|biome|deno|nx|turbo|wrangler)\b.*\.json$/i
+/** Of all others a comment tells that they allow it, except of these */
+const STRICT_JSON = /^(?:package|package-lock|npm-shrinkwrap|composer)\.json$/i
+/**
+ * Python's newer syntax, by the minor version that brought it. ast.parse of an older one says
+ * the same about it as about a mistake
+ */
+const NEWER_PYTHON: ReadonlyArray<[number, RegExp]> = [
+  [14, /^\s*except\b[^:(]*,|\b(?:t|tr|rt)["']/i],
+  [13, /^\s*(?:(?:async\s+)?def|class|type)\s+\w+\s*\[.*=/],
+  [12, /^\s*(?:(?:async\s+)?def|class)\s+\w+\s*\[|^\s*type\s+\w+.*=|\b(?:f|fr|rf)["']/i],
+  [11, /^\s*except\s*\*/],
+  [10, /^\s*(?:match|case)\b.*:|^\s*(?:async\s+)?with\s*\(/],
+]
 const MAX_CHARS = 1_000_000
 const PARSER_TIMEOUT_MS = 2_000
 
@@ -53,6 +70,7 @@ export async function syntaxReport(input: SyntaxCheck): Promise<{ text: string; 
   if (!problem) return void reported.delete(key)
   const known = reported.has(key)
   if (!known && input.before !== undefined && await syntaxProblem(input.path, input.before, input.root).catch(() => undefined)) return undefined
+  if (problem.doubt) return { problem, text: `${input.label}, line ${problem.line}: ${problem.message}. ${problem.doubt}` }
   reported.add(key)
   const lines = input.after.split("\n"), at = Math.min(problem.line, lines.length)
   const from = Math.max(1, at - 2), shown = lines.slice(from - 1, at + 2)
@@ -73,8 +91,8 @@ export async function syntaxProblem(path: string, text: string, root: string): P
   if (text.length > MAX_CHARS || text.trim() === "") return undefined
   const name = basename(path), extension = extname(name).toLowerCase()
   const loader = SCRIPT[extension]
-  if (loader) return scriptProblem(text, loader)
-  if (extension === ".json" && !WITH_COMMENTS.test(name)) return jsonProblem(text)
+  if (loader) return DECLARATIONS.test(name) ? undefined : scriptProblem(text, loader)
+  if (extension === ".json") return jsonProblem(text, STRICT_JSON.test(name) ? "strict" : RELAXED_JSON.test(name) ? "relaxed" : undefined)
   if (extension === ".py") return pythonProblem(text, root)
   if (extension === ".sh" || extension === ".bash" || (extension === "" && /^#!.*\b(?:ba)?sh\b/.test(text))) return shellProblem(text, root)
   return undefined
@@ -92,24 +110,32 @@ function scriptProblem(text: string, loader: "ts" | "tsx" | "jsx"): SyntaxProble
 }
 
 async function pythonProblem(text: string, root: string): Promise<SyntaxProblem | undefined> {
-  // -I -S: no code of the folder, the user or an installed package runs before ours. The
-  // version goes with the message, because an older one doesn't know newer syntax
-  const script = "import ast,sys\ntry:\n ast.parse(sys.stdin.buffer.read())\nexcept SyntaxError as e:\n print(e.lineno or 1, '%s (checked with Python %d.%d)' % (e.msg, *sys.version_info[:2]))"
+  // -I -S: no code of the folder, the user or an installed package runs before ours
+  const script = "import ast,sys\ntry:\n ast.parse(sys.stdin.buffer.read())\nexcept SyntaxError as e:\n print(e.lineno or 1, *sys.version_info[:2], e.msg)"
   const out = await parse(["python3", "python"], ["-I", "-S", "-c", script], text, root)
-  const hit = /^(\d+) (.+)/.exec(out?.stdout ?? "")
-  return hit ? { line: Number(hit[1]), message: hit[2]! } : undefined
+  const hit = /^(\d+) (\d+) (\d+) (.+)/.exec(out?.stdout ?? "")
+  if (!hit) return undefined
+  const line = Number(hit[1]), version = `Python ${hit[2]}.${hit[3]}`, at = text.split("\n")[line - 1] ?? ""
+  const newer = NEWER_PYTHON.find(([since, syntax]) => Number(hit[3]) < since && syntax.test(at))
+  return {
+    line, message: `${hit[4]} (checked with ${version})`,
+    ...(newer ? { doubt: `This may be syntax of Python 3.${newer[0]} that ${version} cannot read. If the project uses 3.${newer[0]} or later, leave it as it is.` } : {}),
+  }
 }
 
 async function shellProblem(text: string, root: string): Promise<SyntaxProblem | undefined> {
   if (/^#!/.test(text) && !/^#!.*\b(?:ba|da)?sh\b/.test(text)) return undefined
-  const out = await parse(["bash"], ["--noprofile", "--norc", "-n"], text, root)
+  // extglob, because -n reads `shopt -s extglob` without doing it, and then fails at `!(…)`
+  const out = await parse(["bash"], ["--noprofile", "--norc", "-O", "extglob", "-n"], text, root)
   if (!out || out.code === 0) return undefined
   const hit = /line (\d+): (.+)/.exec(out.stderr)
   return hit ? { line: Number(hit[1]), message: hit[2]! } : undefined
 }
 
 async function parse(programs: string[], args: string[], text: string, root: string): Promise<{ code: number | null; stdout: string; stderr: string } | undefined> {
-  const file = programs.map((name) => Bun.which(name)).find((found) => found && !within(found, root) && !isPlaceholder(found))
+  // Passed, because Bun.which otherwise reads the PATH this program was started with
+  const PATH = (process.env["PATH"] ?? "").split(delimiter).filter((dir) => isAbsolute(dir) && !within(dir, root)).join(delimiter)
+  const file = programs.map((name) => Bun.which(name, { PATH })).find((found) => found && !isPlaceholder(found))
   if (!file || process.platform === "win32") return undefined
   return new Promise((resolve) => {
     const child = spawn(file, args, { cwd: "/", env: { PATH: "/usr/bin:/bin" }, stdio: ["pipe", "pipe", "pipe"] })
@@ -132,8 +158,23 @@ function isPlaceholder(file: string): boolean {
 
 // ─────────────────────────────────────────────── JSON
 
-/** JSON.parse says what is wrong but not where, so this finds the place */
-export function jsonProblem(text: string): SyntaxProblem | undefined {
+/**
+ * JSON.parse says what is wrong but not where, so this finds the place.
+ *
+ * @param kind undefined = strict, unless there is a comment in it: nobody writes one by
+ *   mistake, while a comma behind the last item is a common slip
+ */
+export function jsonProblem(source: string, kind?: "strict" | "relaxed"): SyntaxProblem | undefined {
+  let text = source
+  try {
+    JSON.parse(text)
+    return undefined
+  } catch {
+    if (kind !== "strict") {
+      const plain = blank(source, /\/\/[^\n]*|\/\*[^]*?\*\//)
+      if (kind === "relaxed" || plain !== source) text = blank(plain, /,(?=\s*[}\]])/)
+    }
+  }
   try {
     JSON.parse(text)
     return undefined
@@ -142,6 +183,11 @@ export function jsonProblem(text: string): SyntaxProblem | undefined {
     const message = (error as Error).message.replace(/^JSON Parse error: /, "")
     return { line: text.slice(0, at).split("\n").length, message }
   }
+}
+
+/** With what matches outside of strings replaced by spaces, so that the lines stay */
+function blank(text: string, what: RegExp): string {
+  return text.replace(new RegExp(`"(?:[^"\\\\\\n]|\\\\.)*"|${what.source}`, "g"), (hit) => (hit.startsWith('"') ? hit : hit.replace(/[^\n]/g, " ")))
 }
 
 function jsonErrorOffset(text: string): number {
