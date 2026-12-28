@@ -29,7 +29,14 @@ export async function onboard(_reason: "no-model" | "no-credentials"): Promise<O
     return { hinted: true }
   } finally { region.close(); release?.(); keyboard.close() }
 }
-export function manualSetupHint(): string { return `Run ${programName()} auth login, or start alfa interactively to configure a provider.\n` }
+export function manualSetupHint(): string {
+  const login = `${programName()} auth login --provider <name> --type openai-chat --base-url <url> --model <id> [--no-key]`
+  return uiText(
+    `Start ${programName()} in a terminal to be guided through it, or run:\n  ${login}\n`,
+    `在终端中启动 ${programName()} 可按步骤设置，或运行：\n  ${login}\n`,
+    `ターミナルで ${programName()} を起動すると手順に沿って設定できます。または次を実行：\n  ${login}\n`,
+  )
+}
 
 /**
  * Before the model registry is built, the regular `/settings` can't even start; yet a

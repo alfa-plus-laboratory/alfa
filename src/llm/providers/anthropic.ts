@@ -154,6 +154,7 @@ export function anthropicProvider(
     apiKey?: string
     baseURL?: string
     noKey?: boolean
+    keyEnv?: string
   keyHeader?: string
   id?: string
     /** Candidate models + their windows. See ProviderConfig.models in config.ts */
@@ -176,7 +177,7 @@ export function anthropicProvider(
     label: "Anthropic",
     missingCredentials() {
       if (apiKey || options.noKey) return undefined
-      return "set ANTHROPIC_API_KEY, or configure a provider with an explicit key"
+      return options.keyEnv ?? "ANTHROPIC_API_KEY"
     },
     /**
      * ★ That table describes **real Anthropic**, so it only serves as the candidate list

@@ -75,6 +75,21 @@ test("a model server on another machine of the network can be set up without a k
   expect(await asked("https://models.example.com/v1")).toEqual([])
 })
 
+test("a local server is picked by its name, llama.cpp included, and comes with its port", async () => {
+  let offered: string[] = [], used = ""
+  const choices = ["local", "http://127.0.0.1:8080/v1"]
+  await configureProvider({
+    choose: async (_label, options) => {
+      if (options.some(option => option.value === "other")) offered = options.map(option => `${option.label} ${option.description}`)
+      if (!choices.length) throw new Error("stop")
+      return choices.shift()!
+    },
+    ask: async () => "", say: (text) => { used += text },
+  }).catch(() => {})
+  expect(offered.slice(0, 4)).toEqual(["llama.cpp http://127.0.0.1:8080/v1", "Ollama http://127.0.0.1:11434/v1", "LM Studio http://127.0.0.1:1234/v1", "vLLM http://127.0.0.1:8000/v1"])
+  expect(used).toContain("openai-chat\nhttp://127.0.0.1:8080/v1")
+})
+
 test("the window offered for a server of one's own is the one it runs with", async () => {
   const server = modelServer({ get: { "/v1/models": LLAMA_MODELS, "/props": { ...LLAMA_PROPS, default_generation_settings: { n_ctx: 49_152 } } } })
   const answers = ["fixture", server.url], choices = ["custom", "openai-chat", "none", "qwen3.5-2b"], labels: string[] = []

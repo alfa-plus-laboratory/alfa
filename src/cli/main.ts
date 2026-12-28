@@ -40,7 +40,7 @@ import { loadConfig, saveConfig, InvalidProviderTypeError } from "../config/conf
 import { setInterfaceLanguage, t, uiText } from "../i18n/index.ts"
 import { loadAuth } from "../config/auth.ts"
 import { authCommand, authUsage } from "./auth.ts"
-import { parseModelRef } from "../llm/registry.ts"
+import type { LLMRegistry } from "../llm/registry.ts"
 import { isReasoningEffort, NoCredentialsError, REASONING_EFFORTS, UnknownModelError, type ModelInfo, type ModelRef } from "../llm/types.ts"
 import { discoverInstructions } from "../prompt/instructions.ts"
 import { forgetMachineModels, readEndpoint } from "../host/endpoint.ts"
@@ -308,6 +308,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    * midway would leave the calling script hanging.
    */
   const canPrompt = (): boolean => !oneShot && !lines && process.stdin.isTTY === true && process.stdout.isTTY === true
+  // Usually a script whose variable is empty: going on in a new session would look like success
+  if (resume === "" && !canPrompt()) return refuse("--resume needs a session id here, because nobody can choose from the list. --continue takes the latest session.")
 
   // ── Model ──
   let config: import("../config/config.ts").Config
@@ -362,8 +364,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    */
   if (!spec) {
     if (!canPrompt()) {
-      process.stderr.write(theme.red("No model configured.\n"))
-      process.stderr.write(theme.dim(`\nRun: ${programName()} auth login\n`))
+      process.stderr.write(theme.red(`${uiText("No model is set up yet.", "尚未设置模型。", "モデルがまだ設定されていません。")}\n`) + theme.dim(`\n${manualSetupHint()}`))
       return 1
     }
     const result = await onboard("no-model")
@@ -394,7 +395,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   try {
     // Resolve once up front: missing credentials must be spelled out before the user
     // types anything
-    model = { spec, ref: parseModelRef(spec), info: registry.resolve(spec).info }
+    model = modelNamed(registry, spec)
   } catch (error) {
     if (error instanceof NoCredentialsError || error instanceof UnknownModelError) {
       // A model is configured but there's no key for it — equally "not set up yet", equally
@@ -406,15 +407,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           spec = result.spec
           config = loadConfig()
           registry = buildRegistry({ config, auth: loadAuth() })
-          model = { spec, ref: parseModelRef(spec), info: registry.resolve(spec).info }
+          model = modelNamed(registry, spec)
         } else {
           if (!result.hinted) process.stdout.write(manualSetupHint())
           return result.cancelled ? 0 : 1
         }
       } else {
         process.stderr.write(theme.red(`${error.message}\n`))
-        process.stderr.write(theme.dim(`\nConfigured providers: ${registry.ids().join(", ") || "(none)"}\n`))
-        process.stderr.write(theme.dim(`Add one with: ${programName()} auth login\n`))
         return 1
       }
     } else {
@@ -771,6 +770,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 }
 
+const modelNamed = (registry: LLMRegistry, spec: string): { spec: string; ref: ModelRef; info: ModelInfo } => {
+  const { info } = registry.resolve(spec)
+  return { spec, ref: info.ref, info }
+}
+
 /** parseArgs knows options with a value and options without. These two may have one */
 function withOptionalValues(argv: string[]): string[] {
   return argv.map((arg, at) => {
@@ -897,6 +901,7 @@ async function authSubcommand(argv: string[]): Promise<number> {
         // Same as above: must be declared explicitly; parseArgs doesn't understand
         // --no-verify's negation semantics
         "no-verify": { type: "boolean", default: false },
+        "no-key": { type: "boolean", default: false },
         "no-color": { type: "boolean", default: false },
       },
       allowPositionals: true,
@@ -912,6 +917,7 @@ async function authSubcommand(argv: string[]): Promise<number> {
     ...(values.type ? { type: values.type } : {}),
     ...(values["base-url"] ? { baseURL: values["base-url"] } : {}),
     ...(values.model ? { model: values.model } : {}),
+    noKey: values["no-key"] === true,
     verify: values["no-verify"] !== true,
   })
 }

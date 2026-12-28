@@ -9,6 +9,7 @@
 import { PROVIDER_TYPES, loadConfig, configPath, removeProvider, saveConfig, type Config, type ProviderType } from "../config/config.ts"
 import { authPath, loadAuth, saveAuth, maskKey, removeCredential, setCredential, type AuthStore } from "../config/auth.ts"
 import { alternateAnthropicBaseURL } from "../llm/base-url.ts"
+import { isPrivateAddress } from "../llm/endpoint.ts"
 import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import type { LLMRegistry } from "../llm/registry.ts"
 import { stream } from "../llm/stream.ts"
@@ -22,7 +23,7 @@ export function authUsage(): string {
   const me = programName()
   return uiText(`Usage:
   ${me} auth login    [--provider <name>] [--type anthropic|openai-responses|openai-chat]
-${" ".repeat(me.length + 17)}[--base-url <url>] [--model <id>] [--no-verify]
+${" ".repeat(me.length + 17)}[--base-url <url>] [--model <id>] [--no-key] [--no-verify]
   ${me} auth list
   ${me} auth logout <name>
 
@@ -32,7 +33,7 @@ so piping the key into 'auth login --provider x --type y --model z' works too.
 Credentials live in a 0600 file under your home directory, never in the project.
 Environment variables always win over stored values.`, `用法：
   ${me} auth login    [--provider <名称>] [--type anthropic|openai-responses|openai-chat]
-${" ".repeat(me.length + 17)}[--base-url <地址>] [--model <ID>] [--no-verify]
+${" ".repeat(me.length + 17)}[--base-url <地址>] [--model <ID>] [--no-key] [--no-verify]
   ${me} auth list
   ${me} auth logout <名称>
 
@@ -40,7 +41,7 @@ API 密钥输入时不会回显。标准输入为管道时，将从管道读取�
 凭据以 0600 权限保存在用户目录中，不会写入项目。
 环境变量始终优先于已保存的值。`, `使用方法：
   ${me} auth login    [--provider <名前>] [--type anthropic|openai-responses|openai-chat]
-${" ".repeat(me.length + 17)}[--base-url <URL>] [--model <ID>] [--no-verify]
+${" ".repeat(me.length + 17)}[--base-url <URL>] [--model <ID>] [--no-key] [--no-verify]
   ${me} auth list
   ${me} auth logout <名前>
 
@@ -54,6 +55,8 @@ export interface AuthOptions {
   type?: string
   baseURL?: string
   model?: string
+  /** The server takes requests without a key */
+  noKey?: boolean
   verify?: boolean
 }
 
@@ -95,8 +98,13 @@ async function login(options: AuthOptions): Promise<number> {
     }
 
     // The only place the key is read. No echo, no readback, never in shell history.
-    const apiKey = (await readSecret(theme.bold("API key") + theme.dim(uiText(" (input hidden): ", "（输入内容不回显）：", "（入力は表示されません）：")))).trim()
-    if (!apiKey) return fail(uiText("an API key is required", "请输入 API 密钥", "API キーを入力してください"))
+    // A server in one's own network often has none; for a public address that is a mistake
+    const own = isPrivateAddress(baseURL)
+    if (options.noKey && !own) return fail(uiText("--no-key is only for a server on this machine or in your own network", "--no-key 只能用于本机或内网的服务器", "--no-key はこのマシンまたは内部ネットワークのサーバーでのみ使えます"))
+    const apiKey = options.noKey ? "" : (await readSecret(theme.bold("API key") + theme.dim(own
+      ? uiText(" (input hidden, blank for none): ", "（输入内容不回显，不需要则留空）：", "（入力は表示されません。不要なら空欄）：")
+      : uiText(" (input hidden): ", "（输入内容不回显）：", "（入力は表示されません）：")))).trim()
+    if (!apiKey && !own) return fail(uiText("an API key is required", "请输入 API 密钥", "API キーを入力してください"))
     if (/\s/.test(apiKey)) return fail(uiText("the API key contains whitespace — check for a stray copy/paste artifact", "API 密钥中包含空白字符，请检查复制内容", "API キーに空白が含まれています。貼り付け内容を確認してください"))
 
     const model = (options.model ?? (await readLine(theme.bold(uiText("Default model ID", "默认模型 ID", "デフォルトモデル ID")) + theme.dim(uiText(" (e.g. claude-sonnet-4-5, blank to skip): ", "（例如 claude-sonnet-4-5，留空跳过）：", "（例：claude-sonnet-4-5、空欄でスキップ）："))))).trim()
@@ -104,18 +112,19 @@ async function login(options: AuthOptions): Promise<number> {
     // Verify the draft first; keep models and limits — swapping a key must not wipe out the
     // provider's whole configuration.
     const config = loadConfig()
-    config.providers = { ...config.providers, [id]: { ...config.providers?.[id], type, noKey: false, ...(baseURL ? { baseURL } : {}) } }
+    config.providers = { ...config.providers, [id]: { ...config.providers?.[id], type, noKey: !apiKey, ...(baseURL ? { baseURL } : {}) } }
     if (model) config.model = `${id}/${model}`
     const previousAuth = loadAuth()
     const draftAuth = { ...previousAuth, [id]: { apiKey } }
+    if (!apiKey) delete draftAuth[id]
     if (model && options.verify !== false && !await verifyConfiguredModel(`${id}/${model}`, config, draftAuth)) return 1
     try { saveAuth(draftAuth); saveConfig(config) }
     catch (error) { saveAuth(previousAuth); throw error }
 
     out.write("\n")
-    out.write(theme.green(`  ✓ ${uiText("saved", "已保存", "保存しました")} ${id}`) + theme.dim(` (${maskKey(apiKey)})\n`))
+    out.write(theme.green(`  ✓ ${uiText("saved", "已保存", "保存しました")} ${id}`) + theme.dim(` (${apiKey ? maskKey(apiKey) : uiText("no key", "无密钥", "キーなし")})\n`))
     out.write(theme.dim(`    ${uiText("settings", "设置", "設定")}   ${configPath()}\n`))
-    out.write(theme.dim(`    ${uiText("credential", "凭据", "認証情報")} ${authPath()}  (mode 600)\n`))
+    if (apiKey) out.write(theme.dim(`    ${uiText("credential", "凭据", "認証情報")} ${authPath()}  (mode 600)\n`))
     if (model) out.write(theme.dim(`    ${uiText("default model", "默认模型", "デフォルトモデル")} ${id}/${model}\n`))
 
     warnIfShadowedByEnv(id)
@@ -139,7 +148,7 @@ async function resolveType(id: string, options: AuthOptions): Promise<ProviderTy
     return options.type as ProviderType
   }
   // The name itself is a strong hint; use it as the default so the user can just hit enter
-  const guess: ProviderType = id.includes("anthropic") || id.includes("claude") ? "anthropic" : "openai-responses"
+  const guess: ProviderType = id.includes("anthropic") || id.includes("claude") ? "anthropic" : isPrivateAddress(options.baseURL ?? "") ? "openai-chat" : "openai-responses"
   const answer = (
     await readLine(theme.bold(uiText("API protocol", "API 协议", "API プロトコル")) + theme.dim(uiText(` [anthropic | openai-responses | openai-chat] (default ${guess}): `, ` [anthropic | openai-responses | openai-chat]（默认 ${guess}）：`, ` [anthropic | openai-responses | openai-chat]（既定 ${guess}）：`)))
   ).trim()

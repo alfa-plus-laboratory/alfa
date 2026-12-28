@@ -129,6 +129,7 @@ export function buildRegistry(input: SetupInput = {}): LLMRegistry {
     const common = {
       id: provider.id,
       noKey: provider.noKey,
+      keyEnv: BUILTIN[provider.id]?.keyEnv ?? `ALFA_KEY_${envSuffix(provider.id)}`,
       keyHeader: provider.keyHeader,
       ...(provider.apiKey ? { apiKey: provider.apiKey } : {}),
       ...(provider.baseURL ? { baseURL: provider.baseURL } : {}),

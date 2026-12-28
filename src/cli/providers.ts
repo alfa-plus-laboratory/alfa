@@ -14,7 +14,7 @@ import { loadAuth, saveAuth } from "../config/auth.ts"
 import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import { discoverModels } from "../llm/discover.ts"
 import { isLocalEndpoint, isPrivateAddress } from "../llm/endpoint.ts"
-import { PROVIDER_TEMPLATES } from "../llm/templates.ts"
+import { LOCAL_SERVERS, PROVIDER_TEMPLATES } from "../llm/templates.ts"
 import { verifyConfiguredModel, verifyModel, type VerifyOutput } from "./auth.ts"
 import { choose, section, type Choice, type Form } from "./form.ts"
 
@@ -43,11 +43,18 @@ export async function configureProvider(form: Form, editing?: string, options: {
   const template = editing ? undefined : await choose(form, tr("Provider template", "选择厂商", "プロバイダーを選択"), [
     { value: "anthropic", label: "Anthropic", description: "Claude API" },
     { value: "openai", label: "OpenAI", description: "Responses API" },
-    { value: "local", label: tr("Local model", "本地模型", "ローカルモデル"), description: "Ollama / LM Studio / vLLM" },
+    { value: "local", label: tr("Local model", "本地模型", "ローカルモデル"), description: LOCAL_SERVERS.map((one) => one.name).join(" / ") },
     { value: "custom", label: tr("Custom API / gateway", "自定义 API / 网关", "カスタム API / ゲートウェイ"), description: tr("Bring your own endpoint", "自行填写协议与端点", "プロトコルと URL を指定") },
   ])
   const previous = editing ? original.providers?.[editing] : undefined
   const provider: ProviderConfig = { ...(previous ?? PROVIDER_TEMPLATES[template ?? "custom"]!) }
+  if (template === "local") {
+    const server = await choose(form, tr("Which server?", "使用哪种服务器？", "どのサーバーですか？"), [
+      ...LOCAL_SERVERS.map((one) => ({ value: one.baseURL, label: one.name, description: one.baseURL })),
+      { value: "other", label: tr("Another address", "其他地址", "別のアドレス"), description: tr("Another port, or a machine in your network", "其他端口，或内网中的机器", "別のポート、またはネットワーク内のマシン") },
+    ])
+    if (server !== "other") provider.baseURL = server
+  }
   let id = editing ?? ""
   while (!id) {
     const fallback = template !== "custom" ? template : undefined
