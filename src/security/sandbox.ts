@@ -10,7 +10,8 @@
  * a read-only runtime dependency outside /System; denying it makes Bun/JSC SIGTRAP
  * before tests can execute. Grant its version-independent container, never all of /var.
  */
-import { buildChildEnv } from "../env/whitelist.ts"
+import { installed } from "../env/installed.ts"
+import { buildChildEnv, plainEnv } from "../env/whitelist.ts"
 import { configDir, dataDir } from "../util/xdg.ts"
 import { existsSync, mkdirSync, readdirSync, statSync, type Dirent } from "node:fs"
 import { homedir } from "node:os"
@@ -51,9 +52,10 @@ const readable = (): string[] => [...runtime, ...TOOLCHAINS.map((path) => join(h
 /** Namespace and mount flags every bubblewrap run starts with; the probe uses the same ones */
 const BWRAP_BASE = ["--die-with-parent", "--new-session", "--unshare-user", "--cap-drop", "ALL", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
 
-export function sandboxBackend(): "seatbelt" | "bubblewrap" | "unavailable" {
+/** @param root The workspace: a bwrap in there is not the system's */
+export function sandboxBackend(root: string): "seatbelt" | "bubblewrap" | "unavailable" {
   if (process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) return "seatbelt"
-  if (process.platform === "linux" && Bun.which("bwrap") && bwrapBlocked() === undefined) return "bubblewrap"
+  if (process.platform === "linux" && installed("bwrap", root) && bwrapBlocked(root) === undefined) return "bubblewrap"
   return "unavailable"
 }
 
@@ -68,14 +70,14 @@ export function sandboxBackend(): "seatbelt" | "bubblewrap" | "unavailable" {
  *   because nothing could run at all. So one real run, with the same flags as every
  *   command, decides; the answer is cached for the process.
  */
-export function bwrapBlocked(): string | undefined {
+export function bwrapBlocked(root: string): string | undefined {
   if (process.platform !== "linux") return undefined
-  const bwrap = Bun.which("bwrap")
+  const bwrap = installed("bwrap", root)
   if (!bwrap) return undefined
   if (probed?.path === bwrap) return probed.blocked
   let blocked: string | undefined
   try {
-    const run = Bun.spawnSync([bwrap, "--ro-bind", "/", "/", ...BWRAP_BASE, "--", "true"], { stdout: "ignore", stderr: "pipe", timeout: 5_000 })
+    const run = Bun.spawnSync([bwrap, "--ro-bind", "/", "/", ...BWRAP_BASE, "--", "true"], { env: plainEnv(), stdout: "ignore", stderr: "pipe", timeout: 5_000 })
     if (run.exitCode !== 0) blocked = run.stderr.toString().trim() || `bwrap exited with ${run.exitCode ?? "a signal"}`
   } catch (error) {
     blocked = (error as Error).message
@@ -92,7 +94,7 @@ function blockedAdvice(detail: string): string {
     : `bubblewrap is installed but failed to start (${detail}).`
 }
 export function sandboxStatus(access: AccessManager): ReturnType<typeof sandboxBackend> | "off" {
-  return access.sandboxActive ? sandboxBackend() : "off"
+  return access.sandboxActive ? sandboxBackend(access.root) : "off"
 }
 /** @param opened What the user granted, as opposed to what every command gets */
 export function seatbeltProfile(grants: Grant[], opened: Grant[] = []): string {
@@ -150,17 +152,17 @@ export function sandboxShell(shell: Shell, access: AccessManager, extra: Grant[]
   const env = { ...(access.unrestricted ? buildChildEnv(process.env, process.platform, true).env : {}), TMPDIR: scratch, TMP: scratch, TEMP: scratch }
   if (!access.sandboxActive) return { ...shell, env: { ...shell.env, ...env } }
   const grants = effectiveGrants([{ path: access.root, mode: "write", directory: true, persistent: false }, ...access.list(), ...extra, { path: scratch, mode: "write", directory: true, persistent: false } ])
-  switch (sandboxBackend()) {
+  switch (sandboxBackend(access.root)) {
     case "seatbelt": {
       const profile = seatbeltProfile(grants, access.list())
       return { ...shell, env, file: "/usr/bin/sandbox-exec", argsFor: command => ["-p", profile, shell.file, ...shell.argsFor(command)] }
     }
     case "bubblewrap": {
       const args = [...BWRAP_BASE, ...bubblewrapMounts(grants, access.list())]
-      return { ...shell, env, file: Bun.which("bwrap")!, argsFor: command => [...args, "--", shell.file, ...shell.argsFor(command)] }
+      return { ...shell, env, file: installed("bwrap", access.root)!, argsFor: command => [...args, "--", shell.file, ...shell.argsFor(command)] }
     }
     default: {
-      const blocked = bwrapBlocked()
+      const blocked = bwrapBlocked(access.root)
       throw new Error(blocked
         ? `OS sandbox unavailable: ${blockedAdvice(blocked)} Shell execution is blocked until that is fixed or the user turns the sandbox off in Settings. File tools remain available.`
         : "OS sandbox unavailable. Shell execution is blocked. On Linux install bubblewrap through your OS package manager; on Windows use WSL. File tools remain available.")

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdirSync, symlinkSync, unlinkSync, utimesSync } from "node:fs"
 import { join } from "node:path"
 import { contextLimits } from "../src/agent/limits.ts"
-import { __resetRipgrepCacheForTest, grep as search, grepFallback } from "../src/fs/ripgrep.ts"
+import { grep as search, grepFallback } from "../src/fs/ripgrep.ts"
 import { hasSecretName } from "../src/permission/auto/secrets.ts"
 import { PermissionGate } from "../src/permission/gate.ts"
 import type { PermissionRules } from "../src/permission/user-rules.ts"
@@ -54,12 +54,10 @@ for (const engine of ["ripgrep", "fallback"] as const) {
     const before = process.env["ALFA_NO_RG"]
     beforeAll(() => {
       process.env["ALFA_NO_RG"] = engine === "ripgrep" ? "" : "1"
-      __resetRipgrepCacheForTest()
     })
     afterAll(() => {
       if (before === undefined) delete process.env["ALFA_NO_RG"]
       else process.env["ALFA_NO_RG"] = before
-      __resetRipgrepCacheForTest()
     })
 
     test("★ asks once, for the search; files that may hold secrets are left out and named", async () => {
@@ -171,7 +169,7 @@ for (const engine of ["ripgrep", "fallback"] as const) {
       let ticks = 0, seen = 0, first = 0
       const timer = setInterval(() => { ticks++ }, 1)
       try {
-        await search({ cwd: join(space.root, "crowd"), pattern: "x", limit: 10, skip: () => {
+        await search({ cwd: join(space.root, "crowd"), root: space.root, pattern: "x", limit: 10, skip: () => {
           first ||= ticks + 1
           for (const end = performance.now() + 0.5; performance.now() < end;) { /* a slow look at one file */ }
           return ++seen < 0
@@ -209,7 +207,7 @@ for (const engine of ["ripgrep", "fallback"] as const) {
 
 test.skipIf(!Bun.which("rg"))("★ both engines return the same matches", async () => {
   for (const pattern of ["TODO", "(?i)todo", "\\bfoo\\b", "^\\s+T", "[^a-z]{3}", "中.", "\\d+\"?,\"needle", "TODO|foo$", "foo(?!\\s)", "^foo$", "(?<!x)TODO\\s?$"]) {
-    const options = { cwd: space.root, pattern, limit: 1_000, lineChars: 80 }
+    const options = { cwd: space.root, root: space.root, pattern, limit: 1_000, lineChars: 80 }
     const [one, other] = [await search(options), await grepFallback(options)]
     expect(one.engine).toBe("ripgrep")
     const sorted = (matches: typeof one.matches) => matches.map((match) => `${match.path}:${match.line}:${match.text}`).toSorted()

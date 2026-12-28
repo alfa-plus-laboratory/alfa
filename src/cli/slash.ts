@@ -253,7 +253,7 @@ export async function slashCommand(
     const value = text.slice(8).trim()
     if (value && value !== "on" && value !== "off") { deps.reply(uiText("Usage: /sandbox on|off", "用法：/sandbox on|off", "使用方法：/sandbox on|off")); return true }
     if (value) await deps.setSandbox(value === "on")
-    deps.reply(sandboxMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(), blocked: bwrapBlocked() }))
+    deps.reply(sandboxMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(deps.access.root), blocked: bwrapBlocked(deps.access.root) }))
     return true
   }
   if (text === "/setting" || text === "/settings" || text === "/config") {

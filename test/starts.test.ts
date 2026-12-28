@@ -34,17 +34,17 @@ const EVERYTHING = "all of the user's, keys included"
 
 const PLACES: Record<string, Place> = {
   // ── Programs ──
-  "src/tool/bash.ts": { uses: { spawn: 1 }, decision: "ctx.ask(bash), one pattern per command", env: "plainEnv and lookingGitEnv for a line that only looks, otherwise buildChildEnv; in auto and bypass everything", text: "the model's command line, to the shell" },
+  "src/tool/bash.ts": { uses: { spawn: 1 }, decision: "ctx.ask(bash), one pattern per command", env: "security/shell.ts: plainEnv and lookingGitEnv for a line that only looks, otherwise buildChildEnv; in auto and bypass everything", text: "the model's command line, to the shell" },
   "src/tool/bash/jobs.ts": { uses: { spawn: 1 }, decision: "that of tool/bash.ts, its only caller", env: "as tool/bash.ts made it", text: "the model's command line, to the shell" },
-  "src/tool/bash/kill.ts": { uses: { spawn: 1, "spawn without env": 1 }, decision: "none: taskkill on Windows, for what alfa started", env: EVERYTHING, text: "a process id" },
-  "src/agent/check.ts": { uses: { spawn: 1 }, decision: "gate.ask(bash) in host/session-check.ts", env: "buildChildEnv, also for a line that passed because it only looks", text: "`check` of the user's config or a command alfa knows, to the shell" },
+  "src/tool/bash/kill.ts": { uses: { spawn: 1 }, decision: "none: the system's taskkill on Windows, for what alfa started", env: "plainEnv", text: "a process id" },
+  "src/agent/check.ts": { uses: { spawn: 1 }, decision: "gate.ask(bash) in host/session-check.ts", env: "as tool/bash.ts", text: "`check` of the user's config or a command alfa knows, to the shell" },
   "src/tool/syntax.ts": { uses: { spawn: 1 }, decision: "ctx.ask(edit) for the edit just made", env: "PATH=/usr/bin:/bin and nothing else", text: "the new content, on stdin of a parser that runs none of it" },
-  "src/env/git.ts": { uses: { "Bun.spawnSync": 1 }, decision: "none: alfa's own questions, while it judges a command and for the first message", env: "plainEnv and lookingGitEnv; buildChildEnv to read four settings of the user", text: "file names, behind `--`" },
-  "src/fs/ripgrep.ts": { uses: { "Bun.spawn": 2, "Bun.spawn without env": 2, "Bun.file": 1 }, decision: "ctx.ask(grep), which passes in every mode", env: EVERYTHING, text: "the model's pattern, behind `--`, and names attached to their option" },
-  "src/cli/mentions.ts": { uses: { "Bun.spawn": 1, "Bun.spawn without env": 1 }, decision: "none: the list behind `@`, when the terminal opens and after each turn", env: EVERYTHING, text: "none" },
-  "src/host/attachments.ts": { uses: { "Bun.spawn": 3, "Bun.spawn without env": 2, "Bun.write": 1, writeFileSync: 1, mkdirSync: 2, rmSync: 4 }, decision: "the user: ctrl-v, or an image in the line they sent", env: EVERYTHING, text: "the absolute path of the image, as one argument" },
-  "src/env/hangup.ts": { uses: { "Bun.spawnSync": 1, "Bun.spawnSync without env": 1 }, decision: "none: /bin/ps on macOS, once at the start", env: EVERYTHING, text: "none" },
-  "src/security/sandbox.ts": { uses: { "Bun.spawnSync": 1, "Bun.spawnSync without env": 1, mkdirSync: 1 }, decision: "none: one trial run of bwrap when the sandbox is on. The folder is .git/hooks, to be mounted read-only", env: EVERYTHING, text: "none" },
+  "src/env/git.ts": { uses: { "Bun.spawnSync": 1 }, decision: "none: alfa's own questions, while it judges a command and for the first message", env: "plainEnv and lookingGitEnv; plainEnv and XDG_CONFIG_HOME to read four settings of the user", text: "file names, behind `--`" },
+  "src/fs/ripgrep.ts": { uses: { "Bun.spawn": 2, "Bun.file": 1 }, decision: "ctx.ask(grep), which passes in every mode", env: "plainEnv", text: "the model's pattern, behind `--`, and names attached to their option" },
+  "src/cli/mentions.ts": { uses: { "Bun.spawn": 1 }, decision: "none: the list behind `@`, when the terminal opens and after each turn", env: "plainEnv", text: "none" },
+  "src/host/attachments.ts": { uses: { "Bun.spawn": 3, "Bun.write": 1, writeFileSync: 1, mkdirSync: 2, rmSync: 4 }, decision: "the user: ctrl-v, or an image in the line they sent", env: "plainEnv, and what leads to the user's screen", text: "the absolute path of the image, as one argument" },
+  "src/env/hangup.ts": { uses: { "Bun.spawnSync": 1 }, decision: "none: /bin/ps on macOS, once at the start", env: "nothing", text: "none" },
+  "src/security/sandbox.ts": { uses: { "Bun.spawnSync": 1, mkdirSync: 1 }, decision: "none: one trial run of bwrap, when the terminal opens or the sandbox is on. The folder is .git/hooks, to be mounted read-only", env: "plainEnv", text: "none" },
   "src/security/ssh.ts": { uses: { spawn: 1 }, decision: "gate.ask(ssh), then the user for each host (SshHostAccess)", env: "buildChildEnv and SSH_AUTH_SOCK; in auto and bypass everything", text: "a checked host name, and the model's command for the other side" },
   "src/mcp/transport.ts": { uses: { spawn: 1 }, decision: "the user's own config; for a server of the project `/mcp trust`, bound to its definition", env: "buildChildEnv and what the definition adds", text: "the definition" },
 
@@ -105,12 +105,14 @@ const DOORS: Record<string, string[]> = {
   "src/tool/syntax.ts#syntaxReport": ["src/tool/apply-patch.ts", "src/tool/edit.ts", "src/tool/write.ts"],
   "src/env/git.ts#gitThatLooks": ["src/permission/shell.ts", "src/prompt/git.ts"],
   "src/env/git.ts#onlyLooks": ["src/permission/quiet.ts"],
+  "src/env/installed.ts#installed": ["src/env/git.ts", "src/fs/ripgrep.ts", "src/host/attachments.ts", "src/security/sandbox.ts", "src/tool/syntax.ts"],
   "src/fs/ripgrep.ts#grep": ["src/tool/grep.ts"],
   "src/fs/ripgrep.ts#ripgrepPath": ["src/cli/mentions.ts"],
   "src/host/attachments.ts#collectImages": ["src/host/session-turn.ts"],
   "src/host/attachments.ts#saveClipboardImage": ["src/cli/interactive.ts"],
   "src/host/attachments.ts#saveDataImages": ["src/cli/interactive.ts", "src/host/session-turn.ts"],
-  "src/security/sandbox.ts#sandboxShell": ["src/agent/check.ts", "src/tool/bash.ts"],
+  "src/security/sandbox.ts#sandboxShell": ["src/security/shell.ts"],
+  "src/security/shell.ts#shellFor": ["src/agent/check.ts", "src/tool/bash.ts"],
   "src/security/ssh.ts#runSsh": ["src/host/session-tools.ts"],
   "src/mcp/transport.ts#openTransport": ["src/mcp/manager.ts"],
   "src/mcp/transport.ts#stdioTransport": [],
@@ -125,8 +127,8 @@ const DOORS: Record<string, string[]> = {
   "src/update/check.ts#checkForUpdate": ["src/cli/banner.ts"],
   "src/update/upgrade.ts#upgrade": ["src/cli/slash-upgrade.ts", "src/cli/subcommands.ts"],
   // Who chooses an environment
-  "src/env/whitelist.ts#plainEnv": ["src/env/git.ts", "src/tool/bash.ts"],
-  "src/env/whitelist.ts#buildChildEnv": ["src/agent/check.ts", "src/env/git.ts", "src/mcp/transport.ts", "src/security/sandbox.ts", "src/security/ssh.ts", "src/tool/bash.ts", "src/tool/bash/jobs.ts"],
+  "src/env/whitelist.ts#plainEnv": ["src/cli/mentions.ts", "src/env/git.ts", "src/fs/ripgrep.ts", "src/host/attachments.ts", "src/security/sandbox.ts", "src/security/shell.ts", "src/tool/bash/kill.ts"],
+  "src/env/whitelist.ts#buildChildEnv": ["src/mcp/transport.ts", "src/security/sandbox.ts", "src/security/shell.ts", "src/security/ssh.ts", "src/tool/bash/jobs.ts"],
 }
 
 const root = resolve(import.meta.dir, "..")

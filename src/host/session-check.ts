@@ -6,8 +6,10 @@
  */
 import { checkReminder, detectChecker, runCheck, worthChecking } from "../agent/check.ts"
 import { rememberCheck } from "../config/config.ts"
+import { resolveShell } from "../env/shell.ts"
 import { t } from "../i18n/index.ts"
 import type { PermissionGate } from "../permission/gate.ts"
+import { readShell } from "../permission/shell.ts"
 import type { AccessManager } from "../security/access.ts"
 import { firstLine } from "../util/format.ts"
 import type { SessionSettings } from "./session-settings.ts"
@@ -53,17 +55,19 @@ export function createCheck({ root, settings, gate, access, notice }: {
   ): Promise<string | undefined> => {
     if (!checker) return undefined
     const current = checker
+    // One reading for the gate and for the run, as in tool/bash.ts
+    const read = readShell(current.command, root, root, resolveShell().posix)
     try {
       // Goes through the gatekeeper as usual. In a freshly cloned repo the detected binary
       // is still something someone else wrote
-      await gate.ask({ permission: "bash", patterns: [current.command], metadata: { workdir: root }, signal })
+      await gate.ask({ permission: "bash", patterns: [current.command], shell: read, metadata: { workdir: root }, signal })
     } catch {
       checkOff = true
       notice({ tone: "info", mark: "·", text: t.checkSkipped })
       return undefined
     }
 
-    const outcome = await runCheck(current, { root, access, ...(signal ? { signal } : {}) })
+    const outcome = await runCheck(current, { root, harmless: read.harmless !== undefined, access, ...(signal ? { signal } : {}) })
     if (outcome.status === "unavailable") {
       const why = outcome.reason ?? "failed to run"
       // An interruption is temporary (the user pressed esc); don't turn off checks for the

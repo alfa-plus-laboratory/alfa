@@ -12,7 +12,8 @@
 import { lstatSync, readFileSync } from "node:fs"
 import { join, parse, sep } from "node:path"
 import { canonicalPath, within } from "../fs/guard.ts"
-import { buildChildEnv, plainEnv } from "./whitelist.ts"
+import { installed } from "./installed.ts"
+import { plainEnv } from "./whitelist.ts"
 
 const SWITCHED_OFF = {
   "core.fsmonitor": "false",
@@ -29,19 +30,20 @@ const KEPT = String.raw`^(core\.(excludesfile|autocrlf|eol)|safe\.directory)$`
 const KEPT_MS = 10_000
 let kept: { home: string; until: number; settings: Array<[string, string]> } | undefined
 
-function keptSettings(): Array<[string, string]> {
+function keptSettings(root: string): Array<[string, string]> {
   const home = process.env["HOME"] ?? ""
   if (kept?.home !== home || performance.now() > kept.until) {
     // Outside of every repository, so only the user's and the machine's are read
-    const listed = run(["config", "-z", "--includes", "--get-regexp", KEPT], parse(process.cwd()).root, buildChildEnv().env) ?? ""
+    const xdg = process.env["XDG_CONFIG_HOME"], env = { ...plainEnv(), ...(xdg ? { XDG_CONFIG_HOME: xdg } : {}) }
+    const listed = run(["config", "-z", "--includes", "--get-regexp", KEPT], parse(process.cwd()).root, root, env) ?? ""
     kept = { home, until: performance.now() + KEPT_MS, settings: listed.split("\0").filter(Boolean).map((each) => [each.split("\n", 1)[0]!, each.slice(each.indexOf("\n") + 1)]) }
   }
   return kept.settings
 }
 
 /** What a git that only looks has in its environment, besides plainEnv() */
-export function lookingGitEnv(): Record<string, string> {
-  const settings = [...keptSettings(), ...Object.entries(SWITCHED_OFF)]
+export function lookingGitEnv(root: string): Record<string, string> {
+  const settings = [...keptSettings(root), ...Object.entries(SWITCHED_OFF)]
   return {
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1",
     // A clone without all its objects would fetch the rest, with whatever program its config names for that
@@ -64,12 +66,12 @@ const STARTS_NOTHING = new RegExp(`^(?:${[
  * of the workspace, which may be one of its subfolders, with an ordinary `.git` folder.
  */
 export function onlyLooks(dir: string, root: string): boolean {
-  const looked = look(["rev-parse", "--absolute-git-dir", "--show-toplevel"], dir)?.trimEnd().split("\n").map((path) => path.replaceAll("/", sep))
+  const looked = look(["rev-parse", "--absolute-git-dir", "--show-toplevel"], dir, root)?.trimEnd().split("\n").map((path) => path.replaceAll("/", sep))
   if (looked?.length !== 2) return false
   const [git, top] = looked as [string, string]
   // A link, a file that names another folder, `core.worktree`: all of them lead somewhere else
   if (git !== join(top, ".git") || !within(canonicalPath(root), top)) return false
-  const settings = look(["config", "--list", "-z", "--show-scope"], dir)?.split("\0").slice(0, -1) ?? []
+  const settings = look(["config", "--list", "-z", "--show-scope"], dir, root)?.split("\0").slice(0, -1) ?? []
   let overridden = false
   for (let at = 0; at < settings.length; at += 2) {
     const [key = "", value = ""] = (settings[at + 1] ?? "").split("\n")
@@ -77,29 +79,31 @@ export function onlyLooks(dir: string, root: string): boolean {
     if (settings[at] === "command") overridden ||= key === "core.fsmonitor"
     else if (!STARTS_NOTHING.test(key) && !(key === "core.fsmonitor" && /^(?:true|false)$/.test(value))) return false
   }
-  return overridden && submodulesStayOut(top, dir)
+  return overridden && submodulesStayOut(top, dir, root)
 }
 
 /** The one setting that beats ours stands in .gitmodules, or in the last commit if the file is gone */
-function submodulesStayOut(top: string, dir: string): boolean {
+function submodulesStayOut(top: string, dir: string, root: string): boolean {
   const file = join(top, ".gitmodules"), stat = lstatSync(file, { throwIfNoEntry: false })
   if (stat) return stat.isFile() && !/ignore/i.test(readFileSync(file, "utf8"))
-  return look(["cat-file", "--batch-check"], dir, ":.gitmodules\nHEAD:.gitmodules\n") === ":.gitmodules missing\nHEAD:.gitmodules missing\n"
+  return look(["cat-file", "--batch-check"], dir, root, ":.gitmodules\nHEAD:.gitmodules\n") === ":.gitmodules missing\nHEAD:.gitmodules missing\n"
 }
 
 /** The user has pressed Enter and waits: going without beats getting stuck in a huge repository */
 const TIMEOUT_MS = 2_000
 
-function run(args: string[], cwd: string, env: Record<string, string>, stdin?: string): string | undefined {
+function run(args: string[], cwd: string, root: string, env: Record<string, string>, stdin?: string): string | undefined {
   try {
-    const proc = Bun.spawnSync(["git", ...args], { cwd, env, stdin: stdin === undefined ? "ignore" : Buffer.from(stdin), stdout: "pipe", stderr: "ignore", timeout: TIMEOUT_MS })
+    const git = installed("git", root)
+    if (!git) return undefined
+    const proc = Bun.spawnSync([git, ...args], { cwd, env, stdin: stdin === undefined ? "ignore" : Buffer.from(stdin), stdout: "pipe", stderr: "ignore", timeout: TIMEOUT_MS })
     return proc.success ? proc.stdout.toString() : undefined
   } catch {
     return undefined
   }
 }
 
-const look = (args: string[], cwd: string, stdin?: string) => run(args, cwd, { ...plainEnv(), ...lookingGitEnv() }, stdin)
+const look = (args: string[], cwd: string, root: string, stdin?: string) => run(args, cwd, root, { ...plainEnv(), ...lookingGitEnv(root) }, stdin)
 
 /**
  * For alfa's own questions to the workspace's repository, without the user's keys in the
@@ -107,5 +111,5 @@ const look = (args: string[], cwd: string, stdin?: string) => run(args, cwd, { .
  * undefined = that command failed or took too long.
  */
 export function gitThatLooks(root: string): ((args: string[]) => string | undefined) | undefined {
-  try { return onlyLooks(root, root) ? (args) => look(args, root) : undefined } catch { return undefined }
+  try { return onlyLooks(root, root) ? (args) => look(args, root, root) : undefined } catch { return undefined }
 }

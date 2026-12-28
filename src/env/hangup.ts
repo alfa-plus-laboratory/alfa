@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs"
 export function hangupIgnored(): boolean {
   try {
     if (process.platform === "linux") return firstBit(/^SigIgn:\s*([0-9a-f]+)$/m.exec(readFileSync("/proc/self/status", "utf8"))?.[1])
-    if (process.platform === "darwin") return firstBit(Bun.spawnSync(["/bin/ps", "-o", "ignored=", "-p", String(process.pid)]).stdout.toString().trim())
+    if (process.platform === "darwin") return firstBit(Bun.spawnSync(["/bin/ps", "-o", "ignored=", "-p", String(process.pid)], { env: {} }).stdout.toString().trim())
   } catch { /* taken for an ordinary start */ }
   return false
 }

@@ -24,6 +24,7 @@
  * back its complexity in this program.
  */
 import type { CompletionItem } from "./commands.ts"
+import { plainEnv } from "../env/whitelist.ts"
 import { ripgrepPath } from "../fs/ripgrep.ts"
 import { walk } from "../fs/walk.ts"
 
@@ -215,7 +216,7 @@ function directoriesOf(paths: readonly string[]): string[] {
  * counts there too.
  */
 async function scan(root: string): Promise<string[]> {
-  const rg = ripgrepPath()
+  const rg = ripgrepPath(root)
   if (rg) {
     const found = await scanWithRipgrep(rg, root)
     if (found) return found
@@ -236,6 +237,7 @@ async function scanWithRipgrep(rg: string, root: string): Promise<string[] | und
   try {
     const proc = Bun.spawn([rg, "--no-config", "--files", "--hidden", "--glob=!**/.git/**"], {
       cwd: root,
+      env: plainEnv(),
       stdout: "pipe",
       stderr: "ignore",
     })

@@ -52,7 +52,7 @@ describe("the options of quiet commands", () => {
     const index = join(root, ".git/index"), before = readFileSync(index)
     for (const name of ["a.txt", "b.txt"]) utimesSync(join(root, name), 1_600_000_000, 1_600_000_000)
     expect(quiet("git diff")).toBe(true)
-    Bun.spawnSync(["git", "diff"], { cwd: root, env: { ...plainEnv(), ...lookingGitEnv() } })
+    Bun.spawnSync(["git", "diff"], { cwd: root, env: { ...plainEnv(), ...lookingGitEnv(root) } })
     expect(readFileSync(index).equals(before)).toBe(true)
   })
 

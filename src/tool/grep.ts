@@ -71,6 +71,7 @@ export const GrepTool: ToolDef<Args> = {
       ? { matches: [], truncated: false, skipped: [file], skippedCount: 1, files: 0, engine: "ripgrep" }
       : await grep({
           cwd: folder,
+          root: ctx.root,
           ...(file ? { file } : {}),
           pattern,
           ...(args.include ? { include: args.include } : {}),

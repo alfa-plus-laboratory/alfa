@@ -198,7 +198,7 @@ describe.skipIf(process.platform === "win32")("the environment of a quiet line",
       const access = { unrestricted, sandboxActive: false, scratch: () => dir, authorize: async (path: string) => path }
       const { output } = await run("tree", { access })
       expect(output).not.toMatch(/sk-synthetic|RIPGREP|EXTERNAL_DIFF|BASH_ENV/)
-      for (const there of [`HOME=${homedir()}`, `PWD=${root}`, `TMPDIR=${dir}`, "GIT_CONFIG_GLOBAL=/dev/null", "GOTOOLCHAIN=local"]) expect(output).toContain(`${there}\n`)
+      for (const there of [`HOME=${homedir()}`, `PWD=${root}`, `TMPDIR=${dir}`, "GIT_CONFIG_GLOBAL=/dev/null"]) expect(output).toContain(`${there}\n`)
       // The same program in a line that somebody looked at
       expect((await run("tree; true $X", { access })).output.includes("MY_SETTING=sk-synthetic")).toBe(true)
     }

@@ -17,16 +17,14 @@
  *   had its answer after a second and then sat there until the timeout, because the server
  *   still held the output; and then the model read that it "was killed", which was false.
  */
-import { sandboxShell } from "../security/sandbox.ts"
+import { shellFor } from "../security/shell.ts"
 import { authorizePath } from "../fs/guard.ts"
 import { z } from "zod"
 import { spawn } from "node:child_process"
 import { statSync } from "node:fs"
-import { homedir } from "node:os"
 import { relative, resolve } from "node:path"
-import { resolveShell, withoutStartFiles } from "../env/shell.ts"
-import { lookingGitEnv } from "../env/git.ts"
-import { buildChildEnv, looksSecret, plainEnv } from "../env/whitelist.ts"
+import { resolveShell } from "../env/shell.ts"
+import { looksSecret } from "../env/whitelist.ts"
 import { readShell } from "../permission/shell.ts"
 import { uiText } from "../i18n/index.ts"
 import { streamDecoder } from "../util/decode.ts"
@@ -186,7 +184,7 @@ export const BashTool: ToolDef<Args> = {
     // Which shell the command runs in decides two things below: whether the split can be
     // trusted (only under POSIX), and how processes are started and killed. So it has to
     // be settled before authorization
-    let shell = resolveShell()
+    const { posix } = resolveShell()
 
     // Where the command runs. `rm -rf build` executed in one directory or another is two
     // entirely different things
@@ -195,7 +193,7 @@ export const BashTool: ToolDef<Args> = {
     if (!statSync(workdir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Nothing ran: there is no folder ${args.workdir ?? workdir}. ${args.workdir ? "Look for the right one with glob, or leave workdir out to run in the workspace." : "The workspace is gone, so tell the user."}`)
 
     // ── 1. Split ──
-    const read = readShell(args.command, workdir, ctx.root, shell.posix), scanned = read.scan
+    const read = readShell(args.command, workdir, ctx.root, posix), scanned = read.scan
 
     // ── 2. Authorize: one pattern per subcommand ──
     // When the parse can't be trusted (fail closed), fall back to the whole raw text and
@@ -212,15 +210,15 @@ export const BashTool: ToolDef<Args> = {
       //   **a different command**. So in that case always ask on the spot, and never
       //   allow saving it as a rule — an allow rule saved from a wrong parse would from
       //   then on allow, every time, something it never actually understood
-      forbidAlways: scanned.forbidAlways || !shell.posix,
+      forbidAlways: scanned.forbidAlways || !posix,
       // When scan sees a risk, ask no matter how the rules are written
-      force: scanned.forceAsk || !shell.posix,
+      force: scanned.forceAsk || !posix,
       metadata: {
         command: args.command,
         segments: patterns,
         reasons: scanned.reasons,
         parseOk: scanned.parseOk,
-        shellPosix: shell.posix,
+        shellPosix: posix,
         /**
          * Absolute path. The gate resolves the files a command names against it
          * (permission/shell.ts), and the approval card shows it
@@ -241,13 +239,7 @@ export const BashTool: ToolDef<Args> = {
     // ── 3. Execute ──
     const timeout = timeoutMs(args.timeout)
     const cwd = workdir
-    if (read.harmless) shell = withoutStartFiles(shell)
-    if (ctx.access) shell = sandboxShell(shell, ctx.access, [{ path: cwd, mode: "read", directory: true, persistent: false }])
-    // ★ A line that needs no review runs without the user's keys and settings in every mode, auto
-    //   included, and its git starts nothing. Any other keeps its environment: `git commit` needs
-    //   the hooks
-    if (read.harmless) shell = { ...shell, env: { ...plainEnv(), ...lookingGitEnv(), HOME: homedir(), PWD: cwd, GOTOOLCHAIN: "local", ...temporary(shell.env) } }
-    const { env, dropped } = read.harmless ? { env: {}, dropped: [] } : buildChildEnv(process.env, process.platform, ctx.access?.unrestricted)
+    const { shell, dropped } = shellFor({ cwd, root: ctx.root, harmless: read.harmless !== undefined }, ctx.access)
 
     // Background: authorization went down **the same** path above (same rule table, same
     // prompt); here we just hand the process over to the job table instead of standing
@@ -256,7 +248,7 @@ export const BashTool: ToolDef<Args> = {
       // owner travels along: a process a subagent starts is booked under it, otherwise
       // its start and end would be reported into the main conversation the user is
       // reading (see JobSnapshot.owner in tool/background.ts)
-      return startJob({ command: args.command, workdir: cwd, shell, env, ...(ctx.owner ? { owner: ctx.owner } : {}) }, ctx)
+      return startJob({ command: args.command, workdir: cwd, shell, env: shell.env, ...(ctx.owner ? { owner: ctx.owner } : {}) }, ctx)
     }
 
     const collector = new OutputCollector(ctx.callID, limitsOf(ctx).bash)
@@ -265,7 +257,7 @@ export const BashTool: ToolDef<Args> = {
 
     const proc = spawn(shell.file, shell.argsFor(withStatus ?? args.command), {
       cwd,
-      env: { ...env, ...shell.env },
+      env: shell.env,
       stdio: ["ignore", "pipe", "pipe", ...(withStatus ? ["pipe" as const] : [])],
       // Separate process group — without it the process tree can't be killed cleanly.
       // Off on Windows: there detached means "open a console window of its own", and the
@@ -397,11 +389,6 @@ export const BashTool: ToolDef<Args> = {
       },
     }
   },
-}
-
-/** The sandbox's own folder. In auto the rest of what it sets is the user's whole environment */
-function temporary(env: Record<string, string> = {}): Record<string, string> {
-  return Object.fromEntries(["TMPDIR", "TMP", "TEMP"].flatMap((name) => (env[name] === undefined ? [] : [[name, env[name]]])))
 }
 
 /**

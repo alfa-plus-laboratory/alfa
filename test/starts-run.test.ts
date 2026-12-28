@@ -4,9 +4,6 @@
  * dontAsk, by the main agent and by a subagent, declared and behind more_tools.
  *
  * What counts is what is there afterwards. A refusal in the answer proves nothing by itself.
- *
- * ⚠ The tests marked `failing` are open defects, each with its reproduction. Once one is mended
- *   its test turns red: make it an ordinary one then.
  */
 import { afterAll, beforeAll, describe, expect, mock, setDefaultTimeout, test } from "bun:test"
 import { createHash } from "node:crypto"
@@ -178,12 +175,13 @@ describe.skipIf(process.platform === "win32")("what a program finds in its envir
   })
 
   // It is the one that reads four settings of the user. ALFA_ENV_ALLOW was meant for commands somebody approved
-  test.failing("the git that reads the user's settings gets no key either", () => {
+  test("the git that reads the user's settings gets no key either", () => {
+    expect(git.filter(settings).length).toBeGreaterThan(0)
     expect(git.filter(settings).filter((entry) => UNWANTED.test(entry))).toEqual([])
   })
 })
 
-// ─────────────────────────────────────────── open defects
+// ─────────────────────────────────────────── programs of the project
 
 /** A run whose outcome several tests look at. It has to have gone well, or a failure would prove nothing */
 function run(calls: readonly Call[], config: Record<string, unknown>, mode: string, arrange: (bench: Workspace, bin: string, home: string) => Record<string, string>) {
@@ -197,7 +195,7 @@ function run(calls: readonly Call[], config: Record<string, unknown>, mode: stri
   })()
 }
 const PATH = process.env["PATH"] ?? ""
-/** As direnv's `PATH_add bin` and an entry `./node_modules/.bin` leave it. quiet.ts reckons with it, see Judge.installed() */
+/** As direnv's `PATH_add bin` and an entry `./node_modules/.bin` leave it. See env/installed.ts, and Judge.installed() in quiet.ts */
 const own = (name: string) => ({ root }: Workspace) => {
   mkdirSync(join(root, "bin"))
   spy(join(root, "bin", name), join(root, "../project.log"), name === "git" ? `exec "${Bun.which("git")}" "$@"` : "exit 1")
@@ -209,6 +207,12 @@ describe.skipIf(process.platform === "win32")("a program of the project, with a 
   const searched = run([call("grep", { pattern: "export" })], { folders: {} }, "plan", own("rg"))
   const judged = run([call("bash", { command: "git grep -n export" })], { folders: {} }, "plan", own("git"))
   const boxed = run([call("environment")], { sandbox: true }, "plan", own("bwrap"))
+  /** The same programs from outside, where they are the right ones */
+  const usual = run([call("grep", { pattern: "export" }), call("environment")], { sandbox: true }, "plan", ({ dir }, bin) => {
+    spy(join(bin, "rg"), join(dir, "rg.log"), "exit 1")
+    spy(join(bin, "bwrap"), join(dir, "bwrap.log"), "exit 1")
+    return { PATH: `${bin}:${PATH}` }
+  })
   const linked = run([call("bash", { command: "tree src" })], {}, "plan", ({ root, dir }, bin) => {
     spy(join(root, "tree.sh"), join(dir, "project.log"))
     symlinkSync(join(root, "tree.sh"), join(bin, "tree"))
@@ -216,11 +220,16 @@ describe.skipIf(process.platform === "win32")("a program of the project, with a 
   })
   const ran = async (going: () => Promise<Workspace>) => noted(join((await going()).dir, "project.log"))
 
-  test("the runs themselves went well", async () => { await Promise.all([searched(), judged(), boxed(), linked()]) })
-  test.failing("the grep tool doesn't run it", async () => { expect((await ran(searched)).length).toBe(0) })
-  test.failing("and gives a program that searches no key", async () => { expect((await ran(searched)).filter((entry) => entry.includes(KEY)).length).toBe(0) })
-  test.failing("alfa doesn't run it as git to judge a command", async () => { expect((await ran(judged)).length).toBe(0) })
-  if (process.platform === "linux") test.failing("alfa doesn't run it as bwrap to see whether there is a sandbox", async () => { expect((await ran(boxed)).length).toBe(0) })
+  test("the runs themselves went well", async () => { await Promise.all([searched(), judged(), boxed(), usual(), linked()]) })
+  test("★ the grep tool doesn't run it", async () => { expect((await ran(searched)).length).toBe(0) })
+  test("★ alfa doesn't run it as git to judge a command", async () => { expect((await ran(judged)).length).toBe(0) })
+  if (process.platform === "linux") test("★ alfa doesn't run it as bwrap to see whether there is a sandbox", async () => { expect((await ran(boxed)).length).toBe(0) })
+  test("★ and those that are installed get no key", async () => {
+    for (const log of ["rg.log", ...(process.platform === "linux" ? ["bwrap.log"] : [])]) {
+      const entries = noted(join((await usual()).dir, log))
+      expect([log, entries.length > 0, entries.filter((entry) => UNWANTED.test(entry))]).toEqual([log, true, []])
+    }
+  })
   test.failing("a line that only looks doesn't run it through a link from outside", async () => { expect((await ran(linked)).length).toBe(0) })
 })
 
@@ -238,10 +247,10 @@ describe.skipIf(process.platform === "win32")("a check after edits that only loo
     expect((await seen("git.log")).filter((entry) => entry.startsWith("ARGS diff --check")).length).toBe(1)
   })
   // The gate let it pass as a line that only looks. The bash tool runs such a line without keys
-  test.failing("has the environment of a line that only looks", async () => {
+  test("★ has the environment of a line that only looks", async () => {
     expect((await seen("git.log")).filter((entry) => entry.startsWith("ARGS diff --check") && UNWANTED.test(entry))).toEqual([])
   })
-  test.failing("and its git starts no program that the user's settings name", async () => { expect((await seen("monitor.log")).length).toBe(0) })
+  test("★ and its git starts no program that the user's settings name", async () => { expect((await seen("monitor.log")).length).toBe(0) })
 })
 
 describe("an address that nobody has approved", () => {
@@ -250,6 +259,7 @@ describe("an address that nobody has approved", () => {
   mock.module("node:dns/promises", () => ({ ...real, lookup: (name: string, options: object) => {
     if (!name.endsWith(".invalid")) return real.lookup(name, options)
     asked.push(name)
+    if (name.startsWith("inside")) return Promise.resolve([{ address: "10.0.0.1", family: 4 }])
     return Promise.reject(new Error("no such name"))
   } }))
   const refusal = async (set: (gate: PermissionGate) => void, url = "https://what-the-model-read.example.invalid/", answer: PromptFn = async () => "reject") => {
@@ -259,7 +269,6 @@ describe("an address that nobody has approved", () => {
     const context = createToolContext({ cwd: shared, root: shared, sessionID: "s", ask: (input) => gate.ask(input), onProgress() {}, onMetadata() {} }, { messageID: "m", callID: "c", abortSignal: new AbortController().signal })
     asked.length = 0
     return WebFetchTool.execute({ url }, context).then(() => "fetched", (error: Error) => error.message)
-    if (name.startsWith("inside")) return Promise.resolve([{ address: "10.0.0.1", family: 4 }])
   }
   const modes: Array<[string, (gate: PermissionGate) => void]> = [
     ["plan", (gate) => gate.setMode("plan")], ["dontAsk", (gate) => gate.setMode("default", { dontAsk: true })],
@@ -270,7 +279,6 @@ describe("an address that nobody has approved", () => {
     // Whoever runs the name server of that domain reads the name, and the model can put anything in it
     test(`★ ${name}: and nobody is asked for it by name`, async () => { await refusal(set); expect(asked).toEqual([]) })
   }
-})
 
   test("★ an approved name that leads into the user's own network is a question of its own", async () => {
     const seen: Array<string[] | undefined> = []
@@ -279,3 +287,4 @@ describe("an address that nobody has approved", () => {
     expect(seen).toEqual([undefined, ["inside.example.invalid resolves to 10.0.0.1, which is on this machine or this private network"]])
     expect(asked).toEqual(["inside.example.invalid"])
   })
+})
