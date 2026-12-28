@@ -15,43 +15,39 @@
  * process would share all of them.
  */
 import { createHash } from "node:crypto"
-import { existsSync, writeFileSync } from "node:fs"
+import { writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { checkReminder, detectChecker, runCheck, worthChecking } from "../agent/check.ts"
 import { createRelief } from "../agent/auto-compact.ts"
 import { createCompactor, type CompactFn } from "../agent/compact.ts"
-import { ContextMeter, contextReport, fixedTokens, type ContextReport } from "../agent/context.ts"
+import { contextReport, fixedTokens, type ContextReport } from "../agent/context.ts"
 import { Emitter, type RecoveryKind, type UIEvent } from "../agent/events.ts"
-import { isFlowWindow, MAX_AGENT_JOBS } from "../agent/flow.ts"
 import { isSettled, Loop, type Verdict } from "../agent/loop.ts"
 import { latestPlan } from "../agent/plan.ts"
 import { Runner } from "../agent/runner.ts"
 import { createSessionTitler } from "../agent/session-title.ts"
 import { SubagentJobs } from "../agent/subagent.ts"
 import { liveHistory } from "../agent/to-model-messages.ts"
-import { contextLimits, windowTooSmall } from "../agent/limits.ts"
-import { billedFromHistory, WARN_AT } from "../agent/tokens.ts"
+import { windowTooSmall } from "../agent/limits.ts"
+import { billedFromHistory } from "../agent/tokens.ts"
 import { appendUserMessage, type Attachment } from "../agent/user-message.ts"
 import { loadAuth } from "../config/auth.ts"
-import { configPath, loadConfig, rememberAgentflow, rememberAutoCompact, rememberAutoOutsideReads, rememberCheck, rememberClassifierEnabled, rememberClassifierModel, rememberEffort, rememberPermission, rememberThinking, saveConfig, setDefaultModel, type Config, type LanguageConfig, type TrustState } from "../config/config.ts"
+import { configPath, rememberAutoOutsideReads, rememberCheck, rememberPermission, type TrustState } from "../config/config.ts"
 import { folderConfig, isEmptyFolder, isFirstVisit, markTrust, mayInstruct, needsTrustChoice, rememberFolder, trustFor } from "../config/folders.ts"
-import { PRODUCT, programName } from "../env/program.ts"
-import { envNameInUse } from "../env/vars.ts"
+import { programName } from "../env/program.ts"
 import { Extensions } from "../extension/api.ts"
 import { workspaceLabel } from "../fs/workspace.ts"
-import { setInterfaceLanguage, t, uiText } from "../i18n/index.ts"
+import { t, uiText } from "../i18n/index.ts"
 import { OPENAI_CACHE_RULES } from "../llm/cache/openai.ts"
 import { CACHE_ADAPTERS } from "../llm/cache/protocols.ts"
 import { Diagnostics } from "../llm/diagnostics.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { errorKind } from "../llm/errors.ts"
 import { aggregateExecutionUsage } from "../llm/execution-usage.ts"
-import { chooseProfile, parseModelRef, resolveTypedModel, type LLMRegistry } from "../llm/registry.ts"
 import { streamWithRetry } from "../llm/retry.ts"
-import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import { stream } from "../llm/stream.ts"
-import { NoCredentialsError, UnknownModelError, type LLMRequest, type ModelInfo, type ModelProfile, type ModelRef, type EffortLevel, type ReasoningEffort } from "../llm/types.ts"
+import type { LLMRequest } from "../llm/types.ts"
 import { observeUsage, type UsageRecord } from "../llm/usage.ts"
 import { loadMcpConfig, type McpServerConfig } from "../mcp/config.ts"
 import { McpManager, MCP_SERVER_PERMISSION, serverApproval } from "../mcp/manager.ts"
@@ -61,15 +57,11 @@ import { CLASSIFIER_TIMEOUT_MS, createAutoDecider, LOCAL_CLASSIFIER_TIMEOUT_MS }
 import { createLLMClassifier } from "../permission/auto/llm.ts"
 import { PermissionGate, type PromptFn } from "../permission/gate.ts"
 import { runsFreely } from "../permission/mode.ts"
-import { agentflowChange, flowTotal, toldFlow, type FlowBlock } from "../prompt/agentflow.ts"
+import { flowTotal } from "../prompt/agentflow.ts"
 import { builtinSkills } from "../prompt/builtin-skills.ts"
-import { gitContextBlock } from "../prompt/git.ts"
-import { discoverInstructions, renderInstructions } from "../prompt/instructions.ts"
-import { discoverMemories, renderMemories } from "../prompt/memory.ts"
 import { note } from "../prompt/note.ts"
-import { isPlain, mergeTold, openingLines, sessionChangeNote, sessionFacts, sessionNote, toldFacts, type SessionFact, type SessionState } from "../prompt/session-note.ts"
-import { discoverSkills, LIBRARY_DIR, skillCatalogue, skillLines, type SkillSet } from "../prompt/skills.ts"
-import { buildSystem, templateFor } from "../prompt/system.ts"
+import { openingLines } from "../prompt/session-note.ts"
+import { discoverSkills, LIBRARY_DIR, skillCatalogue } from "../prompt/skills.ts"
 import { AccessManager } from "../security/access.ts"
 import { runtimeSnapshot } from "../security/runtime.ts"
 import { sandboxStatus } from "../security/sandbox.ts"
@@ -78,30 +70,29 @@ import { runSsh } from "../security/ssh.ts"
 import { CheckpointStore } from "../session/checkpoint-store.ts"
 import { messageOfChange } from "../session/checkpoint-turn.ts"
 import { newSessionID } from "../session/id.ts"
-import type { TextPart } from "../session/schema.ts"
 import { processAlive, Store, type Mail, type Peer } from "../session/store.ts"
 import type { JobSnapshot } from "../tool/background.ts"
 import { kill as killJob, killAll as killAllJobs, list as listJobs, read as readJob, setJobObserver } from "../tool/bash/jobs.ts"
 import { registerBuiltins } from "../tool/builtin.ts"
 import { createToolContext } from "../tool/context.ts"
 import type { Messenger } from "../tool/message.ts"
-import { callHint, setMainReach } from "../tool/hint.ts"
-import { MORE_TOOLS, serverOf } from "../tool/more_tools.ts"
+import { callHint } from "../tool/hint.ts"
+import { MORE_TOOLS } from "../tool/more_tools.ts"
 import { ToolRegistry, withLimit } from "../tool/registry.ts"
 import { parseTodos, PlanNudge, type TodoItem } from "../tool/todo.ts"
-import { selectTools, type Toolset } from "../tool/toolset.ts"
-import type { Question, ToolDef } from "../tool/types.ts"
+import type { Question } from "../tool/types.ts"
 import { envelope, inspectLocalText, LOCAL_SOURCES, sanitize, scanForInjection } from "../tool/untrusted.ts"
 import { compact as compactNumber, firstLine } from "../util/format.ts"
 import { redact } from "../util/redact.ts"
 import { configDir, dataDir, startToolOutputGC } from "../util/xdg.ts"
 import { collectImages, hasDataImage, imageReferences, saveDataImages, type ImageProblem } from "./attachments.ts"
-import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyText, trustReviewPrompt } from "./trust.ts"
+import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReviewPrompt } from "./trust.ts"
 import { createGauge } from "./session-gauge.ts"
 import { createInbox } from "./session-inbox.ts"
 import { createModels } from "./session-models.ts"
+import { createPrompt } from "./session-prompt.ts"
 import { createSettings } from "./session-settings.ts"
-import { ContextTooSmallError, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type LimitCaps, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
+import { ContextTooSmallError, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
 
 export async function openSession(options: HostOptions, view: HostView): Promise<HostSession> {
   const { cwd, root } = options
@@ -355,268 +346,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     builtin: builtinSkills(),
   })
 
-  /**
-   * The skills actually available this run.
-   *
-   * ── ★ The project-origin ones are governed by trust too ──
-   * `.alfa/skills/` and `.claude/skills/` are **files that travel with the repo**, and
-   * their "name + one-line description" is spliced into the system prompt unconditionally
-   * (see skillCatalogue in prompt/skills.ts). The body only comes when named, but **that
-   * one-line description is enough on its own** — "use this whenever the user asks about
-   * deployment" is a whole sentence an attacker gets to write into the system prompt, and
-   * it reads exactly like a legitimate catalogue entry.
-   *
-   * So when untrusted, none of it is given: not in the catalogue, and the `skill` tool
-   * can't open it either (that part is required — remove it only from the catalogue and
-   * the model reads the body in as soon as it guesses a name right).
-   *
-   * ⚠ **Computed live**, same reason as trustProject: trust can flip mid-session. The
-   *   `skills` constant is a disk snapshot scanned at startup, trust is live; keep them
-   *   separate.
-   */
-  const visibleSkills = (): SkillSet =>
-    mayInstruct(trust) ? skills : { ...skills, skills: skills.skills.filter((one) => one.origin !== "project") }
-
-  /**
-   * What one agent is sent in front of the conversation: system prompt and tools.
-   *
-   * ★ Built once per session and kept as it is, to the byte. Both stand at the front of the
-   *   request, so any change makes the server read the whole conversation again: seconds on
-   *   a hosted one, minutes on a small machine. They used to be put together for every step.
-   *   What changes while a session runs is told in the conversation (tellChanges).
-   *
-   * The context gauge, the tool context and the loop all take it from here: put together a
-   * second time elsewhere, the reported usage drifts from what is really sent.
-   */
-  interface Assembly {
-    key: string
-    system: string[]
-    toolset: Toolset
-    flow: number | false
-    /** The project's own texts are in it */
-    trusted: boolean
-    /** Ids of the tools from outside it was built with */
-    external: ReadonlySet<string>
-    /** What would stand in it by now, but was told by a note */
-    told: Map<"agentflow" | "project", string>
-  }
-  type Target = { spec: string; info: ModelInfo }
-
-  const unattended = options.unattended === true
-  const sshConfigured = ["config", "known_hosts"].some((name) => existsSync(join(homedir(), ".ssh", name)))
-  const profileOf = (info: ModelInfo): ModelProfile => info.profile ?? "full"
-  /** A server answers no more at the same time than it has slots, and the scheduler keeps to that */
-  const atOnce = (info: ModelInfo, window: number): number => Math.min(window, Math.max(1, info.slots ?? window))
-  const flowOf = (info: ModelInfo, window: number): Omit<FlowBlock, "profile"> => ({
-    window: atOnce(info, window), total: flowTotal(profileOf(info), contextLimits(info.limit).compactAt), serial: info.slots === 1,
+  const prompt = createPrompt({
+    options, settings, models, tools, builtinTools, mcp, gate, access, skills, store, session, inbox,
+    mayInstruct: () => mayInstruct(trust), settleMessages: () => settleChildMessages(), closing: () => closing,
   })
-  const subagentTotal = (): number => flowTotal(profileOf(models.current.info), contextLimits(models.current.info.limit).compactAt)
-  /** The tools of a server that lost its connection get new definitions with it */
-  const mcpTools = (): ToolDef<any>[] => mcp.tools().map((tool) => ({
-    ...tool, execute: (args, ctx) => (mcp.tools().find((one) => one.id === tool.id) ?? tool).execute(args, ctx),
-  }))
-
-  const toolsetFor = (role: "main" | "subagent", target: ModelInfo, only?: readonly string[]): Toolset => {
-    const allowed = [...tools.list(), ...mcpTools()].filter((tool) => !gate.disabled(tool.id))
-    return selectTools({
-      builtin: allowed.filter((tool) => builtinTools.has(tool.id)),
-      external: allowed.filter((tool) => !builtinTools.has(tool.id)),
-      info: target, role, unattended, ssh: sshConfigured,
-      agentflow: role === "main" && settings.agentflow !== false,
-      ownSkills: visibleSkills().skills.filter((one) => one.origin !== "builtin").map((one) => one.name),
-      ...(only ? { only } : {}),
-    })
-  }
-
-  const systemFor = (role: "main" | "subagent", target: Target, toolset: Toolset): string[] =>
-    buildSystem({
-      template: templateFor(target.info), profile: profileOf(target.info), role, cwd, root,
-      model: target.spec,
-      temporary: access.scratch(),
-      replyLanguage: language.reply,
-      instructionBytes: contextLimits(target.info.limit).instructionBytes,
-      trustProject: mayInstruct(trust),
-      ...(toolset.reach.declared.has("skill") ? { skills: visibleSkills() } : {}),
-      // Only the connected ones: a tool of a server that is still starting can't be called
-      mcpServers: [...new Set([
-        ...mcp.statuses().filter((one) => one.state === "ready").map((one) => one.name),
-        ...(options.tools ?? []).flatMap((tool) => serverOf(tool.id) ?? []),
-      ])],
-      mcpDeferred: toolset.deferredServers,
-      mcpPartlyDeferred: toolset.partlyDeferredServers,
-      ...(role === "main" && settings.agentflow !== false ? { agentflow: flowOf(target.info, settings.agentflow) } : {}),
-      ...(options.appendSystemPrompt ? { append: options.appendSystemPrompt } : {}),
-    }).parts
-
-  let sent: Assembly | undefined
-  /** Another session, another model or another language is a new start anyway */
-  const assemblyKey = (): string =>
-    [session.id, models.current.spec, profileOf(models.current.info), models.current.info.limit.context, models.current.info.limit.output, language.reply].join("\n")
-  const externalIDs = (): string[] => [...tools.ids().filter((id) => !builtinTools.has(id)), ...mcp.tools().map((tool) => tool.id)]
-  const assemble = (): Assembly => {
-    const toolset = toolsetFor("main", models.current.info)
-    return {
-      key: assemblyKey(), toolset, flow: settings.agentflow, trusted: mayInstruct(trust),
-      system: systemFor("main", models.current, toolset), external: new Set(externalIDs()), told: new Map(),
-    }
-  }
-  /**
-   * Whether the next request can begin like the last one. A folder the user stopped trusting
-   * is worth a new prompt: a note behind them doesn't take its instructions back.
-   */
-  const holds = (): boolean => sent?.key === assemblyKey() && !(sent.trusted && !mayInstruct(trust))
-  /** What the next request would carry. Before the first one of a session nothing is fixed yet */
-  const preview = (): Assembly => (holds() ? sent! : assemble())
-  /** The same for a request that is about to go out */
-  const settled = (): Assembly => {
-    if (!holds() || !sent) {
-      sent = assemble()
-      if (told?.session === session.id) told.flow = sent.flow
-    }
-    // A server that connected late. Its tools are worth one change of the list; one that
-    // went away keeps its place, and a call says what is wrong
-    else if (externalIDs().some((id) => !sent!.external.has(id))) {
-      sent = { ...sent, toolset: toolsetFor("main", models.current.info), external: new Set(externalIDs()) }
-    }
-    setMainReach(sent.toolset.reach)
-    return sent
-  }
-  const activeTools = () => preview().toolset.declared
-  const systemPrompt = () => preview().system
-
-  /**
-   * A subagent's: the same, cut to its part. No task, ask, todo or exit_plan (a tool it can't
-   * see costs nothing, a refused call costs a step), nothing about agentflow, and the block
-   * that says what is different for it. Kept for a run by agent/subagent.ts.
-   */
-  const subagentTools = (info: ModelInfo = models.current.info, only?: readonly string[]) => toolsetFor("subagent", info, only).declared
-  const subagentSystem = (target: Target = models.current, only?: readonly string[]) =>
-    systemFor("subagent", target, toolsetFor("subagent", target.info, only))
-
-  /**
-   * The project memory for a new session's first message, read from disk each time: what the
-   * last session just noted is there when this one opens.
-   *
-   * ★ An untrusted folder gets **not a single note**. `.alfa/memory/` travels with the repo,
-   *   so its author may have written those files, and the model reads them as "notes you
-   *   saved": more convincing than any AGENTS.md. The main agent and subagents both take it
-   *   from here, so there is one check.
-   */
-  const projectMemory = (sessionID: string): { text: string; notes: number } | undefined => {
-    if (!mayInstruct(trust)) return undefined
-    const set = discoverMemories(root, sessionID, profileOf(models.current.info) === "compact" ? contextLimits(models.current.info.limit).instructionBytes : undefined)
-    return set.memos.length === 0 ? undefined : { text: renderMemories(set), notes: set.memos.length }
-  }
-  /** Taken as the session begins (prompt/git.ts), in a trusted folder. In the smallest windows without the log */
-  const repositorySnapshot = (): string | undefined =>
-    !mayInstruct(trust) ? undefined : gitContextBlock(root, { commits: profileOf(models.current.info) === "full" || models.current.info.limit.context >= 64_000 })
-
-  // ── What holds in this session, and telling the model when it changes ──
-
-  /** Something here that isn't loaded without trust. Read once: it only decides about one line */
-  let projectTexts: boolean | undefined
-  const hasProjectTexts = (): boolean => (projectTexts ??=
-    skills.skills.some((one) => one.origin === "project") ||
-    discoverInstructions({ cwd, root }).some((one) => one.scope === "project") ||
-    discoverMemories(root).memos.length > 0)
-
-  /** The project's instructions reached this session, in the system prompt or by a note */
-  let loadedIn: string | undefined
-  const sessionState = (subagent = false): SessionState => ({
-    mode: gate.permissionMode,
-    dontAsk: gate.dontAsk,
-    classifier: models.api.classifierEnabled(),
-    sandbox: access.sandboxActive,
-    // A single file is open because a call just read it, which the model knows
-    grants: access.list().filter((one) => one.directory),
-    untrusted: mayInstruct(trust) ? false : loadedIn === session.id ? "withdrawn" : hasProjectTexts() ? "not-loaded" : false,
-    unattended, subagent,
-  })
-
-  /** What the model of this session has been told. See tellChanges */
-  let told: { session: string; facts: Map<SessionFact, string>; flow: number | false } | undefined
-
-  /** In front of a session's first message */
-  const openingNotes = (): string[] => {
-    const { flow, trusted } = settled(), state = sessionState()
-    told = { session: session.id, facts: new Map(sessionFacts(state)), flow }
-    if (trusted) loadedIn = session.id
-    return [sessionNote(state, profileOf(models.current.info)) ?? [], inbox.take()].flat()
-  }
-
-  /** For a compaction: it folds the notes that said these things. One entry may have several lines */
-  const standingLines = (): string[] => [
-    ...openingLines(sessionState(), profileOf(models.current.info)),
-    ...[...preview().told].flatMap(([what, text]) => what === "project" && !mayInstruct(trust) ? [] : [text]),
-  ]
-
-  /** What the program wrote into this session, oldest first */
-  const programTexts = (): string[] =>
-    store.listAll(session.id).flatMap((entry) => entry.info.role === "user"
-      ? entry.parts.flatMap((part) => part.type === "compact" ? [part.rendered ?? part.text] : part.type === "text" && part.synthetic ? [part.text] : [])
-      : [])
-
-  /** Assigned with the messages between agents, further down */
-  let settleChildMessages: () => void = () => {}
-
-  /**
-   * Say what changed since the model was last told, as a message at the end.
-   *
-   * Compared with what it knows, not sent by every switch: shift-tab passes three modes on
-   * its way to the fourth, and only the last one matters. It lands at the start of a turn or
-   * right after a tool call, when another request follows anyway. Put in while the final
-   * answer is being written, it cost a whole extra round that answered a note.
-   */
-  const tellChanges = (): void => {
-    if (closing) return
-    settleChildMessages()
-    // The first message brings it all along
-    if (told?.session !== session.id && !store.hasUserMessage(session.id)) return
-    // Before the texts: they name tools the way this session can call them
-    settled()
-    const profile = profileOf(models.current.info)
-    const state = sessionState()
-    const now = sessionFacts(state)
-    if (told?.session !== session.id) {
-      // Taken up again. What its notes say comes from another process, maybe in another mode
-      const texts = programTexts()
-      const facts = toldFacts(texts)
-      if (settled().trusted) loadedIn = session.id
-      const flowOn = toldFlow(texts)
-      told = { session: session.id, facts, flow: flowOn === undefined ? settled().flow : flowOn && (settings.agentflow || MAX_AGENT_JOBS) }
-      if (facts.size === 0) {
-        const opening = sessionNote(state, profile)
-        if (opening) inbox.now(opening)
-        told.facts = new Map(now)
-      } else if (!facts.has("mode") && isPlain(state, profile)) facts.set("mode", now.get("mode")!)
-    }
-    const change = sessionChangeNote(told.facts, now)
-    if (change) inbox.now(change)
-    told.facts = mergeTold(told.facts, now)
-    if (told.flow !== settings.agentflow) {
-      told.flow = settings.agentflow
-      const text = agentflowChange(settings.agentflow === false ? false : { ...flowOf(models.current.info, settings.agentflow), profile }, atOnce(models.current.info, MAX_AGENT_JOBS))
-      if (settings.agentflow === settled().flow) settled().told.delete("agentflow")
-      else settled().told.set("agentflow", text)
-      inbox.now(note(text))
-    }
-    for (const one of inbox.take()) inbox.now(one)
-  }
-
-  /** The end of the conversation is gone, and maybe the notes that told what holds now */
-  const retell = (): void => {
-    told = undefined
-    // Nothing left at all: the next message begins the session again
-    if (!store.hasUserMessage(session.id)) {
-      sent = loadedIn = undefined
-      return
-    }
-    const project = sent?.told.get("project")
-    if (project === undefined || programTexts().some((text) => text.includes(project))) return
-    sent!.told.delete("project")
-    loadedIn = undefined
-    if (mayInstruct(trust)) introduceProject(false)
-  }
+  const { visibleSkills, settled, activeTools, systemPrompt, subagentTools, subagentSystem } = prompt
 
   // ── Trail of background jobs ──
   //
@@ -837,19 +571,16 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     model: () => models.current.ref,
     info: () => models.current.info,
     tools: subagentTools,
-    toolNames: (info = models.current.info) => {
-      const { reach } = toolsetFor("subagent", info)
-      return [...reach.declared, ...reach.deferred].filter((id) => id !== MORE_TOOLS).sort()
-    },
+    toolNames: prompt.subagentToolNames,
     system: subagentSystem,
-    openingLines: (info = models.current.info, all) => openingLines(sessionState(true), all ? "full" : profileOf(info)),
+    openingLines: prompt.subagentOpening,
     resolveModel: models.resolveForSubagent,
     // Read live, like model: a subagent started after /effort follows the new level
     effort: () => settings.effort,
     language: () => language.reply,
     makeToolContext: (job, call) => makeToolContext(job.sessionID, call, { subagent: job.id }),
-    memory: projectMemory,
-    gitContext: repositorySnapshot,
+    memory: prompt.projectMemory,
+    gitContext: prompt.repositorySnapshot,
     directory: cwd,
     // Read live: a subagent belongs to **the session that dispatched it** (see
     // deliverReport)
@@ -890,7 +621,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // Read live. `/agentflow` changes scheduling for the **next** task; ones already
     // running are left alone
     flow: () => settings.agentflow,
-    flowTotal: subagentTotal,
+    flowTotal: prompt.subagentTotal,
     // The pinned agents row reads list() at paint time; this only says "paint again"
     onChange: () => liveChanged(),
   })
@@ -945,27 +676,6 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     }
   }
 
-  /**
-   * The folder is trusted now. A session that has begun gets what its system prompt would
-   * have held; one that hasn't finds it there.
-   */
-  const introduceProject = (reviewed: boolean): void => {
-    if (sent?.key !== assemblyKey() || !store.hasUserMessage(session.id)) return
-    if (loadedIn === session.id && (sent.trusted || sent.told.has("project"))) {
-      if (told?.facts.has("trust")) inbox.later(note("The user trusts this folder again. Its instructions, skills and notes hold from here."), session.id)
-      return
-    }
-    loadedIn = session.id
-    const limits = contextLimits(models.current.info.limit)
-    const text = trustReadyText({
-      instructions: renderInstructions(discoverInstructions({ cwd, root, maxFileBytes: limits.instructionBytes }).filter((one) => one.scope === "project")),
-      skills: skillLines(skills.skills.filter((one) => one.origin === "project")),
-      memory: projectMemory(session.id)?.text ?? "",
-    }, reviewed)
-    sent.told.set("project", text)
-    inbox.later(note(text), session.id)
-  }
-
   /** The report is in. Persist it, say something, flip the live variable */
   const finishTrustReview = (report: string): void => {
     trustJob = undefined
@@ -981,7 +691,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     repaintTrustInput()
     if (outcome.verdict === "clean") {
       notice({ tone: "good", mark: "✓", text: t.trustClean })
-      introduceProject(true)
+      prompt.introduceProject(true)
       return
     }
     const head = outcome.verdict === "concerns" ? t.trustConcerns : t.trustUnreadable
@@ -1011,7 +721,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     fixedTokens: () => fixedTokens(systemPrompt(), activeTools()),
     compact: (history, request) => host.compact(history, request),
     enabled: () => settings.autoCompact,
-    lines: standingLines,
+    lines: prompt.standingLines,
     plan: () => plan.items,
     // The reported number is from a request that will never be sent like that again. Left in
     // place, the gauge would stay frozen right at the moment the user is staring at it
@@ -1037,9 +747,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       if (!worthChecking(checker, touched)) return undefined
       return runProjectCheck(abortSignal)
     },
-    opening: openingNotes,
-    memory: projectMemory,
-    gitContext: repositorySnapshot,
+    opening: prompt.openingNotes,
+    memory: prompt.projectMemory,
+    gitContext: prompt.repositorySnapshot,
     tools: () => settled().toolset.declared,
     system: () => settled().system,
     // Read session.id live — after /resume swaps it, this turn's tools must write into the
@@ -1151,7 +861,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     }
     // ★ **Before** the user's message — reading down, it's "the switch was flipped, then they
     //   said this"; the other order would read as an extra demand attached to their message
-    tellChanges()
+    prompt.tellChanges()
     view.turnStart?.()
     const attachments = [...(input?.attachments ?? []), ...(text !== undefined ? await attachImages(text) : [])]
     if (closing) return { interrupted: true }
@@ -1224,7 +934,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
 
   // After a tool call another request follows, so a note costs no round of its own
   emitter.on((event) => {
-    if (event.type === "tool.state" && event.part.state.status === "completed" && turnSignal?.aborted === false) tellChanges()
+    if (event.type === "tool.state" && event.part.state.status === "completed" && turnSignal?.aborted === false) prompt.tellChanges()
   })
 
   /**
@@ -1438,7 +1148,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     inbox.wake()
   }
 
-  settleChildMessages = () => {
+  const settleChildMessages = (): void => {
     const working = new Set(subagents.list().flatMap((job) => job.status === "exited" ? [] : [job.id]))
     for (const [id, messages] of unread) {
       if (working.has(id)) continue
@@ -1606,7 +1316,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     rewound: ({ cut, note }) => {
       if (cut) {
         heldAt = store.listLive(session.id).at(-1)?.info.id
-        retell()
+        prompt.retell()
       }
       if (note !== undefined) inbox.later(note, session.id)
     },
@@ -1635,8 +1345,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       if (mode !== "plan" && mode !== "bypass") save(() => rememberPermission(mode))
       gate.setMode(mode, options)
     },
-    flowTotal: subagentTotal,
-    standingLines,
+    flowTotal: prompt.subagentTotal,
+    standingLines: prompt.standingLines,
     thinking: () => settings.thinking, setThinking: settings.setThinking,
     effort: () => settings.effort, setEffort: settings.setEffort,
     autoCompact: () => settings.autoCompact, setAutoCompact: settings.setAutoCompact,
@@ -1710,7 +1420,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       set: (next) => {
         trust = next
         if (next !== "concerns") trustConcern = undefined
-        if (next === "trusted") introduceProject(false)
+        if (next === "trusted") prompt.introduceProject(false)
         save(() => markTrust(root, next))
         repaintTrustInput()
       },
