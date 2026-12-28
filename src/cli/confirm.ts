@@ -33,6 +33,7 @@ import { ask } from "./ask.ts"
 import { Editor, renderBox } from "./editor.ts"
 import type { LiveCursor } from "./live.ts"
 import { terminalText } from "./terminal-text.ts"
+import { approvalReason, findings, operationName } from "./reasons.ts"
 import { t, uiText } from "../i18n/index.ts"
 import { joinToWidth, wrapToWidth } from "./width.ts"
 import { truncate } from "../util/format.ts"
@@ -215,19 +216,16 @@ async function confirmCard(request: PromptRequest, deps: ConfirmDeps): Promise<A
     })
     if (!settled) close = region.overlay!((width, height) => {
       const job = askingJob(request)
-      const header = "  " + theme.yellow(theme.bold(label("⚠ Approve", "⚠ 需要确认", "⚠ 承認が必要")) + ` · ${request.permission}${job ? ` · ${terminalText(job)}` : ""}`)
+      const header = "  " + theme.yellow(theme.bold(label("⚠ Approve", "⚠ 需要确认", "⚠ 承認が必要")) + ` · ${operationName(request.permission)}${job ? ` · ${terminalText(job)}` : ""}`)
       const metadata = request.metadata ?? {}
       const command = typeof metadata["command"] === "string" ? metadata["command"] : request.patterns.join("\n")
       const workdir = metadata["workdir"] ?? metadata["workdirLabel"]
-      const boundary = approvalBoundary(request)
-      // "confirm mode asks about everything" is not a finding about this command; only a
-      // reason that is one keeps the warning colour
-      const reason = request.cause === "mode" ? theme.muted(approvalReason(request)) : theme.yellow(approvalReason(request))
+      // Only what was found about this operation has the warning colour
+      const reason = (request.reasons?.length ? theme.yellow : theme.muted)(approvalReason(request))
       const body = expanded ? requestLines(request) : [
         ...command.split("\n").map(line => theme.bold(line)),
         ...(typeof workdir === "string" ? [theme.muted(label("in ", "目录 ", "場所 ") + workdir)] : []),
         reason,
-        ...(boundary ? [theme.muted(boundary)] : []),
       ]
       const wrapped = body.flatMap(line => wrapToWidth(terminalText(line), Math.max(1, width - 4)).map(piece => "    " + piece))
       const rows = choices.flatMap((choice, index) => {
@@ -270,7 +268,7 @@ async function confirmCard(request: PromptRequest, deps: ConfirmDeps): Promise<A
     // Under the tool's `●` line, like its `↳`: the card is gone, and "what did I approve"
     // has to stay where it happened
     const mark = decision === "reject" ? theme.red("✗") : theme.green("✓")
-    const receipt = `    ${mark} ${theme.muted(`${request.permission} · ${word}${request.callID ? ` · /detail ${request.callID}` : ""}`)}\n`
+    const receipt = `    ${mark} ${theme.muted(`${operationName(request.permission)} · ${word}${request.callID ? ` · /detail ${request.callID}` : ""}`)}\n`
     if (deps.print) deps.print(receipt)
     else region.write?.("\n" + receipt)
     return decision
@@ -297,32 +295,6 @@ function approvalChoices(request: PromptRequest): Array<{ decision: AskDecision;
   }
   choices.push({ decision: "reject", label: t.promptReject, key: "n" })
   return choices
-}
-
-export function approvalReason(request: PromptRequest): string {
-  if (request.cause === "auto") return uiText(
-    "auto paused: the classifier kept blocking actions, so this one is yours to decide. Approving resumes auto.",
-    "auto 已暂停：分类器接连拦截操作，这一步交给你决定。批准后 auto 继续。",
-    "auto 一時停止：分類器が続けてブロックしたため、この操作はあなたが判断します。承認すると auto を再開します。",
-  ) + (request.reasons?.length ? " " + request.reasons.join("; ") : "")
-  if (request.cause === "auto-failed") return uiText(
-    "auto: the check gave no answer twice in a row, so this one is yours to decide.",
-    "auto：风险检查连续两次没有给出结果，这一步由你决定。",
-    "auto：リスク判定が 2 回続けて結果を返さなかったため、この操作はあなたが判断します。",
-  ) + (request.reasons?.length ? " " + request.reasons.join("; ") : "")
-  if (request.cause === "mode") return uiText("confirm mode: every gated operation needs approval; this is not a risk finding.", "confirm 模式：每次操作都要确认，并非判定这条命令危险。", "confirm モード：各操作を確認します。危険と判定されたわけではありません。")
-  if (request.cause === "structure") return uiText("The structure of this command requires confirmation.", "命令结构触发确认。", "コマンドの構造により確認が必要です。") + (request.reasons?.length ? " " + request.reasons.join("; ") : "")
-  if (request.reasons?.length) return request.reasons.join("; ")
-  return uiText("No rule and no mode allows this operation by itself.", "当前模式和规则不会自动放行此操作。", "現在のモードとルールでは自動許可されません。")
-}
-
-function approvalBoundary(request: PromptRequest): string | undefined {
-  if (request.permission === "bash") return uiText(
-    "Approval allows this operation; it does not grant paths or change the OS sandbox. /access manages path grants.",
-    "确认只允许执行此操作，不会授予路径权限或改变 OS 沙箱。路径授权由 /access 管理。",
-    "承認は操作を許可します。パス権限や OS サンドボックスは変更しません。パス権限は /access で管理します。",
-  )
-  return undefined
 }
 
 export function renderRequest(request: PromptRequest): string {
@@ -355,10 +327,8 @@ export function askingJob(request: PromptRequest): string | undefined {
  */
 export function requestLines(request: PromptRequest): string[] {
   const lines: string[] = []
-  lines.push(theme.yellow(theme.bold(`⚠ permission required: ${request.permission}`)))
-  if (request.cause) lines.push(approvalReason(request))
-  const boundary = approvalBoundary(request)
-  if (boundary) lines.push(boundary)
+  lines.push(theme.yellow(theme.bold(uiText("⚠ permission required: ", "⚠ 需要确认：", "⚠ 承認が必要：") + operationName(request.permission))))
+  lines.push(approvalReason(request))
 
   const metadata = request.metadata ?? {}
   // A permission requested by a background subagent. **Must be written first** — the user
@@ -366,7 +336,7 @@ export function requestLines(request: PromptRequest): string[] {
   // who's asking, what they see is something they never told anyone to do
   // (see agent/subagent.ts)
   const job = askingJob(request)
-  if (job) lines.push(theme.cyan(`asked by subagent ${job}`))
+  if (job) lines.push(theme.cyan(uiText(`asked by subagent ${job}`, `来自子代理 ${job}`, `サブエージェント ${job} からの要求`)))
   const command = typeof metadata["command"] === "string" ? metadata["command"] : undefined
   const segments = Array.isArray(metadata["segments"]) ? (metadata["segments"] as unknown[]) : undefined
 
@@ -374,34 +344,29 @@ export function requestLines(request: PromptRequest): string[] {
     // The full original text + each subcommand. Either one alone isn't enough:
     // original only → what's hidden in a long command is hard to see; subcommands only →
     // you can't see how they're chained.
-    lines.push(theme.dim("command:"))
+    lines.push(theme.dim(uiText("command:", "命令：", "コマンド：")))
     for (const line of command.split("\n")) lines.push("  " + theme.bold(line))
     // The working directory is only present when it isn't the repo root (see bash.ts). The
     // same `rm -rf build` at the repo root and somewhere else are two different things,
     // and the command text itself doesn't show the difference
     const workdir = metadata["workdirLabel"]
     if (typeof workdir === "string" && workdir.length > 0) {
-      lines.push(theme.dim("in: ") + theme.cyan(workdir))
+      lines.push(theme.dim(uiText("in: ", "目录：", "場所：")) + theme.cyan(workdir))
     }
     if (segments && segments.length > 1) {
-      lines.push(theme.dim(`runs ${segments.length} commands:`))
+      lines.push(theme.dim(uiText(`runs ${segments.length} commands:`, `共 ${segments.length} 条命令：`, `${segments.length} 個のコマンド：`)))
       for (const segment of segments) lines.push("  " + theme.cyan("• " + String(segment)))
     }
   } else {
     for (const pattern of request.patterns) lines.push("  " + theme.bold(pattern))
   }
 
-  if (request.permission.startsWith("path.")) lines.push(`Resolved scope: ${metadata["directory"] ? "directory and descendants" : "exact file"}`)
-
   if (metadata["parseOk"] === false) {
     lines.push(theme.red(`! ${t.promptParseUnsure}`))
   }
 
-  const reasons = request.reasons ?? []
-  if (reasons.length > 0) {
-    lines.push(theme.dim(uiText("Operation details:", "操作详情：", "操作の詳細：")))
-    for (const reason of reasons) lines.push("  " + theme.yellow("• " + reason))
-  }
+  // What auto's check answered, or why it didn't. Everything else is in the reason above
+  if (request.cause === "auto" || request.cause === "auto-failed") for (const found of findings(request)) lines.push(theme.dim("• " + found))
 
   const preview = metadata["preview"]
   if (typeof preview === "string" && preview.length > 0) {

@@ -60,7 +60,8 @@ test("★ a plan stays in the scrollback, and a no can say what should change", 
   await run.line("/permission plan")
   await run.wait(/ plan · ctrl-c/)
   await run.line("make a plan")
-  const card = await run.wait("Start with this plan?")
+  // The card stands below the plan while its lines are still coming
+  const card = await run.wait(/40\. Change file40\.ts[\s\S]*Start with this plan\?/)
   for (const step of ["1. Change file1.ts", "20. Change file20.ts", "40. Change file40.ts"]) expect(card).toContain(step)
   expect(card).not.toContain("allow once")
 

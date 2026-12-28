@@ -121,9 +121,9 @@ export class AccessManager {
       const decision = await this.prompt({
         permission: "path.read", patterns: [path], alwaysPatterns: [path], forbidAlways: false, signal,
         reasons: [uiText(
-          "auto mode wants to read outside the workspace for the first time. Session or always lets auto keep reading outside it; once allows only this file.",
-          "auto 模式第一次要读取工作区外的文件。选「本会话」或「始终」后，auto 可以继续读取工作区外的文件；「仅此一次」只允许这个文件。",
-          "auto モードが初めてワークスペース外を読み取ろうとしています。セッションまたは常に許可すると以後も読み取りを続けます。1 回だけはこのファイルのみです。",
+          "the first file outside the workspace. Once opens only this file; the session or always lets auto read any other as well.",
+          "第一次读取工作区外的文件。「放行一次」只限这个文件；选会话或以后不再问，auto 就能读取工作区外的任何文件。",
+          "ワークスペース外の最初の読み取りです。1 回だけの許可はこのファイルのみ、セッションまたは以後の許可では auto が他のファイルも読めます。",
         )],
         metadata: { ...(owner ? { job: owner } : {}), filePath: path },
       })
@@ -157,13 +157,16 @@ export class AccessManager {
     if (ruled === "allow") return path
     if (this.inScope(path, mode)) return path
     const epoch = this.epoch
+    const directory = existsSync(path) && statSync(path).isDirectory()
     const decision = await this.prompt({
       permission: `path.${mode}`, patterns: [path], alwaysPatterns: [path], forbidAlways: false, signal,
-      reasons: ["This authorization changes filesystem scope, independently of tool approval."],
-      metadata: { ...(owner ? { job: owner } : {}), filePath: path, directory: existsSync(path) && statSync(path).isDirectory(), reasons: [existsSync(path) && statSync(path).isDirectory() ? "Outside initial workspace. Recursive directory access to this resolved directory; /access lists and revokes retained grants." : "Outside initial workspace. Exact file only; no parent directory access is granted."] },
+      reasons: [directory
+        ? uiText("outside the workspace; this opens the folder and everything in it", "在工作区之外；放行后，这个目录及其中所有内容都可访问", "ワークスペースの外です。このフォルダーとその中身すべてが対象になります")
+        : uiText("outside the workspace; this opens only this file", "在工作区之外；仅放行这一个文件", "ワークスペースの外です。このファイルだけが対象です")],
+      metadata: { ...(owner ? { job: owner } : {}), filePath: path, directory },
     })
     if (signal?.aborted || epoch !== this.epoch || decision === "reject") throw new PermissionDeniedError(`path.${mode}`, path, undefined, { who: owner ? "main" : "user" })
-    if (decision === "session" || decision === "always") this.add(path, mode, decision === "always", existsSync(path) && statSync(path).isDirectory())
+    if (decision === "session" || decision === "always") this.add(path, mode, decision === "always", directory)
     return path
   }
 }

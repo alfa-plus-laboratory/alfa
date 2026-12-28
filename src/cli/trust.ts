@@ -19,12 +19,12 @@ import { choose, type Form } from "./form.ts"
 export async function firstFolderReview(form: Form, root: string): Promise<TrustState> {
   const choice = await choose(
     form,
-    `${t.folderSetupTitle(homePath(root))} — ${t.folderSetupTrust}`,
+    `${t.folderSetupTrust}\n${homePath(root)}\n${t.folderSetupTrustWhy}`,
     [
       {
         value: "review",
         label: t.folderSetupTrustCheck,
-        description: `${t.folderSetupTrustCheckHint} ${t.folderSetupTrustWhy.join(" ")}`,
+        description: t.folderSetupTrustCheckHint,
       },
       {
         value: "allow",

@@ -6,6 +6,7 @@
  */
 import { renderCacheOverview } from "./debugger.ts"
 import { redact } from "../util/redact.ts"
+import { commands } from "./commands.ts"
 import { type Choice } from "./form.ts"
 import { bwrapBlocked, sandboxBackend, sandboxStatus } from "../security/sandbox.ts"
 import { sandboxMessage } from "./sandbox-message.ts"
@@ -49,7 +50,7 @@ import { replay } from "./replay.ts"
 import { rewindCommand } from "./rewind.ts"
 import { relativeTime } from "./sessions.ts"
 import { Activity } from "./activity.ts"
-import { displayWidth, padToWidth } from "./width.ts"
+import { displayWidth, padToWidth, wrapToWidth } from "./width.ts"
 import { terminalText } from "./terminal-text.ts"
 import { theme } from "./theme.ts"
 
@@ -358,7 +359,7 @@ export async function slashCommand(
       resumeCommand(deps)
       return true
     case "/help":
-      deps.reply(theme.dim(t.helpPlain))
+      deps.reply(helpText(process.stdout.columns ?? 80))
       return true
     case "/skills":
       skillsCommand(deps)
@@ -787,6 +788,16 @@ async function modelCommand(arg: string, deps: InteractiveDeps): Promise<void> {
   //   fit on the spot. This must be said **before** the next turn — find out it's over the
   //   limit only after sending, and all the user has left is an error
   deps.settleContext()
+}
+
+/** From the command table itself, so that a new command can't be missing here */
+export function helpText(columns: number): string {
+  const rows: Array<[string, string]> = [...t.helpKeys, ["", ""], ...commands().map((one): [string, string] => [one.name, one.hint])]
+  const name = Math.max(...rows.map(([key]) => displayWidth(key))) + 2
+  return rows.map(([key, text]) => {
+    const [first = "", ...rest] = wrapToWidth(text, Math.max(8, columns - name - 3))
+    return ["  " + padToWidth(key, name) + theme.dim(first), ...rest.map((line) => " ".repeat(name + 2) + theme.dim(line))].join("\n").trimEnd()
+  }).join("\n")
 }
 
 /**
