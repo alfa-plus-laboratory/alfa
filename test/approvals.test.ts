@@ -50,6 +50,13 @@ describe("persisting to disk", () => {
     expect(loadApprovals("/repo", path)).toEqual([])
   })
 
+  test("★ a rule from before that covers more than was shown is asked for again", () => {
+    const path = scratch()
+    const stored = ["FOO=1 *", "python -c *", "git -C *", "FOO=1 npm test *", "npm run build *", "git commit *", "make *", "python -c print(1)"]
+    writeFileSync(path, JSON.stringify({ version: 1, workspaces: { "/repo": stored.map((pattern) => ({ permission: "bash", pattern, time: 1 })) } }))
+    expect(loadApprovals("/repo", path).map((one) => one.pattern)).toEqual(["FOO=1 npm test *", "npm run build *", "git commit *", "make *", "python -c print(1)"])
+  })
+
   test("★ a hand-edited permission:* is always dropped", () => {
     // This would allow **every tool added in the future**, including ones the user has
     // never seen

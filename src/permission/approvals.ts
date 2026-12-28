@@ -28,6 +28,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { ensureDirSync } from "../fs/dir.ts"
 import { dirname, join } from "node:path"
 import { dataDir } from "../util/xdg.ts"
+import { alwaysPattern } from "./arity.ts"
 import type { Rule, Ruleset } from "./rules.ts"
 
 /** One stored allow. action is always allow, so it isn't in the file — see header ②. */
@@ -125,7 +126,16 @@ function isUsable(record: unknown): record is ApprovalRecord {
   if (value["permission"] === "*") return false
   if (typeof value["pattern"] !== "string" || value["pattern"].length === 0) return false
   if (typeof value["time"] !== "number" || !Number.isFinite(value["time"])) return false
-  return true
+  return !tooBroad(value["permission"], value["pattern"])
+}
+
+/**
+ * Versions before 0.20 saved "always" for `FOO=1 npm test` as `FOO=1 *` and for
+ * `python -c …` as `python -c *`: every command, any program. Nobody was shown that, so such
+ * a record is asked for again. It is one that the same command would no longer be saved as.
+ */
+function tooBroad(permission: string, pattern: string): boolean {
+  return permission === "bash" && pattern.endsWith(" *") && alwaysPattern(pattern.slice(0, -2).split(" ")) !== pattern
 }
 
 function same(a: ApprovalRecord, b: ApprovalRecord): boolean {
