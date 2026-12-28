@@ -8,9 +8,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { onlyLooks } from "../src/env/git.ts"
+import { GitOfLine, lookingGitEnv, onlyLooks } from "../src/env/git.ts"
 import { PermissionGate } from "../src/permission/gate.ts"
 import { ALL_MODES, type PermissionMode } from "../src/permission/mode.ts"
+import { GIT_LOOKING, readOptions, type Known } from "../src/permission/options.ts"
 import { judge, split } from "../src/permission/quiet.ts"
 import { readShell } from "../src/permission/shell.ts"
 import type { PermissionRules } from "../src/permission/user-rules.ts"
@@ -335,6 +336,62 @@ describe.skipIf(process.platform === "win32")("what a patch shows", () => {
     expect(lines("git diff", "git diff --stat", "git diff -- src", "git diff HEAD")).toEqual([["git diff", undefined], ["git diff --stat", "looks"], ["git diff -- src", "looks"], ["git diff HEAD", undefined]])
     git(repo, "add", "-A")
     expect(lines("git diff", "git diff --cached")).toEqual([["git diff", "looks"], ["git diff --cached", undefined]])
+  })
+
+  describe("★ is asked for with the same words", () => {
+    const moved = join(dir, "moved"), write = (path: string, text: string) => writeFileSync(join(moved, path), text), save = (name: string) => { git(moved, "add", "-A"); git(moved, "commit", "-qm", name) }
+    const key = "KEY=SECRETVALUE\nB=2\nC=3\nD=4\nE=5\n"
+    beforeAll(() => {
+      mkdirSync(join(moved, "src"), { recursive: true })
+      git(moved, "init", "-q", "-b", "main")
+      write("a.txt", "a\n"); save("one")
+      write(".env", `${key}white  \n`); save("sec:ond")
+      git(moved, "mv", ".env", "notes.txt"); write("notes.txt", `${key}white  \nneedle\n`); save("three")
+      git(moved, "checkout", "-qb", "side", "HEAD~1"); write(".env", `${key}white  \nside\n`); write("src/b.txt", "b\n"); save("side")
+      git(moved, "checkout", "-q", "main"); git(moved, "merge", "-q", "side"); write("notes.txt", `${key}white  \nboth\n`); save("merged")
+      git(moved, "tag", "-am", "a tag", "v1"); write("a.txt", "b\n"); save("last")
+    })
+    const names = (text: string) => [...text.matchAll(/^(?:diff --git a\/(\S+) b\/(\S+)|diff --(?:cc|combined) (\S+)|(?:rename|copy) (?:from|to) (\S+))$/gm)].flatMap((found) => found.slice(1)).filter((name) => name !== undefined)
+    const asked = new GitOfLine(moved)
+    /** What the patch has and nobody was told. "asks" = it can't be told, and then it isn't quiet */
+    const untold = (sub: string, words: string[]): string[] | "asks" => {
+      const read = readOptions(GIT_LOOKING[sub]!, words)
+      if (typeof read === "string") throw new Error(read)
+      const shown = Bun.spawnSync(["git", sub, ...words], { cwd: moved, env: { ...process.env, ...lookingGitEnv() } as Record<string, string> })
+      const said = asked.patch(moved, sub, words, read.operands)
+      if (typeof said === "string") return shown.exitCode === 0 ? "asks" : []
+      return names(shown.stdout.toString()).filter((name) => !said?.includes(join(moved, name)))
+    }
+    const VALUES: Record<string, string> = { "unified=": "1", "diff-filter=": "R", "max-count=": "1", "skip=": "1", "author=": "t", "committer=": "t", "grep=": "three", "since=": "2000-01-01", "after=": "2000-01-01", "until=": "2099-01-01", "before=": "2099-01-01", "date=": "iso", "format=": "%h", U: "1", G: "needle", S: "needle", l: "1", n: "1" }
+    const optionsOf = (known: Known): string[] => [
+      ...(known.long ?? "").split(" ").map((each) => (each.endsWith("=") ? `--${each}${VALUES[each]}` : `--${each.replace("?", "")}`)),
+      ...[...(known.flags ?? "")].map((letter) => `-${letter}`), ...[...(known.values ?? "")].map((letter) => `-${letter}${VALUES[letter]}`),
+    ]
+
+    for (const sub of ["diff", "log", "show"]) test(`git ${sub}, with every option that is quiet`, () => {
+      const about = sub === "diff" ? [["HEAD~2", "HEAD"], ["side", "main"]] : sub === "log" ? [[]] : [["HEAD~3"], ["HEAD~2"], ["HEAD"]]
+      const asks = new Set<string>()
+      for (const option of optionsOf(GIT_LOOKING[sub]!)) for (const words of about) {
+        const found = untold(sub, ["-p", option, ...words])
+        if (found === "asks") asks.add(option)
+        else expect([option, found]).toEqual([option, []])
+      }
+      // They want another form themselves, and `git show --all` has the merge in it that renames
+      expect([...asks].filter((option) => !/^(?:-s|--name-only|--no-patch|--quiet|--all|--tags)$/.test(option))).toEqual([])
+    }, 60_000)
+
+    test("filters, counts and renames together", () => {
+      for (const words of [["-p", "--diff-filter=R"], ["-p", "--diff-filter=R", "-1"], ["-p", "-Sneedle", "-1"], ["-p", "-Sneedle", "--no-renames", "-1"], ["-p", "-Gside", "-1"], ["-p", "-m", "--first-parent"], ["-p", "--graph"], ["-p", "--graph", "--color=always", "-2"], ["-p", "--follow", "--", "notes.txt"]]) expect([words, untold("log", words)]).toEqual([words, []])
+      // The old name of a file that a merge renamed stands nowhere
+      expect(new GitOfLine(moved).patch(moved, "show", ["HEAD~1"], [0])).toContain("renamed in a merge")
+    })
+
+    test("so `.env` isn't shown under another option, another name, or a date", () => {
+      const date = git(moved, "log", "-1", "--skip=4", "--format=%cd", "--date=format:%Y-%m-%d %H:%M:%S").stdout.toString().trim()
+      const shows = ["git diff --exit-code side HEAD~3", "git show --exit-code HEAD~2", "git show --diff-filter=R HEAD~2", "git log -p --diff-filter=R", "git diff --diff-filter=RM side HEAD", "git -C src diff side --exit-code", "git diff --check HEAD~5 side", "git log --check", "git log --relative -p", `git show 'main@{${date}}'`, "git show 'HEAD^{/sec:ond}'", "git show ':/sec:ond'", "git show 'main^{/three}'"]
+      for (const line of shows) expect([line, judge(line, moved, moved).line]).toEqual([line, undefined])
+      expect(["git show 'HEAD@{0}'", "git log -p -1", "git diff --quiet", "git log --diff-filter=R --stat"].map((line) => judge(line, moved, moved).line)).toEqual(["looks", "looks", "looks", "looks"])
+    })
   })
 })
 

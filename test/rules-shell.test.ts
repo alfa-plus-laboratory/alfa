@@ -25,6 +25,7 @@ function repo(name: string, files: Record<string, string>, later: Record<string,
   return root
 }
 const ROOT = repo("project", { "internal/plan.txt": "INTERNAL\n", "protected/a": "a\n", "src/a.ts": "a\n", "src/b.py": "b\n", "src/m.go": "", "README.md": "hi\n", victim: "v\n", "package.json": "{}", ".gitignore": ".env\nx.tar\n" })
+mkdirSync(join(ROOT, "empty"))
 writeFileSync(join(ROOT, ".env"), "KEY=1\n")
 writeFileSync(join(ROOT, "src/a.ts"), "changed\n")
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -87,6 +88,49 @@ describe("a rule about a command", () => {
   })
 })
 
+describe("a rule about a command, as people write it most", () => {
+  test("★ holds for a version, for the packages of the project and for a toolchain", async () => {
+    await all("deny", { deny: ["Bash(npm publish *)", "Bash(vercel *)", "Bash(cargo publish *)", "Bash(changeset publish *)", "Bash(wrangler deploy *)", "Bash(supabase db reset *)", "Bash(prisma migrate reset *)", "Bash(ruff *)"] }, [
+      "npx npm publish", "npx npm@latest publish", "npx vercel --prod", "npx vercel@latest --prod", "npx --yes vercel@39.1.0 --prod", "npx wrangler@4 deploy", "npx supabase@latest db reset", "pnpm dlx vercel@latest", "bunx vercel@latest", "uvx ruff@latest check", "uvx ruff==0.4 check", "pipx run ruff==0.4",
+      "pnpm vercel --prod", "yarn vercel --prod", "bun wrangler deploy", "bun run wrangler deploy", "pnpm changeset publish", "npx @changesets/cli publish", "npx @changesets/cli@2 publish", "pnpm prisma migrate reset", "pnpm --filter db prisma migrate reset", "pnpm -C db prisma migrate reset", "yarn prisma migrate reset", "yarn workspace db prisma migrate reset", "yarn workspaces foreach -A run prisma migrate reset",
+      "cargo +nightly publish", "rustup run nightly cargo publish", "corepack npm publish", "corepack pnpm vercel --prod", "npm publish", "cargo publish",
+    ])
+    await all("deny", { deny: ["Bash(npx vercel *)", "Bash(npm exec vercel *)"] }, ["npx vercel@latest --prod", "npm exec vercel@latest"])
+    await all("run", { deny: ["Bash(vercel *)", "Bash(add *)", "Bash(run *)", "Bash(test *)"] }, ["pnpm add vercel", "yarn add vercel@latest", "npm install vercel", "bun add vercel", "pnpm --filter web build", "pnpm run build", "yarn workspace web build", "bun run build", "npx vercel-build"])
+  })
+
+  test("★ holds behind the names the GNU programs have on macOS", async () => {
+    await all("deny", { deny: ["Bash(rm *)"] }, ["grm -rf victim", "gtimeout 5 rm victim", "genv A=1 rm victim", "arch -x86_64 rm victim", "xcrun rm victim", "chronic rm victim", "unbuffer rm victim", "gxargs rm < list", "flock lock env -u A -u B -u C -u D rm victim"])
+    await all("deny", { deny: ["Edit(protected/**)", "Read(internal/**)"] }, ["gcp README.md protected/a", "gtar xf x.tar -C protected", "gsed -i s/a/b/ protected/a", "gcat internal/plan.txt"])
+  })
+
+  test("★ `-R`, `--recursive` and `--force` are the letters of `rm -rf`, and of a forced push", async () => {
+    await all("deny", { deny: ["Bash(rm -rf *)"] }, ["rm -Rf x", "rm -fR x", "rm -R -f x", "rm --recursive --force x", "rm -r --force x", "rm --rec --fo x"])
+    await all("deny", { deny: ["Bash(rm -r *)"] }, ["rm -R x", "rm -fR x", "rm --recursive x"])
+    await all("deny", { deny: ["Bash(rm --recursive *)", "Bash(git push --force *)", "Bash(git commit --no-verify *)"] }, ["rm -rf x", "rm -R x", "git push -f", "git push origin main -f", "git push --forc origin main", "git -C . push -fu origin x", "git commit -nm x", "git commit --no-v -m x"])
+    await all("run", { deny: ["Bash(rm -rf *)", "Bash(git push --force *)", "Bash(git commit --no-verify *)"] }, ["rm -R x", "rm --force x", "git push -n origin main", "git push --follow-tags", "git commit -m x", "git clean -n"])
+  })
+
+  test("★ is no rule against its words in quotes, nor against the exit code of a pipe", async () => {
+    const push = { deny: ["Bash(git push *)"] }
+    await all("run", push, [
+      "timeout 10 grep -rn \"git push\" .", "git ls-files | xargs grep -n \"git push\"", "npm test -- -t \"git push\"", "npx vitest run -t \"git push works\"", "sudo -u bob grep -rn \"git push\" .", "nx run a:b --msg=\"git push\"", "pytest -k \"git push\"", "gh pr create --body \"git push\"",
+      "npm test 2>&1 | tail -5; echo \"exit ${PIPESTATUS[0]}\"", "a=(x y); echo \"${a[@]}\" \"${a[1]}\" \"${#a[@]}\"",
+    ])
+    // Where a shell does get the text it is one, and behind a program that nobody here knows it may be
+    await all("deny", push, ["watch \"git push\"", "watch -n 5 \"git push\"", "env -S \"git push\"", "npx -c \"git push\"", "npx --call=\"git push\"", "npm exec -c \"git push\"", "pnpm -c exec \"git push\"", "script -c \"git push\" x", "flock l -c \"git push\"", "timeout 5 sh -c \"git push\"", "parallel \"git push\" ::: a", "alias p=\"git push\""])
+    await all("ask", push, ["concurrently \"npm run a\" \"git push\"", "npx concurrently -k \"npm run a\" \"git push\"", "env GIT_EDITOR=\"git push\" git commit", "echo ${x@P}", "echo ${a[$i]}"])
+  })
+
+  test("a list of files as long as it gets is read in no time, and asks nothing", async () => {
+    const files = Array.from({ length: 1_500 }, (_, at) => `src/file${at}.ts`).join(" "), started = performance.now()
+    await all("run", { deny: ["Bash(rm *)"] }, [`npx eslint ${files}`, `sudo tool ${files}`, `prettier --check ${files}`])
+    await all("ask", { deny: ["Bash(rm *)"] }, [`env ${files.replaceAll("src/", "").replaceAll(".ts", "=1")} ls`])
+    // It took five seconds for each of them
+    expect(performance.now() - started).toBeLessThan(6_000)
+  })
+})
+
 describe("a rule about files", () => {
   const hidden = { deny: ["Read(internal/**)"] }
 
@@ -111,12 +155,41 @@ describe("a rule about files", () => {
     } finally { writeFileSync(join(ROOT, "internal/plan.txt"), "INTERNAL\n") }
   })
 
+  test("★ holds for a search in a commit, and for what is said to stay out", async () => {
+    await all("deny", hidden, [
+      "git grep -n INTERNAL", "git grep -n INTERNAL HEAD", "git grep -e INTERNAL HEAD", "git --no-pager grep INTERNAL main", "git grep INTERNAL -- ':!src'", "git grep INTERNAL -- ':(exclude)src'", "git grep INTERNAL HEAD -- ':!src'", "cd src && git grep INTERNAL -- :/", "cd src && git grep INTERNAL -- ..",
+      "git show 'HEAD@{2020-01-01 10:00:00}:internal/plan.txt'", "git show 'HEAD^{/a:b}:internal/plan.txt'", "git checkout-index -p internal/plan.txt", "git merge-file -p internal/plan.txt a b", "cat {internal,src}/plan.txt",
+      "git interpret-trailers internal/plan.txt", "date -f internal/plan.txt", "file -f internal/plan.txt", "wc --files0-from=internal/plan.txt",
+    ])
+    await all("ask", hidden, ["git rev-list --all | xargs git grep INTERNAL", "git grep INTERNAL $(git rev-parse HEAD)", "git show ':/one'", "git show 'HEAD^{/one}'", "git difftool -y -x cat HEAD~2", "git fast-export HEAD", "git add -p", "git checkout -p HEAD~1", "git restore -p .", "git commit --dry-run -v"])
+    await all("run", hidden, ["git grep a -- src", "git grep a HEAD -- src", "git grep a -- ':!internal'", "git grep internal src", "git grep -A 3 internal src", "cd src && git grep a HEAD", "git add -u", "git commit -am fixup", "git stash push -m x", "date +%s"])
+  })
+
+  test("★ holds for a file that only older commits have", async () => {
+    const root = repo("gone", { "internal/old.txt": "OLD\n", "a.txt": "a\n" })
+    run(root, "rm", "-q", "internal/old.txt")
+    run(root, "commit", "-qm", "two")
+    await all("deny", hidden, ["git show", "git show --exit-code", "git show > out", "git log -p | head > out", "git show HEAD~1:internal/old.txt"], { root })
+    await all("ask", hidden, ["git grep OLD HEAD~1", "git format-patch --stdout HEAD~1", "git -c a.b=c show", "GIT_DIR=.git git show"], { root })
+    await all("run", hidden, ["git show --stat", "git grep a", "git diff"], { root })
+  })
+
+  test("★ holds for what an archive, a link or a tool puts into the folder it runs in", async () => {
+    await all("deny", { deny: ["Edit(protected/**)"] }, [
+      "cd protected && tar xf ../x.tar", "tar cf - src | (cd protected && tar xf -)", "tar xf x.tar protected/n", "unzip -qo x.zip 'protected/*'", "cd protected && unzip ../x.zip", "cd protected && 7z x ../x.7z", "git config -f protected/a x.y z", "git config --file=protected/a x.y z", "python3 -m json.tool package.json protected/j", "cd protected && npm init -y", "cd protected && git init", "npm pack --pack-destination protected", "git checkout-index --prefix=protected/ -a",
+      "ln -s ../protected/a src/l; echo X > src/l", "ln -s ../protected src/l && cp README.md src/l/a", "ln -s \"$PWD/protected/a\" l; tee l < README.md", "cd src && ln -s ../protected/a && echo X > a", "ln protected/a src/h", "cp -l protected/a src/h", "find . -name protected -exec rm -rf {} +", "find . -type d -name protected | xargs rm -rf", "chmod 000 protected", "rmdir protected", "echo x > protected/{a,b}",
+      "sed -n 'wprotected/a' README.md", "sed -n 's/a/b/gw protected/a' README.md", "sed --expression='w protected/a' README.md", "gawk -i inplace '{print}' protected/a",
+    ])
+    await all("run", { deny: ["Edit(protected/**)", "Edit(src/**/gen)"] }, ["tar xf x.tar", "tar xf x.tar dist", "unzip x.zip", "git config -f protected/a --get x.y", "ln -s ../protected/a src/l", "ln -s ../protected/a src/l; cat src/l", "ln README.md src/h", "mkdir -p src", "chmod 755 src", "sed 's/new w protected\\/a/x/' README.md", "sed 'y/abw/xyz/' README.md"])
+  })
+
   test("★ holds for programs that write under a name of their own", async () => {
     await all("deny", { deny: ["Edit(protected/**)"] }, [
       "perl -0pi -e s/a/b/ protected/a", "perl -i.bak -pe s/a/b/ protected/a", "ruby -pi -e x protected/a", "sed -Ei s/a/b/ protected/a", "sed -n 'w protected/a' README.md", "awk '{print > \"protected/a\"}' README.md", "tar czf protected/a src", "tar -cf protected/a src", "tar xf x.tar --directory=protected", "zip -r protected/a.zip src", "unzip x.zip -d protected",
       "gzip protected/a", "gunzip protected/a.gz", "xz protected/a", "bzip2 protected/a", "split -b 10 README.md protected/x", "find src -name '*.ts' -exec cp {} protected \\;", "find README.md -fprintf protected/a x", "openssl rand -out protected/a 8", "openssl req -keyout protected/k -out x", "ssh-keygen -t ed25519 -f protected/k", "curl -sSLo protected/a https://x.example", "curl --output-dir protected -O https://x.example/a", "wget -qOprotected/a https://x.example", "cd protected && curl -O https://x.example/a",
       "gcc -o protected/a x.c", "npx tsc --outDir protected", "npx esbuild a.ts --outfile=protected/a", "python3 -m venv protected/venv", "git show HEAD:README.md > protected/a", "git archive -o protected/a HEAD", "git diff --output=protected/a", "git format-patch -o protected HEAD", "git apply --directory=protected x.patch", "git clone x protected/y", "git worktree add protected/w", "git rm -r --cached protected", "git mv protected/a b",
       "patch protected/a < x.patch", "patch -p1 <<'EOF'⏎--- a/protected/a⏎+++ b/protected/a⏎@@ -1 +1 @@⏎-a⏎+b⏎EOF", "chmod 600 protected/a", "ed -s protected/a <<< w", "vim -es '+wq' protected/a", "docker cp web:/x protected/a", "aws s3 cp s3://b/x protected/a", "pg_dump -f protected/a db", "ffmpeg -i in.mp4 protected/out.mp4", "yq -i '.a=1' protected/a", "script -c true protected/a", "rm -rf protected", "rm -rf ./*",
+      "mv empty protected/", "mkfifo protected/f", "mktemp --tmpdir=protected", "xxd -r - protected/a", "objcopy README.md protected/a", "curl --trace protected/a https://x.example",
     ])
     await all("run", { deny: ["Edit(protected/**)"] }, ["cat protected/a", "pytest protected/test_a.py", "tar cf x.tar protected", "gzip -c protected/a", "tar tf protected/a.tar", "openssl dgst protected/a", "perl -ne 'print' protected/a", "docker cp protected/a web:/x", "curl -o x https://x.example", "node protected/a", "git log -p -- protected"])
   })
@@ -130,6 +203,35 @@ describe("ordinary work beside a rule about .env", () => {
       "cd src && grep -rn a .", "cd src; grep -rn a .", "grep -rn a src", "grep -rn a . --include='*.ts'", "grep -rn a . --exclude=.env", "grep -rn --exclude=.env --exclude-dir=node_modules a .", "rg a", "git grep a", "rsync -a --exclude=.env . ../copy", "tar czf x.tar --exclude=.env .", "tar --exclude='.env' -czf x.tar .", "cp -r src ../x",
       "black .", "ruff format .", "ruff check --fix .", "npx prettier --write .", "npx eslint . --fix", "gofmt -w .", "go fmt ./...", "npx prettier --write 'src/**/*.ts'", "git checkout .", "git checkout -- .", "git restore .", "git restore --staged .", "git reset --hard", "git clean -fd", "git add -A", "git diff", "npm test > out.log", "unzip x.zip", "bash <<'EOF'⏎npm test⏎EOF",
     ])
+  })
+
+  test("★ goes on where the name is only a part of the code, and where nothing is named", async () => {
+    await all("run", env, [
+      "sed -i 's/process\\.env\\.API/import.meta.env.API/' src/a.ts", "sed -n '/process\\.env/p' src/a.ts", "sed -E -e 's/\\.env/x/' README.md", "sed -i '' 's/a/b/' README.md", "sed -i '' -e 's/a/b/' README.md", "sed -i .bak 's/process\\.env/x/' README.md", "sed '' README.md", "sed -i \"s/$OLD/$NEW/\" README.md",
+      "awk -F= '{print $1}' README.md", "awk -F '=' '{print $1}' README.md", "awk '/\\.env/ {print FILENAME}' README.md", "perl -ne 'print if /process\\.env\\./' src/a.ts", "perl -pi -e 's/process\\.env/x/g' src/a.ts", "ruby -ne 'puts $_ if /\\.env/' README.md", "cat ''", "touch ''", "mkdir -p src .", "chmod 755 .",
+    ])
+    // With a rule for a whole folder, too
+    await all("run", { deny: ["Edit(protected/**)"] }, ["sed -i '' 's/a/b/' README.md", "find . -name '*.log' -not -path './node_modules/*' -delete", "sed -i '' -e 's/a/b/' src/a.ts"])
+    await all("deny", env, ["sed -n p .env", "sed -ne p .env", "sed -n -e p -- .env", "sed -i '' 's/a/b/' .env", "sed -i.bak 's/a/b/' .env", "sed -n '1r .env' README.md", "sed -f .env README.md", "awk 1 .env", "awk -F= '{print}' .env", "awk -f .env README.md", "perl -pe 1 .env", "perl .env", "perl -lne print .env", "ruby -pi -e x .env"])
+  })
+
+  test("★ goes on where a `find` leaves the file out, and asks where that shows only when it runs", async () => {
+    await all("run", env, [
+      "find . -type f -name '*.ts' -not -path './node_modules/*' | xargs wc -l", "find . -type f -name '*.ts' ! -path '*/node_modules/*' -print0 | xargs -0 sed -i 's/a/b/'", "find . -name '*.log' -not -path './node_modules/*' -delete", "find . \\( -name '*.js' -o -name '*.ts' \\) | xargs grep -l foo", "find . -name '*.js' -o -name '*.ts' | xargs grep -l foo",
+      "find . -iname '*.ts' -exec grep -l foo {} \\;", "find . -name src -prune -o -name '*.md' -print | xargs grep foo", "find . -path ./src -prune -o -type f -name '*.md' -print | xargs grep foo", "find . -type f -path './src/*' | xargs grep foo", "find . -type d -empty -delete", "find . -type d -exec chmod 755 {} +", "find . -maxdepth 1 -type f -not -name '.*' -exec cat {} +", "find . -name '*.pyc' -o -name __pycache__ | xargs rm -rf", "find . -type f -name '*.md' -size +1k -exec cat {} +",
+    ])
+    await all("deny", env, ["find . -type f | xargs cat", "find . -name '.e*' -exec cat {} +", "find . -not -name '*.ts' -type f | xargs cat", "find . -maxdepth 1 -type f -exec cat {} +", "find . -iname '.ENV' -delete", "find . \\( -name x -o -name .env \\) -exec rm {} \\;", "find . -name src -prune -o -type f -print | xargs cat"])
+    await all("ask", env, ["find . -type f -size +1k -exec cat {} +", "find . -type f -mmin -5 | xargs rm", "find . -regex '.*x' -exec cat {} +", "find . -name '[.]env' -exec cat {} +", "find . -type f -newer README.md -delete"])
+  })
+
+  test("★ goes on where the pattern of what stays out covers it", async () => {
+    await all("run", env, ["grep -rn foo --exclude='.env*' .", "grep -rn foo --include=*.{ts,tsx} .", "grep -rn foo --exclude-dir={node_modules,dist} src", "rsync -a . h:/srv --exclude '.env*'", "zip -qr x.zip . -x '.env*'", "zip -qr x.zip . -x '*.env'", "tar --exclude='.env*' -czf x.tgz .", "rg --hidden -g '!.env' foo"])
+    await all("deny", env, ["grep -rn foo --exclude='*.ts' .", "zip -qr x.zip . -x 'src/*'", "rsync -a . h:/srv --exclude '*.log'", "rg --hidden -g '!.env' -g '*' foo", "cp {.env,README.md} /tmp"])
+    await all("ask", env, ["rsync -a . h:/srv --exclude-from=.gitignore", "tar czf x.tgz --exclude-from=.gitignore ."])
+    // The folder is a part of the name in the archive
+    const root = repo("nested", { "conf/.env": "KEY=1\n" })
+    await all("deny", env, ["zip -qr x.zip conf -x .env"], { root })
+    await all("run", env, ["zip -qr x.zip conf -x conf/.env"], { root })
   })
 
   test("★ is refused with the file, the rule and another way where it is among them", async () => {
@@ -174,5 +276,18 @@ describe("an allow", () => {
     // The file may have an allow of its own, and stays protected where edits run by themselves
     await all("run", { allow: ["Bash(npm test *)", "Edit(*.log)"] }, ["npm test > out.log"], { mode: "default" })
     await all("ask", rules, ["echo x > .git/hooks/pre-commit", "echo x > ../out", "echo x > .env"], { mode: "acceptEdits" })
+  })
+
+  test("★ to look at things writes no file on the side, and one to write reaches no hook", async () => {
+    const looks = { allow: ["Bash(git diff *)", "Bash(git log:*)", "Bash(git show *)", "Bash(sed *)", "Bash(awk *)", "Bash(sort *)", "Bash(tree *)"] }, options = { mode: "default", dontAsk: true } as const
+    await all("refused", looks, [
+      "git diff --no-index --output=README.md /dev/null package.json", "git diff --no-index --output=.git/hooks/pre-commit /dev/null README.md", "git log --output=package.json -1", "git show --outpu=package.json", "sort -o package.json README.md", "tree -o package.json",
+      "sed -n 'w .git/hooks/y' README.md", "sed -n 'w.git/hooks/y' README.md", "sed -n 's/h/x/gw src/a.ts' README.md", "sed '1e touch PWNED' README.md", "sed 's/h/touch PWNED/e' README.md", "sed -f script.sed README.md", "sed -n \"$(cat script)\" README.md", "awk '{print > \"src/a.ts\"}' README.md", "awk -v f=src/a.ts '{print > f}' README.md", "awk 'BEGIN{system(\"touch PWNED\")}'", "awk 'BEGIN{\"id\" | getline x}'",
+    ], options)
+    await all("run", looks, ["git diff --exit-code", "git log --format=%h -3", "sed -n '/a/,/b/p' README.md", "sed -e 's/a/b/g' -e '/^#/d' README.md", "sed 's|w x|r y|' README.md", "sed -n 'w /dev/stdout' README.md", "sed '/x/{s/a/b/;p}' README.md", "awk '$3 > 100 {print $1}' README.md", "awk -F: '{n[$1]++} END {for (k in n) print k, n[k]}' README.md", "sort -u README.md"], options)
+    const writes = { allow: ["Bash(cp *)", "Bash(tee *)", "Bash(tar *)", "Bash(go build *)", "Bash(git archive *)"] }
+    await all("run", writes, ["cp README.md src/c.md", "tar czf x.tgz src", "go build -o bin/x ./cmd", "git archive -o x.tar HEAD"], options)
+    await all("refused", writes, ["cp README.md .git/hooks/pre-commit", "cp README.md .env", "tar xf x.tar -C .git", "go build -o .git/hooks/pre-commit ./cmd", "git archive -o .husky/pre-push HEAD", "ln -s .git/hooks h; cp README.md h/pre-commit"], options)
+    await all("run", { allow: ["Bash(cp *)", "Edit(.git/hooks/**)"] }, ["cp README.md .git/hooks/pre-commit"], options)
   })
 })

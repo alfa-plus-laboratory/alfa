@@ -301,15 +301,26 @@ export class UserRules {
       // A folder that belongs to the rule itself
       if (hit && !hit.within) return hit
       doubtful ??= hit && { ...hit, doubtful: true }
+      doubtful ??= each.gone && this.gone(rule, each.folder, each.gone())
     }
+    if (mode === "write") for (const folder of view.folders) if ([folder, join(folder, SOMETHING)].some((path) => this.hit(rule, path, mode, false))) return { path: folder }
+    for (const path of doubtful ? [] : view.perhaps[mode]) doubtful ??= this.hit(rule, path, mode, true) && { path, doubtful: true }
     return doubtful
+  }
+
+  /** Is the rule about a file that is no longer there, and that an older commit may show? */
+  private gone(rule: UserRule, folder: string, files: Iterable<string> | undefined): Hit | undefined {
+    if (files === undefined) return { path: folder, doubtful: true }
+    for (const path of files) if (within(path, folder) && this.hit(rule, path, "read", false, undefined, path)) return { path, doubtful: true }
+    return undefined
   }
 
   /**
    * ★ An allow speaks for the command it names and for nothing that comes with it: every other
-   *   command of the line has to be allowed or only look at things, and a redirect may write
-   *   only where an edit would run without a question, which in default is nowhere. In a loop,
-   *   a condition or a group the same words can be another program.
+   *   command of the line has to be allowed or only look at things, and what it writes beside
+   *   its work (`>`, `git diff --output=x`) may only go where an edit would run without a
+   *   question, which in default is nowhere. In a loop, a condition or a group the same words
+   *   can be another program.
    */
   private allowsAll(view: ShellView, editing: boolean): UserRule | undefined {
     const { scan } = view
@@ -330,7 +341,10 @@ export class UserRules {
     if (![command, plainCommand(command)].some((each) => match(rule.specifier!, [...each.assignments, ...each.words].map((word) => word.raw).join(" ")))) return false
     // `find *` was written with searching in mind, not `find … -delete`
     if (rule.specifier!.includes("*") && line.scan.details.some((reason) => reason.kind === "structure" && reason.command === command)) return false
-    return command.redirects.length === 0 || view.redirected.every((path) => path !== undefined && this.mayWrite(path, editing))
+    if (!view.beside.every((path) => path !== undefined && this.mayWrite(path, editing))) return false
+    // Writing is the work of `cp` and `tar`, but `cp *` was no yes to a git hook
+    const home = canonicalPath(this.root)
+    return view.writes.every((path) => { const real = canonicalPath(path); return !(isProtectedPath(path, this.root) || isProtectedPath(real, home) || isSecretPath(path, this.root, real)) || this.mayWrite(path, editing) })
   }
 
   private mayWrite(path: string, editing: boolean): boolean {
@@ -456,7 +470,8 @@ export function pathPattern(specifier: string, root: string): PathPattern {
   const starts = [...new Set([join(base, literal), canonicalPath(join(base, literal))].map((each) => each.replace(/(.)\/+$/, "$1")))]
   const flags = FOLDED ? "is" : "s"
   const expressions = starts.map((start) => new RegExp(`^${escape(start === "/" ? "" : start)}${rest === "" ? "" : `/${globSource(rest)}`}(?:/.*)?$`, flags))
-  return { matches: (path) => expressions.some((each) => each.test(path.replaceAll("\\", "/"))), inside: starts, anywhere: literal === "" && /[^*/]/.test(rest) }
+  // ★ Elsewhere a backslash is a letter, and `s/process\.env/x/` no file called `.env`
+  return { matches: (path) => expressions.some((each) => each.test(process.platform === "win32" ? path.replaceAll("\\", "/") : path)), inside: starts, anywhere: literal === "" && /[^*/]/.test(rest) }
 }
 
 function escape(text: string): string {

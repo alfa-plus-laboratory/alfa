@@ -3,37 +3,35 @@
  * `find … -exec rm {} +` and `uv run rm x` are all an `rm x`.
  *
  * ⚠ Only for rules that refuse or ask. Which word belongs to the wrapper (`sudo -u bob rm x`,
- *   `timeout 5 rm x`) isn't known, so every ending of the line counts. That may ask once too
- *   often, and must never allow anything.
+ *   `timeout 5 rm x`) isn't known, so the line is looked at from each of the first words on.
+ *   That may ask once too often, and must never allow anything.
  *
- * A program nobody here knows may be a wrapper as well (`mise exec -- rm x`, `fd -x rm`). What
+ * A program nobody here knows may be a wrapper as well (`fd -x rm`, `concurrently 'rm x'`). What
  * stands behind it is no refusal, because it may just as well be an argument, but a question.
  */
 import type { ShellCommand, Word } from "../tool/bash/parse.ts"
-import { baseName, INDIRECT_EXEC, isPlain, isShell, scan, type ScanResult } from "../tool/bash/scan.ts"
+import { baseName, isPlain, isShell, scan, type ScanResult } from "../tool/bash/scan.ts"
 import { LOOKING, valuesOf } from "./options.ts"
+import { CHECKS, ofPackages, PASSES_ON, pastOptions, programName, RUNS } from "./programs.ts"
 import { match } from "./wildcard.ts"
 
-const WRAPPERS: ReadonlySet<string> = new Set([
-  ...INDIRECT_EXEC, "time", "busybox", "toybox", "taskset", "chrt", "strace", "ltrace", "script", "systemd-run", "runuser", "setpriv", "caffeinate", "alias", "npx", "pnpx", "bunx", "uvx",
-])
-/** The word behind which another program stands. ★ Anywhere in the line, because options come in front of it: `npm -w web exec -- rm x`, `yarn workspace a exec rm x` */
-const RUNS: Record<string, RegExp> = {
-  npm: /^(?:exec|x)$/, pnpm: /^(?:exec|x|dlx)$/, yarn: /^(?:exec|dlx)$/, bun: /^(?:exec|x)$/, bundle: /^exec$/, lerna: /^exec$/, nx: /^exec$/, asdf: /^exec$/, direnv: /^exec$/, mise: /^(?:exec|x)$/,
-  ...Object.fromEntries(["uv", "poetry", "pipenv", "pdm", "hatch", "rye", "pipx", "pixi", "conda", "mamba", "micromamba"].map((name) => [name, /^run$/])),
-}
 /** They take a text for a shell after `-c`, like the shells do */
 const WITH_SCRIPT: ReadonlySet<string> = new Set(["su", "runuser", "flock", "script"])
+/** Others with an option for such a text. ★ Every text in quotes counted as one once, and `timeout 10 grep "git push" .` was refused as a push */
+const SCRIPT_OPTION: Record<string, [letter: string, long: string]> = { env: ["S", "split-string"], npx: ["c", "call"], npm: ["c", "call"], pnpx: ["c", "shell-mode"], pnpm: ["c", "shell-mode"] }
 
 /** They have `rm`, `push` and the like as words of their own, and none of them runs what stands behind it */
 const NO_WRAPPERS: ReadonlySet<string> = new Set([
-  ...Object.keys(LOOKING), "cd", "test", "[", "[[", "git", "gh", "glab", "npm", "pnpm", "yarn", "bun", "deno", "node", "python", "python3", "pip", "pip3", "cargo", "go", "gem", "composer", "docker", "podman", "kubectl", "helm", "terraform", "brew", "apt", "apt-get",
+  ...Object.keys(LOOKING), ...CHECKS, "cd", "test", "[", "[[", "git", "gh", "glab", "npm", "pnpm", "yarn", "bun", "deno", "node", "python", "python3", "pip", "pip3", "cargo", "go", "gem", "composer", "docker", "podman", "kubectl", "helm", "terraform", "brew", "apt", "apt-get",
   "make", "cmake", "curl", "wget", "awk", "sed", "perl", "less", "export", "read", "cp", "mv", "ln", "rm", "mkdir", "touch", "tee", "chmod", "chown", "tar", "zip", "unzip",
 ])
+/** How many words behind the first program that isn't a wrapper may still be another one's: `flock lock rm x`. ⚠ With no end to it, 1500 file names took five seconds */
+const FURTHER = 6
 /** Of any program: options that take a command line. `tar --to-command='rm x'`, `go test -exec 'rm x'` */
 const COMMAND_OPTION = /^--?(?:exec|toolexec|to-command|use-compress-program|compress-program|checkpoint-action|rsh|pre|call|command|cmd)(?:=(?:exec=)?(.+))?$/s
 /** The commands these are given run on another machine or in a container, so it is worth a question and no refusal */
 const REMOTE = /^(?:ssh|docker|podman|nerdctl|kubectl|oc|lxc|nsenter|wsl|vagrant)$/
+const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/
 
 export interface Inside {
   /** The command as written, and every command it may start */
@@ -47,7 +45,7 @@ export interface Inside {
 export function inside(command: ShellCommand, depth = 0): Inside & { scripts: ShellCommand[] } {
   const out = { words: [] as Word[][], maybe: [] as Word[][], scripts: [] as ShellCommand[], unread: depth > 4 }
   if (out.unread) return out
-  const name = baseName(command.words[0]?.text ?? ""), lists = /^(?:xargs|parallel)$/.test(name)
+  const name = programName(command.words[0]?.text ?? ""), lists = /^(?:xargs|parallel)$/.test(name)
   /** What stands for a name that comes from elsewhere: `xargs -I% sh -c %` */
   const listed = name === "find" ? "{}" : lists ? valuesOf(command.words, "I", "replace")[0]?.text ?? "{}" : ""
   /** @param sure A shell runs it for certain, so not being able to read it counts */
@@ -61,35 +59,40 @@ export function inside(command: ShellCommand, depth = 0): Inside & { scripts: Sh
   const given = command.piped === true || command.redirects.some(({ op }) => op.startsWith("<")), input = inputOf(command)
   /** A shell that reads its commands from the pipe or the here-document */
   const reads = () => { if (input) script(input, true); else out.unread = true }
-  /** `direct`: nothing but wrappers and their options in front, so this is the program that runs */
-  const queue = [{ words: lists ? [...command.words, FROM_STDIN] : command.words, behind: false, direct: true, option: false }]
-  for (const { words, behind, direct, option } of queue) {
+  /** `direct`: nothing but wrappers and their options in front, so this is the program that runs. `left`: how many places further on are looked at */
+  interface Place { words: Word[]; behind?: boolean; direct: boolean; option?: boolean; left?: number }
+  const queue: Place[] = [{ words: lists ? [...command.words, FROM_STDIN] : command.words, direct: true }]
+  for (const { words, behind = false, direct, option = false, left = FURTHER } of queue) {
     if (words.length === 0) continue
-    if (queue.length > 400) { out.unread = true; break }
+    if (queue.length > 100) { out.unread = true; break }
     out.words.push(words)
-    const [first, ...rest] = words as [Word, ...Word[]], texts = words.map((word) => word.text), name = baseName(first.text)
-    const wraps = WRAPPERS.has(name)
-    if (listed && !first.text.startsWith("-") && first.text.includes(listed)) out.unread = true
+    const [first, ...rest] = words as [Word, ...Word[]], texts = words.map((word) => word.text), name = programName(first.text)
+    const wraps = PASSES_ON.has(name), isOption = first.text.startsWith("-"), ofWrapper = isOption || /^\d/.test(first.text) || ASSIGNMENT.test(first.text), runs = Object.hasOwn(RUNS, name) ? RUNS[name]! : undefined
+    if (listed && !isOption && first.text.includes(listed)) out.unread = true
     const own = name === "xargs" ? ofXargs(rest) : undefined
-    if (own) { if (own[0] !== FROM_STDIN) queue.push({ words: own, behind: false, direct, option: false }) }
-    else if (behind || wraps) queue.push({ words: rest, behind: true, direct: direct && (wraps || option || /^-|^\d|=/.test(first.text)), option: /^-/.test(first.text) && !/^(?:-[a-zA-Z][\d{%]|--[\w-]+=|--$)/.test(first.text) })
-    if (Object.hasOwn(RUNS, name)) texts.forEach((text, at) => { if (at > 0 && RUNS[name]!.test(text)) queue.push({ words: words.slice(at + 1), behind: true, direct, option: false }) })
-    // The binaries of the project's packages, besides its scripts
-    const run = /^(?:yarn|bun)$/.test(name) ? texts.indexOf("run") : -1
-    if (run > 0) queue.push({ words: words.slice(words.findIndex((word, at) => at > run && !word.text.startsWith("-")) >>> 0), behind: false, direct, option: false })
+    if (own) { if (own[0] !== FROM_STDIN) queue.push({ words: own, direct }) }
+    else if ((behind || wraps) && left > 0) {
+      const goesOn = wraps || (left === FURTHER && (option || ofWrapper))
+      queue.push({ words: rest, behind: true, direct: direct && goesOn, option: isOption && !/^(?:-[a-zA-Z][\d{%]|--[\w-]+=|--$)/.test(first.text), left: goesOn ? FURTHER : left - 1 })
+    }
+    if (runs) texts.forEach((text, at) => { if (at > 0 && runs.test(text)) queue.push({ words: words.slice(at + 1), behind: true, direct }) })
+    for (const at of ofPackages(name, texts)) if (isPlain(words[at]!)) queue.push({ words: words.slice(at), direct })
     if (name === "find") texts.forEach((text, at) => {
       if (!/^-(?:exec|ok)(?:dir)?$/.test(text)) return
       const end = texts.findIndex((each, to) => to > at && (each === ";" || (each === "+" && texts[to - 1] === "{}")))
-      queue.push({ words: words.slice(at + 1, end < 0 ? undefined : end), behind: false, direct, option: false })
+      queue.push({ words: words.slice(at + 1, end < 0 ? undefined : end), direct })
     })
     if (name === "git") for (const each of ofGit(rest)) script(each, true)
-    if (!wraps && !behind && !NO_WRAPPERS.has(name)) {
-      for (let at = 1; at < Math.min(words.length, 40); at++) out.maybe.push(words.slice(at))
+    // Behind an option it may be the value of that one: `sudo -u bob grep "git push" .`
+    if (direct && !wraps && !runs && !ofWrapper && !NO_WRAPPERS.has(name) && !(option && NO_WRAPPERS.has(programName(rest[0]?.text ?? "")))) {
+      for (let at = 1; at < Math.min(words.length, 20); at++) out.maybe.push(words.slice(at))
       for (const word of rest) if (/\s/.test(word.text)) out.maybe.push(...commandsIn(word.text))
     }
     rest.forEach((word, at) => {
       const value = COMMAND_OPTION.exec(word.text)
       if (value) out.maybe.push(...commandsIn(value[1] ?? rest[at + 1]?.text ?? ""))
+      // `env GIT_EDITOR='rm x' git commit`
+      if (wraps && ASSIGNMENT.test(word.text)) out.maybe.push(...commandsIn(word.text.replace(/^[^=]*=/, "")))
     })
     // Without a command it runs the lines it reads
     if (name === "parallel" && command.words.slice(1).every((word) => /^-|^\d+$/.test(word.text))) out.unread = true
@@ -97,11 +100,13 @@ export function inside(command: ShellCommand, depth = 0): Inside & { scripts: Sh
     if (REMOTE.test(name) && input) out.maybe.push(...commandsIn(input.text))
     if (name === "eval") script(joined(rest), true)
     else if (name === "trap") script(rest[0], true)
-    // `watch 'git push'`, `env -S 'git push'`, `npx --call='git push'`, `alias p='git push'`
-    else if (wraps || Object.hasOwn(RUNS, name)) for (const word of rest) {
-      if (name === "alias") script({ ...word, text: word.text.replace(/^[^=]*=/, "") }, false)
-      else if (word.text.startsWith("-")) script({ ...word, text: /^(?:--[\w-]+=|-\w)(.+)$/s.exec(word.text)?.[1] ?? "" }, false)
-      else if (/\s/.test(word.text)) script(word, false)
+    else if (name === "alias") for (const word of rest) script({ ...word, text: word.text.replace(/^[^=]*=/, "") }, false)
+    // `watch 'git push'`, `npx 'git push'`: a text where the program's name should be
+    else if (behind && direct && !ofWrapper && /\s/.test(first.text)) script(joined(words), false)
+    // `env -S 'git push'`, `npx --call='git push'`, `pnpm -c exec 'git push'`
+    if (Object.hasOwn(SCRIPT_OPTION, name) && (!runs || texts.some((text) => runs.test(text)))) {
+      const end = texts.indexOf("--")
+      for (const each of valuesOf(rest.slice(0, end < 0 ? undefined : end - 1), ...SCRIPT_OPTION[name]!)) script(each, false)
     }
     if (/^(?:at|batch|crontab)$/.test(name) || (/^(?:source|\.)$/.test(name) && rest[0] && isInput(rest[0]))) out.unread = true
     if (!isShell(name) && !WITH_SCRIPT.has(name) && (isPlain(first) || first === FROM_STDIN || !direct)) {
@@ -212,8 +217,8 @@ export function allInside(command: ShellCommand, depth = 0): Inside {
 
 /** They compute with what they are given, and in `a[$(rm x)]` that runs the command, in quotes too */
 const COMPUTES: ReadonlySet<string> = new Set(["[[", "[", "test", "printf", "read", "let", "declare", "typeset", "local", "export", "readonly"])
-/** `${x}`, `${#x}`, `${x:-y}`, `${x%y}`, `${x/y/z}`. The rest looks up `a[…]`, computes, or reads its value as shell text */
-const TELLS = /^\$\{#?\w+(?:(?::?[-=+?]|%|#|\/|\^|,)[^@]*)?\}$/s
+/** `${x}`, `${#x}`, `${PIPESTATUS[0]}`, `${x:-y}`, `${x%y}`, `${x/y/z}`. The rest looks up `a[…]`, computes, or reads its value as shell text */
+const TELLS = /^\$\{#?\w+(?:\[(?:\d+|[@*])\])?(?:(?::?[-=+?]|%|#|\/|\^|,)[^@]*)?\}$/s
 
 /** Commands in texts that the line itself may run after all: values of variables and what `[[` computes with */
 export function hiddenIn(line: ScanResult): { maybe: Word[][]; unread: boolean } {
@@ -229,15 +234,27 @@ export function hiddenIn(line: ScanResult): { maybe: Word[][]; unread: boolean }
 /** Another word for the same thing, by the word a rule has */
 const SAME: Record<string, RegExp> = { install: /^(?:i|in|ins|inst|insta|instal|add)$/, uninstall: /^(?:un|r|rm|remove|unlink)$/, run: /^(?:run-script|rum|urn)$/, test: /^(?:t|tst)$/, exec: /^x$/, publish: /^publ?i?s?$/, ci: /^clean-install$/ }
 
-/** ⚠ Only one spelling per program: `python3.12` is a `python3`, and not the `python` that somebody may have denied in favour of it */
-const programName = (text: string): string => baseName(text).replace(/(?<=[a-z]\d*)(?:\.\d+)+$/, "")
-const apart = (texts: string[]): string[] => (baseName(texts[0] ?? "") === "docker-compose" ? ["docker", "compose", ...texts.slice(1)] : texts)
+/** One letter and the whole name of the same option, for the rules that people write most */
+const SPELLINGS: Record<string, Record<string, string>> = { rm: { r: "recursive", f: "force" }, cp: { r: "recursive" }, "git push": { f: "force", d: "delete" }, "git commit": { n: "no-verify" }, "git clean": { f: "force" } }
+const isCluster = (text: string): boolean => /^-[a-zA-Z]+$/.test(text)
 
-/** From each of these places on, also behind options, with the word next to them and without it */
-function pastOptions(from: Iterable<number>, texts: readonly string[]): Set<number> {
-  const places = new Set(from)
-  for (const at of places) if (texts[at]?.startsWith("-")) { places.add(at + 1); if (at + 1 < texts.length) places.add(at + 2) }
-  return places
+/** ★ `rm -Rf x` and `rm --recursive --force x` are an `rm -rf x`, in a rule as in a command */
+function spelled(texts: readonly string[]): string[] {
+  const name = programName(texts[0] ?? ""), sub = name === "git" ? [...pastOptions([1], texts)].map((at) => texts[at]).find((text) => text !== undefined && Object.hasOwn(SPELLINGS, `git ${text}`)) : undefined
+  const key = sub ? `git ${sub}` : name, names = Object.hasOwn(SPELLINGS, key) ? Object.entries(SPELLINGS[key]!) : []
+  return names.length === 0 ? [...texts] : texts.map((text) => {
+    // A unique beginning is enough: `--forc`
+    const long = text.length > (name === "git" ? 4 : 2) ? names.find(([, each]) => `--${each}`.startsWith(text)) : undefined
+    return long ? `-${long[0]}` : name !== "git" && isCluster(text) ? text.replaceAll("R", "r") : text
+  })
+}
+
+/** The words of a rule or a command in the form in which they are compared */
+function plainWords(texts: string[]): string[] {
+  const name = programName(texts[0] ?? "")
+  if (name === "docker-compose") return ["docker", "compose", ...texts.slice(1)]
+  // `cargo +nightly publish`
+  return spelled(/^(?:cargo|rustc|rustdoc|rustfmt)$/.test(name) && texts[1]?.startsWith("+") ? [texts[0]!, ...texts.slice(2)] : texts)
 }
 
 /**
@@ -247,9 +264,13 @@ function pastOptions(from: Iterable<number>, texts: readonly string[]): Set<numb
  * without it, because which of them take a value isn't known.
  */
 export function isAbout(words: readonly Word[], specifier: string): boolean {
-  const plain = words.map((word) => word.text)
-  if ([words.map((word) => word.raw), plain].some((each) => match(specifier, each.join(" ")))) return true
-  const texts = apart(plain), wanted = apart(specifier.split(/\s+/).filter(Boolean))
+  const [first] = words, head = /^\S*/.exec(specifier)![0]
+  // Most rules are about another program, and a line can have thousands of words
+  if (!first || !(/[*?]/.test(head) || sameProgram(first.text, head) || [first.raw, first.text].some((each) => each.startsWith(head)))) return false
+  // A text with blanks keeps its quotes, or `grep "git push" .` had a push in it
+  const plain = words.map((word) => word.text), written = words.map((word) => (/\s/.test(word.text) ? word.raw : word.text))
+  if ([words.map((word) => word.raw), written].some((each) => match(specifier, each.join(" ")))) return true
+  const texts = plainWords(plain), wanted = plainWords(specifier.split(/\s+/).filter(Boolean))
   if (follows(texts, wanted)) return true
   // The options of the rule may stand elsewhere, and apart: `rm -r -f x` for `rm -rf *`. Behind a script they are the script's
   const wild = wanted.findIndex((each) => /[*?]/.test(each)), named = wanted.slice(1, wild < 0 ? undefined : wild).filter((each) => /^-./.test(each))
@@ -260,18 +281,21 @@ export function isAbout(words: readonly Word[], specifier: string): boolean {
   return follows(texts.filter((text) => !isNamed(text)), wanted.filter((each) => !named.includes(each)))
 }
 
-const isCluster = (text: string): boolean => /^-[a-zA-Z]+$/.test(text)
+const sameProgram = (own: string, wanted: string): boolean =>
+  [own, baseName(own), programName(own)].includes(wanted) || (!own.includes("/") && baseName(wanted) === own) || [own, wanted].every((each) => /^docker(?:-compose)?$/.test(baseName(each)))
+
+/** Behind these a name may have a version: `npx vercel@latest` */
+const INSTALLS = /^(?:npm|pnpm|yarn|bun|npx|pnpx|bunx|uvx|uv|pipx|corepack)$/
 
 /** The words of a rule, one behind the other in those of a command */
 function follows(texts: readonly string[], wanted: readonly string[]): boolean {
-  const wild = wanted.findIndex((each) => /[*?]/.test(each)), isNpm = /^(?:npm|pnpm)$/.test(baseName(texts[0] ?? ""))
+  const wild = wanted.findIndex((each) => /[*?]/.test(each)), name = programName(texts[0] ?? ""), isNpm = /^(?:npm|pnpm)$/.test(name)
   const fixed = wild < 0 ? wanted : wanted.slice(0, wild), open = wild < 0 ? undefined : wanted.slice(wild).join(" ")
-  if (fixed.length === 0) return [...pastOptions([1], texts)].some((at) => match(wanted.join(" "), [baseName(texts[0] ?? ""), ...texts.slice(at)].join(" ")))
-  const program = fixed[0]!, own = texts[0]
-  if (!own || !([own, baseName(own), programName(own)].includes(program) || (!own.includes("/") && baseName(program) === own))) return false
+  if (fixed.length === 0) return [...pastOptions([1], texts)].some((at) => match(wanted.join(" "), [name, ...texts.slice(at)].join(" ")))
+  if (!texts[0] || !sameProgram(texts[0], fixed[0]!)) return false
   let places = new Set([1])
   for (const word of fixed.slice(1)) {
-    places = new Set([...pastOptions(places, texts)].filter((at) => texts[at] === word || (isNpm && Object.hasOwn(SAME, word) && SAME[word]!.test(texts[at] ?? ""))).map((at) => at + 1))
+    places = new Set([...pastOptions(places, texts)].filter((at) => texts[at] === word || (INSTALLS.test(name) && texts[at] !== undefined && !texts[at].startsWith("-") && programName(texts[at]) === word) || (isNpm && Object.hasOwn(SAME, word) && SAME[word]!.test(texts[at] ?? ""))).map((at) => at + 1))
   }
   if (open === undefined) return places.has(texts.length)
   return [...pastOptions(places, texts)].some((at) => match(open, texts.slice(at).join(" ")))
@@ -304,7 +328,7 @@ export function mayBe(words: readonly Word[], specifier: string): boolean {
     const next = new Set<number>()
     for (const { at, hidden, word } of each(states, index > 0)) {
       if (!isPlain(word!)) { if (canBe(word!, want, at === 0)) { next.add((at + 1) * 2 + 1); if (several(word!)) next.add(at * 2 + 1) } }
-      else if ((at === 0 ? baseName(word!.text) : word!.text) === want) next.add((at + 1) * 2 + hidden)
+      else if (at === 0 ? sameProgram(word!.text, want) : word!.text === want) next.add((at + 1) * 2 + hidden)
     }
     states = next
   }
@@ -318,6 +342,6 @@ function canBe(word: Word, want: string, program: boolean): boolean {
 }
 
 /** One word of the text that may be none or many for the program */
-function several(word: Word): boolean {
+export function several(word: Word): boolean {
   return word.glob || word.parts.some((part) => !("text" in part) && (part.bare === true || ("variable" in part && "@*".includes(part.variable)) || ("hidden" in part && part.hidden === "")))
 }

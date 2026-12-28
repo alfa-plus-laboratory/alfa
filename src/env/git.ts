@@ -88,23 +88,34 @@ function submodulesStayOut(top: string, dir: string): boolean {
 }
 
 /**
- * The files whose contents a patch shows, by their full names. Git is asked, with the same
- * words and `--name-only`: which files a commit has can't be told from the line.
+ * The files whose contents a patch shows, by their full names, and before a rename too.
+ *
+ * ★ Git is asked with the very same words, and only the form of the answer is another one.
+ *   Which files and commits are in it depends on renames, filters and counts together: with
+ *   `--no-renames` in here alone, `--diff-filter=R` was a list of nothing and a patch of `.env`.
  *
  * @param options and `operands` of `git <sub>`, apart, because an option behind a path is an error
- * @returns undefined = can't be told. Words that git refuses show nothing
+ * @returns A string is why it can't be told. ⚠ Any failure is one, because `--exit-code` fails
+ *   when there is a patch. Only a commit that isn't there is none for the command itself either
  */
-export function filesInPatch(dir: string, sub: string, options: readonly string[], operands: readonly string[]): string[] | undefined {
+function filesInPatch(dir: string, sub: string, options: readonly string[], operands: readonly string[]): string[] | string {
   const env = { ...plainEnv(), ...lookingGitEnv() }
-  const args = [sub, ...options, "--no-renames", "--no-relative", "--name-only", "--format=", "-z", ...operands].filter((each) => sub !== "diff" || each !== "--format=")
-  const proc = Bun.spawnSync(["git", ...args], { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: TIMEOUT_MS })
-  if (!proc.success) return proc.exitCode === null || proc.signalCode ? undefined : []
-  const top = look(["rev-parse", "--show-toplevel"], dir)?.trimEnd()
-  return top === undefined ? undefined : [...new Set(proc.stdout.toString().split(/[\0\n]/).filter(Boolean))].map((path) => join(top, path))
+  const args = [sub, ...options, "--name-status", ...(sub === "diff" ? [] : ["--format="]), "-z", ...operands]
+  const proc = Bun.spawnSync(["git", ...args], { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: TIMEOUT_MS })
+  if (proc.exitCode === null || proc.signalCode) return "git takes too long to say which files it would show"
+  if (!proc.success && proc.exitCode === 128 && proc.stdout.length === 0 && NO_SUCH_COMMIT.test(proc.stderr.toString())) return []
+  // The letters in front of the names stay in the list; there may be files called `M`
+  const top = proc.success ? look(["rev-parse", "--show-toplevel"], dir)?.trimEnd() : undefined, said = proc.stdout.toString().split(/[\0\n]/).filter(Boolean)
+  if (top === undefined) return "git doesn't say which files it would show"
+  // A merge that renames shows the lines of a file whose name it leaves out
+  if (said.some((each) => /^[ACDMRTUXB]{2,}$/.test(each) && /[RC]/.test(each))) return "a file was renamed in a merge"
+  return [...new Set(said)].map((path) => join(top, path))
 }
 
+const NO_SUCH_COMMIT = /^fatal: (?:bad revision|ambiguous argument|your current branch '.*' does not have any commits)/
+
 /** Is one of these names, `4b825dc` say, a file's contents by themselves? Then nothing tells which file it was */
-export function isBareFile(dir: string, names: readonly string[]): boolean {
+function isBareFile(dir: string, names: readonly string[]): boolean {
   if (names.length === 0) return false
   const types = look(["cat-file", "--batch-check"], dir, names.map((name) => `${name}^{}\n`).join(""))
   return types === undefined || /^\S+ blob \d+$/m.test(types)
@@ -131,4 +142,44 @@ const look = (args: string[], cwd: string, stdin?: string) => run(args, cwd, { .
  */
 export function gitThatLooks(root: string): ((args: string[]) => string | undefined) | undefined {
   try { return onlyLooks(root, root) ? (args) => look(args, root) : undefined } catch { return undefined }
+}
+
+/**
+ * What git is asked about one line of the shell. Two readers want to know the same, and each
+ * question takes a few milliseconds, in a long history up to the limit.
+ */
+export class GitOfLine {
+  private readonly known = new Map<string, unknown>()
+
+  constructor(private readonly root: string) {}
+
+  /** See onlyLooks() */
+  looks(dir: string): boolean {
+    return this.once(["looks", dir], () => { try { return onlyLooks(dir, this.root) } catch { return false } })
+  }
+
+  /** The words of `git <args>` that end in a zero. undefined = no ordinary repository, or it takes too long */
+  names(dir: string, args: string[]): Set<string> | undefined {
+    return this.once(["names", dir, ...args], () => { const said = this.looks(dir) ? look(args, dir) : undefined; return said === undefined ? undefined : new Set(said.split("\0").filter(Boolean)) })
+  }
+
+  /** @param operands Places of the words that belong to no option. @returns undefined = it prints no patch but `HEAD:a.ts`; a string is why it can't be told */
+  patch(dir: string, sub: string, words: readonly string[], operands: readonly number[]): string[] | string | undefined {
+    const dash = words.findIndex((word, at) => word === "--" && !operands.includes(at)), named = new Set([...operands, dash])
+    // `HEAD^{/a:b}`, `main@{2026-01-01 10:00}` and `:/a` are commits, and the `:` in them stands in front of no file
+    if (words.some((word, at) => named.has(at) && (/\{(?![\w-]*\})/.test(word) || word.startsWith(":/")))) return "it names a commit by a text or a time"
+    const about = words.filter((word, at) => named.has(at) && (!word.includes(":") || (dash >= 0 && at > dash) || /^:[!^(]/.test(word))), options = words.filter((_, at) => !named.has(at))
+    if (operands.length > 0 && about.every((word) => word === "--")) return undefined
+    return this.once(["patch", dir, sub, ...options, "--", ...about], () => {
+      if (!this.looks(dir)) return "git may start a program that this repository names"
+      if (isBareFile(dir, about.filter((word) => word !== "--"))) return "git would show a file without saying which one it is"
+      return filesInPatch(dir, sub, options, about)
+    })
+  }
+
+  private once<T>(question: string[], ask: () => T): T {
+    const key = question.join("\0")
+    if (!this.known.has(key)) this.known.set(key, ask())
+    return this.known.get(key) as T
+  }
 }

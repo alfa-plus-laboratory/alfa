@@ -55,6 +55,8 @@ function entries(dir: string) {
 export interface Below {
   /** Files, and the folders that aren't looked into */
   files: string[]
+  /** All folders, one behind the one it is in */
+  folders: Set<string>
   links: Set<string>
 }
 
@@ -71,8 +73,8 @@ export function filesBelow(dir: string): Below | undefined {
 }
 
 function walk(dir: string): Below | undefined {
-  if (!isFolder(dir)) return { files: existsSync(dir) ? [dir] : [], links: new Set() }
-  const below: Below = { files: [], links: new Set() }, queue = [dir]
+  if (!isFolder(dir)) return { files: existsSync(dir) ? [dir] : [], folders: new Set(), links: new Set() }
+  const below: Below = { files: [], folders: new Set(), links: new Set() }, queue = [dir]
   let seen = 0
   while (queue.length > 0) {
     const at = queue.pop()!
@@ -80,6 +82,7 @@ function walk(dir: string): Below | undefined {
     for (const entry of entries(at)) {
       if (++seen > WALK_LIMIT) return undefined
       const path = join(at, entry.name)
+      if (entry.isDirectory()) below.folders.add(path)
       if (entry.isDirectory() && !THIRD_PARTY.has(entry.name)) { queue.push(path); continue }
       below.files.push(path)
       if (entry.isSymbolicLink()) below.links.add(path)
