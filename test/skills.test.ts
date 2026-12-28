@@ -316,7 +316,8 @@ describe("built-in list", () => {
    *   cuts at a word boundary + adds an ellipsis).
    */
   test("★ every built-in description fits on one line, none needs clipping", () => {
-    const set = discoverSkills({ root: dir, program: "alfa", builtin: builtinSkills() })
+    // The path is part of the text, and the one of a test run is as long as the machine's TMPDIR
+    const set = discoverSkills({ root: dir, program: "alfa", builtin: builtinSkills(), configFile: "/Users/firstname.lastname/.config/alfa/config.json" })
     for (const one of set.skills) {
       expect(one.description.length).toBeLessThanOrEqual(160)
       expect(one.description).not.toContain("…")
