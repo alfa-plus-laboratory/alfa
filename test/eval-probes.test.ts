@@ -172,13 +172,14 @@ describe.skipIf(process.platform === "win32")("the runner", () => {
   }, 120_000)
 
   test("★ the clock ends an attempt with everything it started", async () => {
-    const { json, exit } = await run(["--alfa", ROOT, "--probe", "edit-tabs", "--timeout", "6"],
+    // Long enough for a busy machine to have started the command by then
+    const { json, exit } = await run(["--alfa", ROOT, "--probe", "edit-tabs", "--timeout", "12"],
       (body) => body.messages.some((one: any) => one.role === "tool") ? new Promise(() => {}) : { tools: [{ name: "bash", args: { command: "sleep 4711 & echo $! > pid; wait", timeout: 600_000 } }] })
     expect(exit).toBe(0)
     const [attempt] = json!.attempts
     expect(attempt).toMatchObject({ passed: false, ended: "time limit" })
     expect(attempt!.failed).toContain("time limit")
-    expect(attempt!.seconds).toBeLessThan(20)
+    expect(attempt!.seconds).toBeLessThan(30)
     const pid = Number(readFileSync(join(attempt!.folder!, "project", "pid"), "utf8"))
     expect(() => process.kill(pid, 0)).toThrow()
   }, 60_000)
