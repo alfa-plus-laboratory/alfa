@@ -97,15 +97,11 @@ import { redact } from "../util/redact.ts"
 import { configDir, dataDir, startToolOutputGC } from "../util/xdg.ts"
 import { collectImages, hasDataImage, imageReferences, saveDataImages, type ImageProblem } from "./attachments.ts"
 import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyText, trustReviewPrompt } from "./trust.ts"
+import { createGauge } from "./session-gauge.ts"
+import { createInbox } from "./session-inbox.ts"
+import { createModels } from "./session-models.ts"
+import { createSettings } from "./session-settings.ts"
 import { ContextTooSmallError, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type LimitCaps, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
-
-function capLimit(limit: ModelInfo["limit"], caps: LimitCaps): ModelInfo["limit"] {
-  const context = Math.min(limit.context, caps.context ?? Infinity)
-  return {
-    context, output: Math.min(limit.output, caps.output ?? Infinity),
-    ...(caps.compactPercent !== undefined ? { compactAt: Math.floor(context * caps.compactPercent / 100) } : {}),
-  }
-}
 
 export async function openSession(options: HostOptions, view: HostView): Promise<HostSession> {
   const { cwd, root } = options
@@ -117,27 +113,16 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const builtinTools: ReadonlySet<string> = new Set(tools.ids())
   for (const tool of options.tools ?? []) tools.register(tool)
   const auth = () => options.auth ?? loadAuth()
-  const persist = options.persist !== false
-  /** What the user chose for good goes to their configuration, unless this run leaves it alone */
-  const save = (write: () => void): void => { if (persist) write() }
-  /** Change the configuration: on disk and here, or only here */
-  const changeConfig = (change: (config: Config) => void): void => {
-    const next = persist ? loadConfig() : structuredClone(config)
-    change(next)
-    save(() => saveConfig(next))
-    config = next
-  }
-  let { config } = options
-  /** See HostSession.models.cap. In the registry, so that requests and subagents keep to them too */
-  let caps: LimitCaps = {}
-  const capped = (one: LLMRegistry): LLMRegistry => one.seenAs((info) => {
-    const limit = capLimit(info.limit, caps), { providerID, modelID } = info.ref
-    if (limit.context === info.limit.context) return { ...info, limit }
-    // Less room than the model has: the long prompt may no longer fit into it
-    return { ...info, limit, profile: chooseProfile(config.providers?.[providerID]?.models?.[modelID]?.profile, { local: info.local === true, context: limit.context }) }
+  const settings = createSettings(options)
+  const { language, save } = settings
+  /** Shutting down. Once the store is closed, any write is a write to a dead handle */
+  let closing = false
+  const models = createModels({
+    options, probed, settings, auth, view,
+    changed: (info) => { gauge.meter.retarget(info); gauge.remeasure() },
+    counted: () => gauge.meter.real !== undefined,
+    closing: () => closing,
   })
-  let registry = capped(options.registry)
-  let model = { ...options.model, info: probed }
   const reachable = options.reachable !== false
   const invocationStarted = Date.now()
   const usageRecords: UsageRecord[] = []
@@ -146,53 +131,14 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const diagnostics = new Diagnostics()
   let approvalCount = 0
   let interruptions = 0
-  const language: Required<LanguageConfig> = {
-    interface: config.language?.interface ?? "auto",
-    reply: config.language?.reply ?? "auto",
-  }
-  setInterfaceLanguage(language.interface)
-  /**
-   * Thinking and how hard, read live by every request. undefined = send nothing: never
-   * chosen is not the same as off, and a model that thinks on its own goes on doing so.
-   *
-   * ★ One setting with two handles, `/think` and `/effort`: "none" is thinking off, and a
-   *   level is a wish to think. The one touched last wins. Kept apart, they contradicted each
-   *   other, and the screen showed a level that no request had.
-   */
-  let thinking = options.thinking ?? config.thinking
-  let effort: EffortLevel | undefined
-  const chooseEffort = (value: ReasoningEffort | undefined): void => {
-    if (value === "none") thinking = false
-    else {
-      effort = value
-      if (thinking === false) thinking = undefined
-    }
-  }
-  if (config.effort === "none") thinking = options.thinking ?? false
-  else effort = config.effort
-  // For this run, over what config remembers; null = the model's default
-  if (options.effort !== undefined) chooseEffort(options.effort ?? undefined)
-  const currentEffort = (): ReasoningEffort | undefined => thinking === false ? "none" : effort
-  /** Self-compact when nearly full. **On by default** — see autoCompact in config.ts */
-  let autoCompact = config.autoCompact !== false
   /**
    * This folder's trust state. **Mutable** — the "take a look first" path flips it
    * mid-session, and so does `/trust`. Read by assemble() and holds() below.
    */
-  let trust: TrustState = options.trust ?? trustFor(root, config)
-  let trustConcern = options.trust ? undefined : folderConfig(root, config)?.concern
-  let needsTrustPrompt = options.trust === undefined && needsTrustChoice(root, config)
-  const emptyFolder = isFirstVisit(root, config) && isEmptyFolder(root)
-  /**
-   * agentflow: when on, the max number of concurrent subagents; false = off. **Mutable**,
-   * `/agentflow` changes it on the spot.
-   *
-   * It is the single source of truth for three things at once: the scheduler's window
-   * (SubagentDeps.flow), the section in the system prompt (prompt/agentflow.ts), and that
-   * line on the banner. Keep a copy in each of the three and after a toggle, an error like
-   * "the UI says it's on, the model doesn't know" takes a whole turn to surface
-   */
-  let agentflow: number | false = isFlowWindow(config.agentflow) ? config.agentflow : false
+  let trust: TrustState = options.trust ?? trustFor(root, settings.config)
+  let trustConcern = options.trust ? undefined : folderConfig(root, settings.config)?.concern
+  let needsTrustPrompt = options.trust === undefined && needsTrustChoice(root, settings.config)
+  const emptyFolder = isFirstVisit(root, settings.config) && isEmptyFolder(root)
 
   const store = new Store()
   const checkpoints = new CheckpointStore()
@@ -244,6 +190,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   checkpointSweep.unref?.()
 
   const emitter = new Emitter<UIEvent>()
+  /** Receipts go into the transcript; auto's silent allows don't get one of their own */
+  const notice = (one: Notice): void => view.notice(one)
+  const inbox = createInbox({ store, emitter, session, cwd, busy: () => runner.isBusy(session.id) })
   /**
    * The main agent's current checklist, for the pinned plan row. Fed by its own todo
    * calls; on session switch and compaction it is recomputed by latestPlan so it always
@@ -296,35 +245,20 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     return view.permission(request, request.signal ?? turnSignal)
   }
   const access = new AccessManager(root, request => gate.put(request), join(configDir(), `access-${createHash("sha256").update(root).digest("hex")}.json`), () => runsFreely(gate.permissionMode), {
-    allowed: () => { try { return (persist ? loadConfig() : config).autoOutsideReads === true } catch { return false } },
+    allowed: () => { try { return settings.stored().autoOutsideReads === true } catch { return false } },
     remember: () => { try { save(rememberAutoOutsideReads) } catch { /* not saved: the next session asks again */ } },
   }, (path, mode, owner) => gate.checkFile(path, mode, owner), { bypass: () => gate.permissionMode === "bypass" })
-  access.sandboxEnabled = config.sandbox === true
+  access.sandboxEnabled = settings.config.sandbox === true
   const sshAccess = new SshHostAccess()
-  /**
-   * The model auto mode's classifier asks (Settings → Auto classifier). Unset = the
-   * conversation's own model, followed through /model switches.
-   */
-  let classifierSpec = config.classifier?.model
-  /** Settings → Auto classifier → Off; see permission/auto/index.ts */
-  let classifierOn = config.classifier?.enabled !== false
-  const classifierModel = (): { spec: string; ref: ModelRef; info?: ModelInfo } => {
-    if (!classifierSpec) return model
-    let info: ModelInfo | undefined
-    try { info = registry.resolve(classifierSpec).info } catch { /* the request itself says what is missing */ }
-    return { spec: classifierSpec, ref: parseModelRef(classifierSpec), ...(info ? { info } : {}) }
-  }
-  const llmClassifier = createLLMClassifier({ stream: request => stream(registry, request), model: classifierModel, onUsage: tokens => meter.bill(tokens) })
-  /** Receipts go into the transcript; auto's silent allows don't get one of their own */
-  const notice = (one: Notice): void => view.notice(one)
+  const llmClassifier = createLLMClassifier({ stream: request => stream(models.registry, request), model: models.classifierModel, onUsage: tokens => gauge.meter.bill(tokens) })
   const gate = new PermissionGate((request) => askPermission(request), {
     auto: createAutoDecider({
       root,
       classifier: () => llmClassifier,
-      enabled: () => classifierOn,
+      enabled: models.api.classifierEnabled,
       timeoutMs: () => {
-        if (config.classifier?.timeout !== undefined) return config.classifier.timeout * 1000
-        return classifierModel().info?.profile === "compact" ? LOCAL_CLASSIFIER_TIMEOUT_MS : CLASSIFIER_TIMEOUT_MS
+        if (settings.config.classifier?.timeout !== undefined) return settings.config.classifier.timeout * 1000
+        return models.classifierModel().info?.profile === "compact" ? LOCAL_CLASSIFIER_TIMEOUT_MS : CLASSIFIER_TIMEOUT_MS
       },
       execution: input => {
         const sessionId = input.sessionID ?? session.id
@@ -345,7 +279,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       }),
     }),
     root,
-    rules: [config.permissions, options.permissions].filter((rules) => rules !== undefined),
+    rules: [settings.config.permissions, options.permissions].filter((rules) => rules !== undefined),
     unattended: options.unattended === true,
     outsideReads: {
       open: (path) => access.readable(path),
@@ -357,7 +291,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   // auto is the product's main path. That is decided here, in the assembly, so constructing
   // the bare PermissionGate doesn't also grant full host permission: tests and standalone
   // callers that don't choose stay at its safe default.
-  gate.setMode(options.mode ?? config.permission ?? "auto", { dontAsk: options.dontAsk === true })
+  gate.setMode(options.mode ?? settings.config.permission ?? "auto", { dontAsk: options.dontAsk === true })
   // The "always" answers given in this workspace last time. Keyed by root, not cwd: paths
   // in the rules are relative to the workspace, and starting from a subdirectory must see
   // the same set
@@ -365,7 +299,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   gate.restoreApproved(toRuleset(remembered))
 
   const extensions = new Extensions(tools, text => view.reply(text))
-  await extensions.load(config.extensions ?? [])
+  await extensions.load(settings.config.extensions ?? [])
 
   /**
    * MCP: the second tool source (the boundary design constraint #2 talks about only
@@ -379,10 +313,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    * the background; the cost of a server failing to connect is a few missing tools.
    */
   const mcpConfig = loadMcpConfig({
-    ...(config.mcp?.servers ? { global: config.mcp.servers as Record<string, McpServerConfig> } : {}),
+    ...(settings.config.mcp?.servers ? { global: settings.config.mcp.servers as Record<string, McpServerConfig> } : {}),
     // The shelf: defined in global config, but connected only when the project names it
     // in `use: [...]`
-    ...(config.mcp?.library ? { library: config.mcp.library as Record<string, McpServerConfig> } : {}),
+    ...(settings.config.mcp?.library ? { library: settings.config.mcp.library as Record<string, McpServerConfig> } : {}),
     globalSource: configPath(),
     root,
   })
@@ -476,7 +410,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const flowOf = (info: ModelInfo, window: number): Omit<FlowBlock, "profile"> => ({
     window: atOnce(info, window), total: flowTotal(profileOf(info), contextLimits(info.limit).compactAt), serial: info.slots === 1,
   })
-  const subagentTotal = (): number => flowTotal(profileOf(model.info), contextLimits(model.info.limit).compactAt)
+  const subagentTotal = (): number => flowTotal(profileOf(models.current.info), contextLimits(models.current.info.limit).compactAt)
   /** The tools of a server that lost its connection get new definitions with it */
   const mcpTools = (): ToolDef<any>[] => mcp.tools().map((tool) => ({
     ...tool, execute: (args, ctx) => (mcp.tools().find((one) => one.id === tool.id) ?? tool).execute(args, ctx),
@@ -488,7 +422,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       builtin: allowed.filter((tool) => builtinTools.has(tool.id)),
       external: allowed.filter((tool) => !builtinTools.has(tool.id)),
       info: target, role, unattended, ssh: sshConfigured,
-      agentflow: role === "main" && agentflow !== false,
+      agentflow: role === "main" && settings.agentflow !== false,
       ownSkills: visibleSkills().skills.filter((one) => one.origin !== "builtin").map((one) => one.name),
       ...(only ? { only } : {}),
     })
@@ -510,20 +444,20 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       ])],
       mcpDeferred: toolset.deferredServers,
       mcpPartlyDeferred: toolset.partlyDeferredServers,
-      ...(role === "main" && agentflow !== false ? { agentflow: flowOf(target.info, agentflow) } : {}),
+      ...(role === "main" && settings.agentflow !== false ? { agentflow: flowOf(target.info, settings.agentflow) } : {}),
       ...(options.appendSystemPrompt ? { append: options.appendSystemPrompt } : {}),
     }).parts
 
   let sent: Assembly | undefined
   /** Another session, another model or another language is a new start anyway */
   const assemblyKey = (): string =>
-    [session.id, model.spec, profileOf(model.info), model.info.limit.context, model.info.limit.output, language.reply].join("\n")
+    [session.id, models.current.spec, profileOf(models.current.info), models.current.info.limit.context, models.current.info.limit.output, language.reply].join("\n")
   const externalIDs = (): string[] => [...tools.ids().filter((id) => !builtinTools.has(id)), ...mcp.tools().map((tool) => tool.id)]
   const assemble = (): Assembly => {
-    const toolset = toolsetFor("main", model.info)
+    const toolset = toolsetFor("main", models.current.info)
     return {
-      key: assemblyKey(), toolset, flow: agentflow, trusted: mayInstruct(trust),
-      system: systemFor("main", model, toolset), external: new Set(externalIDs()), told: new Map(),
+      key: assemblyKey(), toolset, flow: settings.agentflow, trusted: mayInstruct(trust),
+      system: systemFor("main", models.current, toolset), external: new Set(externalIDs()), told: new Map(),
     }
   }
   /**
@@ -542,7 +476,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // A server that connected late. Its tools are worth one change of the list; one that
     // went away keeps its place, and a call says what is wrong
     else if (externalIDs().some((id) => !sent!.external.has(id))) {
-      sent = { ...sent, toolset: toolsetFor("main", model.info), external: new Set(externalIDs()) }
+      sent = { ...sent, toolset: toolsetFor("main", models.current.info), external: new Set(externalIDs()) }
     }
     setMainReach(sent.toolset.reach)
     return sent
@@ -555,8 +489,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    * see costs nothing, a refused call costs a step), nothing about agentflow, and the block
    * that says what is different for it. Kept for a run by agent/subagent.ts.
    */
-  const subagentTools = (info: ModelInfo = model.info, only?: readonly string[]) => toolsetFor("subagent", info, only).declared
-  const subagentSystem = (target: Target = model, only?: readonly string[]) =>
+  const subagentTools = (info: ModelInfo = models.current.info, only?: readonly string[]) => toolsetFor("subagent", info, only).declared
+  const subagentSystem = (target: Target = models.current, only?: readonly string[]) =>
     systemFor("subagent", target, toolsetFor("subagent", target.info, only))
 
   /**
@@ -570,12 +504,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    */
   const projectMemory = (sessionID: string): { text: string; notes: number } | undefined => {
     if (!mayInstruct(trust)) return undefined
-    const set = discoverMemories(root, sessionID, profileOf(model.info) === "compact" ? contextLimits(model.info.limit).instructionBytes : undefined)
+    const set = discoverMemories(root, sessionID, profileOf(models.current.info) === "compact" ? contextLimits(models.current.info.limit).instructionBytes : undefined)
     return set.memos.length === 0 ? undefined : { text: renderMemories(set), notes: set.memos.length }
   }
   /** Taken as the session begins (prompt/git.ts), in a trusted folder. In the smallest windows without the log */
   const repositorySnapshot = (): string | undefined =>
-    !mayInstruct(trust) ? undefined : gitContextBlock(root, { commits: profileOf(model.info) === "full" || model.info.limit.context >= 64_000 })
+    !mayInstruct(trust) ? undefined : gitContextBlock(root, { commits: profileOf(models.current.info) === "full" || models.current.info.limit.context >= 64_000 })
 
   // ── What holds in this session, and telling the model when it changes ──
 
@@ -591,7 +525,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const sessionState = (subagent = false): SessionState => ({
     mode: gate.permissionMode,
     dontAsk: gate.dontAsk,
-    classifier: classifierOn,
+    classifier: models.api.classifierEnabled(),
     sandbox: access.sandboxActive,
     // A single file is open because a call just read it, which the model knows
     grants: access.list().filter((one) => one.directory),
@@ -607,12 +541,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     const { flow, trusted } = settled(), state = sessionState()
     told = { session: session.id, facts: new Map(sessionFacts(state)), flow }
     if (trusted) loadedIn = session.id
-    return [sessionNote(state, profileOf(model.info)) ?? [], takeNotes()].flat()
+    return [sessionNote(state, profileOf(models.current.info)) ?? [], inbox.take()].flat()
   }
 
   /** For a compaction: it folds the notes that said these things. One entry may have several lines */
   const standingLines = (): string[] => [
-    ...openingLines(sessionState(), profileOf(model.info)),
+    ...openingLines(sessionState(), profileOf(models.current.info)),
     ...[...preview().told].flatMap(([what, text]) => what === "project" && !mayInstruct(trust) ? [] : [text]),
   ]
 
@@ -640,7 +574,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     if (told?.session !== session.id && !store.hasUserMessage(session.id)) return
     // Before the texts: they name tools the way this session can call them
     settled()
-    const profile = profileOf(model.info)
+    const profile = profileOf(models.current.info)
     const state = sessionState()
     const now = sessionFacts(state)
     if (told?.session !== session.id) {
@@ -649,24 +583,24 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       const facts = toldFacts(texts)
       if (settled().trusted) loadedIn = session.id
       const flowOn = toldFlow(texts)
-      told = { session: session.id, facts, flow: flowOn === undefined ? settled().flow : flowOn && (agentflow || MAX_AGENT_JOBS) }
+      told = { session: session.id, facts, flow: flowOn === undefined ? settled().flow : flowOn && (settings.agentflow || MAX_AGENT_JOBS) }
       if (facts.size === 0) {
         const opening = sessionNote(state, profile)
-        if (opening) injectSynthetic(opening)
+        if (opening) inbox.now(opening)
         told.facts = new Map(now)
       } else if (!facts.has("mode") && isPlain(state, profile)) facts.set("mode", now.get("mode")!)
     }
     const change = sessionChangeNote(told.facts, now)
-    if (change) injectSynthetic(change)
+    if (change) inbox.now(change)
     told.facts = mergeTold(told.facts, now)
-    if (told.flow !== agentflow) {
-      told.flow = agentflow
-      const text = agentflowChange(agentflow === false ? false : { ...flowOf(model.info, agentflow), profile }, atOnce(model.info, MAX_AGENT_JOBS))
-      if (agentflow === settled().flow) settled().told.delete("agentflow")
+    if (told.flow !== settings.agentflow) {
+      told.flow = settings.agentflow
+      const text = agentflowChange(settings.agentflow === false ? false : { ...flowOf(models.current.info, settings.agentflow), profile }, atOnce(models.current.info, MAX_AGENT_JOBS))
+      if (settings.agentflow === settled().flow) settled().told.delete("agentflow")
       else settled().told.set("agentflow", text)
-      injectSynthetic(note(text))
+      inbox.now(note(text))
     }
-    for (const one of takeNotes()) injectSynthetic(one)
+    for (const one of inbox.take()) inbox.now(one)
   }
 
   /** The end of the conversation is gone, and maybe the notes that told what holds now */
@@ -683,15 +617,6 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     loadedIn = undefined
     if (mayInstruct(trust)) introduceProject(false)
   }
-
-  /** A task's `model`. Read live: registry and model both change under /model and /setting */
-  const resolveSubagentModel = (raw: string) => {
-    const found = resolveTypedModel(registry, raw, model)
-    probeInBackground(found.spec)
-    return found
-  }
-  /** For the models next to the conversation's own: what the server says counts from the next request on */
-  const probeInBackground = (spec: string): void => { void registry.probe(spec).catch(() => {}) }
 
   // ── Trail of background jobs ──
   //
@@ -725,7 +650,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   // See agent/check.ts. This part only handles three things: whether we recognize a
   // checker, whether it can run, and how the result becomes one line the user can see and
   // one paragraph the model receives.
-  let checker = detectChecker(root, config.check)
+  let checker = detectChecker(root, settings.config.check)
   /**
    * No more checks this session.
    *
@@ -830,7 +755,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           await checkpoints.keep(owner, message, path)
         },
         access,
-        runtime: () => runtimeSnapshot(access, gate.dontAsk ? "dontAsk" : gate.permissionMode, sshAccess.list(), classifierOn),
+        runtime: () => runtimeSnapshot(access, gate.dontAsk ? "dontAsk" : gate.permissionMode, sshAccess.list(), models.api.classifierEnabled()),
         ssh: async (input, signal, onProgress) => {
           // In every mode: rules and plan mode are settled there. Outside auto and bypass the
           // host itself is asked about after it, see SshHostAccess
@@ -889,10 +814,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
                   system: subagentSystem(),
                   tools: subagentTools(),
                   skills: skillCatalogue(visibleSkills()),
-                  info: model.info,
+                  info: models.current.info,
                 }),
               )
-            : toContextView(measure()),
+            : toContextView(gauge.measure()),
       },
       call,
     )
@@ -908,19 +833,19 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    */
   const subagents = new SubagentJobs({
     store,
-    stream: (request) => streamWithRetry(registry, request),
-    model: () => model.ref,
-    info: () => model.info,
+    stream: (request) => streamWithRetry(models.registry, request),
+    model: () => models.current.ref,
+    info: () => models.current.info,
     tools: subagentTools,
-    toolNames: (info = model.info) => {
+    toolNames: (info = models.current.info) => {
       const { reach } = toolsetFor("subagent", info)
       return [...reach.declared, ...reach.deferred].filter((id) => id !== MORE_TOOLS).sort()
     },
     system: subagentSystem,
-    openingLines: (info = model.info, all) => openingLines(sessionState(true), all ? "full" : profileOf(info)),
-    resolveModel: resolveSubagentModel,
+    openingLines: (info = models.current.info, all) => openingLines(sessionState(true), all ? "full" : profileOf(info)),
+    resolveModel: models.resolveForSubagent,
     // Read live, like model: a subagent started after /effort follows the new level
-    effort: currentEffort,
+    effort: () => settings.effort,
     language: () => language.reply,
     makeToolContext: (job, call) => makeToolContext(job.sessionID, call, { subagent: job.id }),
     memory: projectMemory,
@@ -932,7 +857,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // What subagents spend goes into this session's total. Via bill(), not observe() —
     // the latter would overwrite the main conversation's context usage with this
     // subagent's (see ContextMeter.bill)
-    bill: (tokens) => meter.bill(tokens),
+    bill: (tokens) => gauge.meter.bill(tokens),
     // Subagents edit files too, and their event stream doesn't pass through the emitter
     // above — without this hook the diffs they write never reach the transcript (see
     // SubagentDeps)
@@ -964,7 +889,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     },
     // Read live. `/agentflow` changes scheduling for the **next** task; ones already
     // running are left alone
-    flow: () => agentflow,
+    flow: () => settings.agentflow,
     flowTotal: subagentTotal,
     // The pinned agents row reads list() at paint time; this only says "paint again"
     onChange: () => liveChanged(),
@@ -991,11 +916,6 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    *   findings and help clean up without injected content being promoted to instructions.
    */
   let trustJob: string | undefined
-  /**
-   * Hooked up to the synthetic-message channel once assembly is done; the review may build
-   * its closure earlier, but it only finishes after interactive startup.
-   */
-  let notifyTrustOutcome: (note: string, sessionID?: string) => void = () => {}
   /**
    * concerns changes the input box's entire look; when the review finishes in the
    * background it must actively trigger a frame.
@@ -1032,18 +952,18 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const introduceProject = (reviewed: boolean): void => {
     if (sent?.key !== assemblyKey() || !store.hasUserMessage(session.id)) return
     if (loadedIn === session.id && (sent.trusted || sent.told.has("project"))) {
-      if (told?.facts.has("trust")) notifyTrustOutcome(note("The user trusts this folder again. Its instructions, skills and notes hold from here."), session.id)
+      if (told?.facts.has("trust")) inbox.later(note("The user trusts this folder again. Its instructions, skills and notes hold from here."), session.id)
       return
     }
     loadedIn = session.id
-    const limits = contextLimits(model.info.limit)
+    const limits = contextLimits(models.current.info.limit)
     const text = trustReadyText({
       instructions: renderInstructions(discoverInstructions({ cwd, root, maxFileBytes: limits.instructionBytes }).filter((one) => one.scope === "project")),
       skills: skillLines(skills.skills.filter((one) => one.origin === "project")),
       memory: projectMemory(session.id)?.text ?? "",
     }, reviewed)
     sent.told.set("project", text)
-    notifyTrustOutcome(note(text), session.id)
+    inbox.later(note(text), session.id)
   }
 
   /** The report is in. Persist it, say something, flip the live variable */
@@ -1053,7 +973,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // truncated report must not quietly downgrade an already confirmed risk to plain
     // untrusted.
     const previousConcern = trust === "concerns" ? trustConcern ?? "" : undefined
-    const outcome = settleTrustReview(root, report, persist ? undefined : null, previousConcern)
+    const outcome = settleTrustReview(root, report, settings.persist ? undefined : null, previousConcern)
     trust = outcome.trust
     trustConcern = outcome.trust === "concerns"
       ? outcome.verdict === "concerns" ? outcome.detail : previousConcern
@@ -1071,7 +991,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // means deciding for them which items matter, and these lines are exactly what they
     // need to look over themselves
     if (outcome.detail.length > 0) view.reply(outcome.detail, concern ? "bad" : "info")
-    if (concern) notifyTrustOutcome(trustConcernNote(outcome.detail))
+    if (concern) inbox.later(trustConcernNote(outcome.detail))
   }
 
   /**
@@ -1087,29 +1007,29 @@ export async function openSession(options: HostOptions, view: HostView): Promise
 
   const relief = createRelief({
     store, emitter, cwd,
-    info: () => model.info,
+    info: () => models.current.info,
     fixedTokens: () => fixedTokens(systemPrompt(), activeTools()),
     compact: (history, request) => host.compact(history, request),
-    enabled: () => autoCompact,
+    enabled: () => settings.autoCompact,
     lines: standingLines,
     plan: () => plan.items,
     // The reported number is from a request that will never be sent like that again. Left in
     // place, the gauge would stay frozen right at the moment the user is staring at it
     changed: () => {
-      meter.drop()
-      remeasure()
+      gauge.meter.drop()
+      gauge.remeasure()
       plan.items = latestPlan(store.listLive(session.id))
     },
   })
   const loop = new Loop({
     store,
     emitter,
-    info: () => model.info,
+    info: () => models.current.info,
     ready: async (outgrown) => {
-      const { info, spec } = model
+      const { info, spec } = models.current
       // It may have been started, or started anew, since it was asked
-      if (outgrown || (info.local && !info.server) || windowTooSmall(spec, info)) await refreshModel()
-      return windowTooSmall(model.spec, model.info)
+      if (outgrown || (info.local && !info.server) || windowTooSmall(spec, info)) await models.refresh()
+      return windowTooSmall(models.current.spec, models.current.info)
     },
     relieve: relief.relieve,
     verify: async ({ touched, abortSignal }) => {
@@ -1126,7 +1046,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // new session
     makeToolContext: (call) => makeToolContext(session.id, call),
     stream: (request) =>
-      streamWithRetry(registry, request, {
+      streamWithRetry(models.registry, request, {
         onRetry: (info) =>
           emitter.emit({
             type: "retry",
@@ -1152,112 +1072,20 @@ export async function openSession(options: HostOptions, view: HostView): Promise
 
   const titleAbort = new AbortController()
   const titler = createSessionTitler({
-    store, stream: request => stream(registry, request), model: () => model.ref,
-    language: () => language.reply, signal: titleAbort.signal, ask: () => model.info.local !== true,
+    store, stream: request => stream(models.registry, request), model: () => models.current.ref,
+    language: () => language.reply, signal: titleAbort.signal, ask: () => models.current.info.local !== true,
   })
   const titleSession: HostSession["titleSession"] = (id, prompt) => options.title === false ? Promise.resolve() : titler(id, prompt)
 
-  // ── Context usage ──
-  //
-  // The real number is picked up from step.finish (reported by the provider itself); the
-  // estimate is recomputed once at turn boundaries. Computing it every frame won't do: the
-  // footer is read on every animation frame, and this number only changes once a turn.
-  const meter = new ContextMeter(model.info)
+  const gauge = createGauge({
+    info: () => models.current.info, history: () => store.listAll(session.id),
+    system: () => systemPrompt(), tools: () => activeTools(), skills: visibleSkills, notice,
+  })
   emitter.on((event) => {
     // What the server said or refused in this step may have changed what is known about it
-    if (event.type === "message.end") adoptInfo(registry.resolve(model.spec).info)
-    if (event.type === "step.finish") meter.observe(event.part.tokens)
+    if (event.type === "message.end") models.adopt(models.registry.resolve(models.current.spec).info)
+    if (event.type === "step.finish") gauge.meter.observe(event.part.tokens)
   })
-  const adoptInfo = (info: ModelInfo): void => {
-    const { context } = model.info.limit
-    model = { ...model, info }
-    if (info.limit.context !== context) {
-      meter.retarget(info)
-      remeasure()
-    }
-    sayWindow()
-  }
-  let saidWindow = ""
-  /** Once per model and window: it is too small, less than the configuration promises, or assumed */
-  const sayWindow = (): void => {
-    const { declaredContext, limit, limitSource, local, server } = model.info, said = `${model.spec} ${limit.context}`
-    if (said === saidWindow) return
-    const small = windowTooSmall(model.spec, model.info)
-    // Ollama says it with the first reply, once the model is loaded, and a server that isn't up
-    // yet will be asked again before the first turn
-    const assumed = local && limitSource === "default" && (server ? server !== "ollama" : meter.real !== undefined)
-    if (!small && !assumed && declaredContext === undefined) return
-    saidWindow = said
-    if (small) return notice({ tone: "bad", mark: "✗", text: options.openAnyway ? `${uiText("This model can't be used, /model chooses another one.", "此模型无法使用，可用 /model 选择其他模型。", "このモデルは使えません。/model で別のモデルを選べます。")} ${small}` : small })
-    if (assumed) return notice({ tone: "warn", mark: "⌁", text: uiText(
-      `The window of ${model.spec} is not known, ${limit.context} tokens are assumed. Set the real one in /settings → Model window.`,
-      `无法得知 ${model.spec} 的窗口大小，暂按 ${limit.context} tokens 计算。可在 /settings → 模型窗口中设置实际值。`,
-      `${model.spec} のウィンドウの大きさが不明なため、${limit.context} トークンと仮定します。実際の値は /settings → モデル上限で設定できます。`,
-    ) })
-    notice({ tone: "warn", mark: "⌁", text: uiText(
-      `The server runs ${model.spec} with a window of ${limit.context} tokens, not the configured ${declaredContext}. Using ${limit.context}.`,
-      `服务器以 ${limit.context} tokens 的窗口运行 ${model.spec}，而不是配置的 ${declaredContext}。按 ${limit.context} 使用。`,
-      `サーバーは ${model.spec} を ${limit.context} トークンのウィンドウで実行しています（設定は ${declaredContext}）。${limit.context} を使用します。`,
-    ) })
-  }
-  /** A changed configuration holds at once; what the server says follows */
-  const refreshModel = async (): Promise<void> => {
-    const { spec } = model
-    const info = await registry.probe(spec).catch(() => undefined)
-    if (info && !closing && model.spec === spec) adoptInfo(info)
-  }
-
-  /** How much is used now, and by whom. If the provider has reported, its number wins */
-  const measure = (): ContextReport =>
-    contextReport({
-      history: store.listAll(session.id),
-      system: systemPrompt(),
-      tools: activeTools(),
-      // The catalogue section is **split out** of system, not added on top (see
-      // agent/context.ts)
-      skills: skillCatalogue(visibleSkills()),
-      info: model.info,
-      spent: meter.spent,
-      ...(meter.real !== undefined ? { reported: meter.real } : {}),
-    })
-
-  /**
-   * Re-estimate. After compaction, clearing or switching sessions, the number the provider
-   * reported no longer holds
-   */
-  const remeasure = (): void => {
-    meter.assume(
-      contextReport({
-        history: store.listAll(session.id),
-        system: systemPrompt(),
-        tools: activeTools(),
-        skills: skillCatalogue(visibleSkills()),
-        info: model.info,
-      })
-        .used,
-    )
-  }
-
-  /**
-   * Whether the nearly-full reminder has fired. Re-armed once compaction/clearing drops it
-   * back below the yellow line
-   */
-  let warnedFull = false
-  const settleContext = (): void => {
-    remeasure()
-    const ratio = meter.snapshot.ratio
-    if (ratio < WARN_AT) {
-      warnedFull = false
-      return
-    }
-    if (warnedFull) return
-    warnedFull = true
-    // The reminder fires only once, and as a receipt rather than a popup: it's about
-    // something **not broken yet**, and interrupting what the user is doing would be out
-    // of proportion
-    const line = t.ctxNearlyFull(Math.round(ratio * 100))
-    notice({ tone: "warn", mark: "⌁", text: line })
-  }
 
   /**
    * The compaction in progress. esc must be able to stop it — it takes as long as a
@@ -1266,9 +1094,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   let compaction: AbortController | undefined
   const compactor: CompactFn = createCompactor({
     execution: () => ({ sessionId: session.id, rootSessionId: session.id, agentInstanceId: session.id, depth: 0 }),
-    stream: (request: LLMRequest) => streamWithRetry(registry, request),
-    model: () => model.ref,
-    info: () => model.info,
+    stream: (request: LLMRequest) => streamWithRetry(models.registry, request),
+    model: () => models.current.ref,
+    info: () => models.current.info,
     language: () => language.reply,
   })
 
@@ -1299,8 +1127,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // Kept even so: switching to a model that takes images later makes them visible, and
     // this one gets a note saying an image was there (see toModelMessages). Only shown
     // when the user set false themselves — the default is yes
-    if (images.length > 0 && model.info.images === false) {
-      const line = t.imageTextOnly(model.spec)
+    if (images.length > 0 && models.current.info.images === false) {
+      const line = t.imageTextOnly(models.current.spec)
       notice({ tone: "warn", mark: "⌁", text: line })
     }
     return images.map((image) => ({ mediaType: image.mediaType, filename: image.filename, url: image.url }))
@@ -1329,14 +1157,13 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     if (closing) return { interrupted: true }
     const run = runner.start({
       sessionID: session.id,
-      model: model.ref,
+      model: models.current.ref,
       ...(text !== undefined ? { text } : {}),
       ...(input?.id ? { clientID: input.id } : {}),
       ...(input?.context ? { background: [{ type: "text", text: input.context }] } : {}),
       ...(options.maxTurns !== undefined ? { maxSteps: options.maxTurns } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
-      ...(thinking !== undefined ? { thinking } : {}),
-      ...(effort ? { effort } : {}),
+      ...settings.request(),
     })
     turnSignal = run.controller.signal
     // Interrupted before there was a turn: it still records what was asked, and stops there
@@ -1349,8 +1176,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       //   fails every turn from the first image on — and its error rarely names the
       //   switch. Worded as "if" because the failure may be anything else; one extra line
       //   on a failed turn is cheap, a session stuck with no clue is not.
-      if (result.error && model.info.images !== false && liveHistory(store.listAll(session.id)).messages.some((entry) => entry.parts.some((part) => part.type === "file"))) {
-        const line = t.imageRejectedHint(model.spec)
+      if (result.error && models.current.info.images !== false && liveHistory(store.listAll(session.id)).messages.some((entry) => entry.parts.some((part) => part.type === "file"))) {
+        const line = t.imageRejectedHint(models.current.spec)
         notice({ tone: "warn", mark: "⌁", text: line })
       }
       // The error event already put it on screen; callers need it for the exit code and to
@@ -1395,35 +1222,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   /** The message a rewind left as the last one. See HostSession.rewound */
   let heldAt: string | undefined
 
-  /**
-   * Notes that wait for the next request. See noteToModel.
-   *
-   * ⚠ When idle a note must **not** be inserted immediately: that would make hasUnanswered()
-   *   true, and pump would then start a turn out of nowhere — the user flips a switch and
-   *   gets a model call nobody asked for, plus a bill.
-   */
-  const pendingNotes: Array<{ text: string; sessionID?: string }> = []
-  /** Without those about a session that is no longer the current one */
-  const takeNotes = (): string[] =>
-    pendingNotes.splice(0).flatMap((one) => one.sessionID === undefined || one.sessionID === session.id ? [one.text] : [])
   // After a tool call another request follows, so a note costs no round of its own
   emitter.on((event) => {
     if (event.type === "tool.state" && event.part.state.status === "completed" && turnSignal?.aborted === false) tellChanges()
   })
-
-  /**
-   * Insert a piece of text into the current session as a **synthetic user message**.
-   *
-   * For what synthetic means, see session/schema.ts: the model sees it, while the
-   * scrollback transcript never treats it as the user's own words — a subagent's report is obviously not
-   * something the user said.
-   */
-  const injectSynthetic = (text: string, report?: TextPart["report"]): string => {
-    store.createSession(session.id, cwd)
-    return appendUserMessage(store, { sessionID: session.id, text, synthetic: true, ...(report ? { report } : {}) }, emitter).id
-  }
-
-  notifyTrustOutcome = (text, sessionID) => { pendingNotes.push({ text, ...(sessionID ? { sessionID } : {}) }) }
 
   /**
    * A message the user slips in **while it's still running**, inserted into the current
@@ -1484,34 +1286,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const tellJobEnded = (job: JobSnapshot, when: "now" | "later"): void => {
     const how = job.signal ? `was ended by ${job.signal}` : job.exit === undefined ? "has ended" : `has ended with exit code ${job.exit ?? "?"}`
     const text = note(`Background command "${job.id}" ${how}. It was: ${job.command}\n${job.pending > 0 ? `Its output is not read yet: ${callHint("job")}, action output, id ${job.id}.` : "It printed nothing you have not read."}${when === "now" ? " Go on with what waited for it, or tell the user how it went." : ""}`)
-    if (when === "later") { pendingNotes.push({ text, sessionID: session.id }); return }
-    injectSynthetic(text)
-    if (!runner.isBusy(session.id)) wake()
+    if (when === "later") { inbox.later(text, session.id); return }
+    inbox.now(text)
+    inbox.wake()
   }
-
-  /**
-   * When the main agent is idle, wake it up to digest the report that just came in.
-   *
-   * ── Why not "wait there" ──
-   * The version where the main agent stood waiting for subagents held the whole turn, and
-   * the user couldn't get a word in (see the three back-and-forth versions in the
-   * tool/task.ts file header). Now it wraps up as soon as it has dispatched and hands the
-   * conversation back to the user; when a report arrives it gets woken up again. Anything
-   * the user says in between is a normal conversation turn as usual.
-   *
-   * ── Nothing to do while it's busy ──
-   * The message is already in the store, and the main loop rereads the full history from
-   * the store every turn (see agent/loop.ts): it will see this one on its own at the next
-   * turn boundary and go around again. That's also exactly why "take the first subagent's
-   * result and dispatch another" works.
-   */
-  let wake: () => void = () => {}
-
-  /**
-   * Already shutting down. See shutdown: once the store is closed, any write is a write to
-   * a dead handle
-   */
-  let closing = false
 
   let stopping: Promise<void> | undefined
   /** Once: a signal starts it while main() is still on its way to the same call */
@@ -1540,7 +1318,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     //   the one doing the real work is its grandchild
     await mcp.close()
     if (options.report) writeFileSync(resolve(options.report), JSON.stringify({
-      version: 1, model: model.spec, sessionID: session.id,
+      version: 1, model: models.current.spec, sessionID: session.id,
       elapsedMs: Date.now() - invocationStarted, approvals: approvalCount, interruptions,
       requests: usageRecords,
       execution: aggregateExecutionUsage(usageRecords),
@@ -1608,10 +1386,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // that finish within 400ms)
     const report = subagents.claimReport(job.id)
     if (!report || report.length === 0) return
-    injectSynthetic(reportMessage(job, report), { job: job.id, text: report })
+    inbox.now(reportMessage(job, report), { job: job.id, text: report })
     // If busy, nothing to do: the main loop reads it from the store at the next turn
     // boundary (see the section above wake)
-    if (!runner.isBusy(session.id)) wake()
+    inbox.wake()
   }
 
   // ── Messages between agents (tool/message.ts) ──
@@ -1653,11 +1431,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   }
 
   const deliverChildMessage = (id: string, text: string, wait: boolean): void => {
-    const messageID = injectSynthetic(childMessage(id, text, wait
+    const messageID = inbox.now(childMessage(id, text, wait
       ? `It waits for your answer: send it with ${callHint("message")}, to "${id}". If only the user can decide this, ask them first.`
       : `It goes on working. Answer with ${callHint("message")}, to "${id}", only if it needs something.`))
     if (!wait) unread.set(id, [...(unread.get(id) ?? []), { messageID, text }])
-    if (!runner.isBusy(session.id)) wake()
+    inbox.wake()
   }
 
   settleChildMessages = () => {
@@ -1762,8 +1540,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       if (!reachable) return
       const mail = store.takeMail(session.id)
       if (mail.length === 0) return
-      for (const one of mail) injectSynthetic(peerMessage(one))
-      if (!runner.isBusy(session.id)) wake()
+      for (const one of mail) inbox.now(peerMessage(one))
+      inbox.wake()
     } catch {
       /* next tick */
     }
@@ -1771,10 +1549,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
 
   const host: HostSession = {
     emitter, subagents, runner, runTurn, session, cwd, root,
-    spec: () => model.spec,
+    spec: () => models.current.spec,
     workspace: workspaceLabel(root, cwd),
     store, checkpoints, language, titleSession,
-    meter, measure, settleContext,
+    meter: gauge.meter, measure: gauge.measure, settleContext: gauge.settleContext,
+    models: models.api,
     diagnostics: () => diagnostics.snapshot(),
     relief,
     compact: (history, request = {}) => {
@@ -1822,23 +1601,21 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       return `${result.job.id}: ${result.job.status}\n${result.output}`
     },
     steer,
-    noteToModel: (text) => { pendingNotes.push({ text }) },
+    noteToModel: (text) => inbox.later(text),
     hasUnanswered,
     rewound: ({ cut, note }) => {
       if (cut) {
         heldAt = store.listLive(session.id).at(-1)?.info.id
         retell()
       }
-      if (note !== undefined) pendingNotes.push({ text: note, sessionID: session.id })
+      if (note !== undefined) inbox.later(note, session.id)
     },
     // Queued ones too: "it dispatched three investigators and exited" and "exited with
     // three still in the queue" are the same kind of unfinished answer
     agentsPending: () => subagents.list().some((job) => job.status !== "exited"),
     closing: () => closing,
     stopAgents: () => subagents.abort(),
-    onWake: (handler) => {
-      wake = handler
-    },
+    onWake: inbox.onWake,
     extensions,
     access,
     gate,
@@ -1858,28 +1635,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       if (mode !== "plan" && mode !== "bypass") save(() => rememberPermission(mode))
       gate.setMode(mode, options)
     },
-    thinking: () => thinking,
-    setThinking: (value) => {
-      thinking = value
-      save(() => rememberThinking(value))
-    },
-    effort: currentEffort,
-    setEffort: (value) => {
-      chooseEffort(value)
-      save(() => { rememberEffort(effort); rememberThinking(thinking) })
-    },
-    autoCompact: () => autoCompact,
-    setAutoCompact: (value) => {
-      autoCompact = value
-      save(() => rememberAutoCompact(value))
-    },
-    agentflow: () => agentflow,
     flowTotal: subagentTotal,
     standingLines,
-    setAgentflow: (value) => {
-      agentflow = value
-      save(() => rememberAgentflow(value))
-    },
+    thinking: () => settings.thinking, setThinking: settings.setThinking,
+    effort: () => settings.effort, setEffort: settings.setEffort,
+    autoCompact: () => settings.autoCompact, setAutoCompact: settings.setAutoCompact,
+    agentflow: () => settings.agentflow, setAgentflow: settings.setAgentflow,
     sshAccess,
     setSandbox: async enabled => {
       compaction?.abort()
@@ -1893,102 +1654,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         "任务仍在停止中，沙盒设置尚未更改。请稍后重试。",
         "タスクを停止中のため、サンドボックス設定は変更されませんでした。停止後に再試行してください。",
       ))
-      changeConfig((next) => { next.sandbox = enabled })
+      settings.change((next) => { next.sandbox = enabled })
       access.sandboxEnabled = enabled
     },
     toolIDs: () => activeTools().map((tool) => tool.id).toSorted(),
-    models: {
-      limit: () => ({ ...model.info.limit }),
-      cap: (next) => {
-        const before = caps
-        caps = next
-        const { info } = registry.resolve(model.spec), small = windowTooSmall(model.spec, info)
-        if (small) {
-          caps = before
-          return small
-        }
-        model = { ...model, info }
-        meter.retarget(model.info)
-        remeasure()
-        return undefined
-      },
-      setLimit: limit => {
-        if (![limit.context, limit.output].every(n => Number.isSafeInteger(n) && n > 0) || limit.output > limit.context) throw new Error(uiText(
-          "Use positive integer token limits; output must not exceed context.",
-          "令牌上限必须为正整数，且输出上限不能超过上下文上限。",
-          "トークン上限には正の整数を指定し、出力上限はコンテキスト上限以下にしてください。",
-        ))
-        const small = windowTooSmall(model.spec, { limit })
-        if (small) throw new Error(small)
-        const ref = parseModelRef(model.spec)
-        changeConfig((next) => {
-          const effective = resolveProviders({ config: next, auth: auth() }).find(p => p.id === ref.providerID)
-          if (!effective) throw new Error(uiText("Current provider is unavailable", "当前 provider 不可用", "現在のプロバイダーは利用できません"))
-          next.providers ??= {}
-          const provider = next.providers[ref.providerID] ??= { type: effective.type }
-          provider.models ??= {}
-          provider.models[ref.modelID] = { ...provider.models[ref.modelID], limit: { ...limit } }
-        })
-        registry = capped(buildRegistry({ config, auth: auth() }))
-        model = { ...model, info: registry.resolve(model.spec).info }
-        meter.retarget(model.info)
-        remeasure()
-        view.modelsChanged?.(registry.catalog())
-      },
-      reload: () => { if (persist) config = loadConfig(); registry = capped(buildRegistry({ config, auth: auth() })); view.modelsChanged?.(registry.catalog()); model = { ...model, info: registry.resolve(model.spec).info }; meter.retarget(model.info); remeasure(); void refreshModel() },
-      choices: () => registry.catalog(),
-      supportsThinking: () => model.info.supportsThinking,
-      thinksUnasked: () => model.info.thinksUnasked,
-      // The only reason it can't be remembered. The environment variable overrides config
-      // at startup (see defaultModelSpec in llm/setup.ts) — quietly writing a config that
-      // won't stick means the next start mysteriously switches back
-      rememberBlockedBy: () => envNameInUse("MODEL"),
-      switch: async (next, remember = true) => {
-        let info: ModelInfo
-        try {
-          // ★ Resolve first, then switch. If resolving fails (unknown provider, no key for
-          //   it) not a single field may change — a half-switched model is far worse than
-          //   none: spec shows the new one while every turn's request still goes to the
-          //   old one, or every turn reports the same credential error. Its server is asked
-          //   first: what the receipt says and what is saved must hold for the next turn
-          info = await registry.probe(next)
-        } catch (error) {
-          if (error instanceof NoCredentialsError || error instanceof UnknownModelError) return error.message
-          throw error
-        }
-        const small = windowTooSmall(next, info)
-        if (small) return small
-        model = { spec: next, ref: parseModelRef(next), info }
-        if (remember && !envNameInUse("MODEL")) save(() => setDefaultModel(next))
-        // The window and the cache accounting all change with it; the reported number was
-        // counted by the previous model
-        meter.retarget(info)
-        remeasure()
-        sayWindow()
-        return undefined
-      },
-      classifier: () => classifierSpec,
-      setClassifier: (next) => {
-        if (next !== undefined) {
-          try {
-            registry.resolve(next)
-          } catch (error) {
-            if (error instanceof NoCredentialsError || error instanceof UnknownModelError) return error.message
-            throw error
-          }
-        }
-        classifierSpec = next
-        if (next !== undefined) probeInBackground(next)
-        save(() => rememberClassifierModel(next))
-        return undefined
-      },
-      classifierEnabled: () => classifierOn,
-      setClassifierEnabled: (on) => {
-        classifierOn = on
-        // Not saved = still in force for this session, like the other remember* calls
-        try { save(() => rememberClassifierEnabled(on)) } catch {}
-      },
-    },
     check: {
       command: () => checker?.command,
       enabled: () => checker !== undefined && !checkOff,
@@ -1998,7 +1667,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         // rerun this session's detection (the user may have just run npm install, and tsc
         // wasn't there at last startup)
         save(() => rememberCheck(value ? undefined : false))
-        checker = value ? detectChecker(root) : detectChecker(root, config.check)
+        checker = value ? detectChecker(root) : detectChecker(root, settings.config.check)
       },
       run: async () => {
         // Its own controller, same reason as compaction: esc must be able to stop it. tsc
@@ -2032,7 +1701,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         // for humans — throwing over it would take down the whole startup banner or the
         // /trust reply
         try {
-          return folderConfig(root, persist ? loadConfig() : config)?.trustedAt
+          return folderConfig(root, settings.stored())?.trustedAt
         } catch {
           return undefined
         }
@@ -2080,9 +1749,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     close: shutdown,
   }
 
-  view.modelsChanged?.(registry.catalog())
-  sayWindow()
-  if (classifierSpec) probeInBackground(classifierSpec)
+  view.modelsChanged?.(models.registry.catalog())
+  models.sayWindow()
+  const classifier = models.api.classifier()
+  if (classifier) models.probeInBackground(classifier)
   pollMail()
   mailTimer = setInterval(pollMail, 1_000)
   mailTimer.unref?.()
