@@ -104,14 +104,16 @@ alfa works on its own by default (`auto`). Reads and edits in the workspace just
 
 Shift-Tab switches between the modes; `--permission` sets one for a run.
 
-| Mode | |
-|---|---|
-| `confirm` | everything asks you |
-| `default` | workspace reads and edits go through, the rest asks you unless it is known to be harmless |
-| `acceptEdits` | like `default`; protected files such as `.git` still ask |
-| `plan` | nothing is changed until you approve the plan |
-| `auto` | described above |
-| `bypass` | everything runs that your own rules allow. Only with `--permission bypass`, from the settings or from a host program |
+| Mode | Runs by itself | Asks you |
+|---|---|---|
+| `confirm` | nothing | everything, reading included |
+| `default` | reading, searching, commands that only look | edits, every other command, the network |
+| `acceptEdits` | the same, and edits in the workspace | every other command, the network |
+| `plan` | what changes nothing | whether to carry out the finished plan |
+| `auto` | what passes the check described above | what you did not clearly ask for |
+| `bypass` | everything, without a check | nothing |
+
+An edit of a file that other programs run or trust (`.git`, CI workflows, shell start files) asks in `acceptEdits` too. `bypass` is not on Shift-Tab: it takes `--permission bypass`, `/permission bypass` or a host program and lasts for that session. Only the settings can make it permanent, after a warning.
 
 `--permission dontAsk` is `default` with a refusal in place of each question. Your own rules hold in every mode:
 

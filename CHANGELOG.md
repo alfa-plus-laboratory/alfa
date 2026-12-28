@@ -43,12 +43,22 @@ Undo
 
 Permissions
 
+- **`default` asks before edits now**, and before every command that does more than look.
+  What it was before is the new mode `acceptEdits`: edits in the workspace run, commands ask.
+  If `default` was your saved mode, alfa switches you to `acceptEdits` at the first start and
+  says so.
+- Tests and builds ask once, whatever they are written in, and "always" remembers them.
+  Before, `npm test` ran without a question and `./gradlew test` asked every time.
 - New modes: `acceptEdits`, `plan` and `bypass`. In `plan` nothing changes until you approve
-  the plan. `bypass` runs everything your own rules allow, and is only reached with
-  `--permission bypass`, the settings or a host program. `--permission dontAsk` refuses what
-  would have asked.
+  the plan. `bypass` runs everything your own rules allow. It is only reached with
+  `--permission bypass`, `/permission bypass` or a host program and ends with the session; the
+  settings can keep it, after a warning. `--permission dontAsk` refuses what would have asked.
+- "Always allow" names every rule it saves. There is none for commands that delete, publish
+  or change servers, and saved ones from before that allow such a thing, or a whole
+  interpreter like `python3 *`, are asked for again. An approval counts in the workspace only.
 - Your own rules: `permissions` with `allow`, `ask` and `deny` in `config.json`, for commands,
-  files, web sites and MCP tools. They hold in every mode.
+  files, web sites and MCP tools. They hold in every mode, also for a command behind `sudo`,
+  `env` or `sh -c`. `/permission` lists them, and a misspelt tool name is an error.
 - grep never stops to ask. It skips files that may hold secrets and names them.
 - In auto, throwing away uncommitted work, a forced push and publishing a package need your
   own words. After two failed checks in a row you are asked.
@@ -93,6 +103,12 @@ Security
   harmless follows what the shell will run.
 - "Always" for a command covers what the card showed and no more. Saved approvals that
   reached further are dropped, so alfa may ask again once.
+- git that only looks starts no program a repository's configuration names, and alfa runs git
+  in a folder only after you trusted it. Project instructions, skills and notes that are links
+  to files elsewhere are not loaded.
+- What zsh reads differently from bash is taken into account.
+- The approval of a project's MCP server shows the variables it is started with, not only
+  their names.
 - The approval of a project's MCP server belongs to its exact definition. If the repository
   changes it, alfa asks again. **Servers you trusted before ask once more.**
 - `webfetch` refuses cloud metadata and other reserved addresses in every mode, and doesn't

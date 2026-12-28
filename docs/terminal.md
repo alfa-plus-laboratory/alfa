@@ -65,7 +65,7 @@ Approval:
 
   Proceed?
   ❯ 1. allow once (y)
-    2. allow for this session (s)
+    2. allow for this session · /private/work/neighbor/config.ts (s)
     3. always allow · /private/work/neighbor/config.ts (a)
     4. reject (esc)
 
@@ -236,24 +236,32 @@ between the card and the preserved draft, which only shows when it has text. If 
 until Tab selects the card; Enter does not submit it during approval. Esc rejects.
 The original editor and cursor are restored after approval or cancellation.
 
+"Session" and "always" name every rule they store, for example `npm test *`. There is
+neither for commands that delete, publish or reach machines, for a line whose parts can't
+be told, or for one that leaves the workspace.
+
 Shift-Tab goes through confirm, default, acceptEdits, plan and auto. The choice is kept
-for the next start, except `plan`.
+for the next start, except `plan` and `bypass`.
 
 | Mode | Runs by itself | Asks |
 | --- | --- | --- |
 | `confirm` | nothing but questions to you | every gated call, reads included |
-| `default` | reads and edits in the workspace, commands known to be harmless, the project's own tests | other commands, file redirection, network, MCP, protected files |
-| `acceptEdits` | like `default`, and every edit in the workspace but those of protected files | like `default` |
+| `default` | reading, searching and commands that only look | edits, all other commands, network, MCP |
+| `acceptEdits` | like `default`, and edits in the workspace | all other commands, network, MCP, edits of protected files |
 | `plan` | only what changes nothing | the finished plan; approving it ends plan mode |
 | `auto` | reads and edits in the workspace; the rest after a silent check | after repeated blocks or failed checks, and before the first read outside the workspace |
 | `bypass` | everything your rules allow | what your rules say asks |
 
-`bypass` is reached with `--permission bypass`, `/permission bypass`, Settings, or from a
-host program, never with Shift-Tab; it stands in red in the status line. `--permission dontAsk`
-is `default` with a refusal in place of each question, which is also what every run
-without a keyboard does.
+Up to 0.19 `default` let edits through, which is `acceptEdits` now. A mode saved by an
+older version is renamed at the first start, and alfa says so.
 
-Protected files are those that other programs run or trust: `.git`, `.github/workflows`,
+`bypass` is reached with `--permission bypass`, `/permission bypass` or from a host
+program, never with Shift-Tab, and lasts for that session. `/settings` → Permissions can
+start with it every time, after a warning. It stands in red in the banner and the status
+line. `--permission dontAsk` is `default` with a refusal in place of each question, which is
+also what every run without a keyboard does.
+
+Protected files are those that other programs run or trust: `.git`, CI workflows,
 `.alfa`, `.husky`, shell start files and similar. Reading a file that may hold secrets
 asks too.
 
@@ -270,7 +278,10 @@ Your own rules are `permissions` in `config.json`:
 Deny is stronger than ask, and ask is stronger than allow. `//` starts an absolute path, `~/`
 is the home directory, other paths belong to the workspace, with the patterns of .gitignore.
 `Edit` covers every tool that writes, and both `Edit` and `Read` cover what a shell command
-visibly touches. The rules hold in every mode. A rule that can't be read stops the start.
+visibly touches, also behind `sudo`, `env` or `sh -c`. What a program does by itself, or a
+file whose name only another command knows, is not in the text. The rules hold in every mode;
+`/permission` lists them. A rule that can't be read, or that names a tool there isn't, stops
+the start.
 
 confirm does not offer session/always choices for generic tool approvals because it
 asks again even for allow rules. It doesn't put an approval in front of the `ask` tool:
