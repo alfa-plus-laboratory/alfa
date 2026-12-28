@@ -88,8 +88,11 @@ Permissions
 - An approval card says in one line, in your language, why it asks.
 - Your own rules: `permissions` with `allow`, `ask` and `deny` in `config.json`, for commands,
   files, web sites and MCP tools. They hold in every mode, also for a command behind `sudo`,
-  `env` or `sh -c` and for a file whose name is in a variable of the same line. Where the line
-  doesn't show whether a rule applies, alfa asks. `/permission` lists them, and a misspelt tool name is an error.
+  `env` or `sh -c`, with options between its words or in a here-document, for a file whose name
+  is in a variable of the same line, and for what `git log -p` shows of one. Where the line
+  doesn't show whether a rule applies, or a formatter goes over a folder with such a file in
+  it, alfa asks. `/permission` lists them. A misspelt tool name and a rule that could never
+  apply, such as `Bash(a && b)`, are errors that say how to write it.
 - grep never stops to ask. It skips files that may hold secrets and names them.
 - In auto, throwing away uncommitted work, a forced push and publishing a package need your
   own words. After two failed checks in a row you are asked.
@@ -151,8 +154,12 @@ Security
 - Shell commands are read by a real parser, so what asks and what is refused follows what the
   shell will run. What runs without a question goes through a second, much stricter reader, and
   gets an environment without your keys in every mode.
-- "Always" for a command covers what the card showed and no more. Saved approvals that
-  reached further are dropped, so alfa may ask again once.
+- "Always" for a command covers what the card showed and no more, and for a program that runs
+  another one (`mise exec`, `cross-env`) it is that very command. Saved approvals that reached
+  further are dropped, so alfa may ask again once.
+- A link in a repository that leads to a file which isn't there yet is followed before
+  anything is written. It could create a file outside the workspace, or a git hook, without
+  a question.
 - git that only looks starts no program a repository's configuration names, nor one of its
   submodules', and alfa runs git in a folder only after you trusted it. Where the configuration
   names one, and in a linked worktree, `git status` asks. Project instructions, skills and notes that are links
@@ -162,7 +169,7 @@ Security
   the variables it is started with. If the repository changes it, alfa asks again. **Servers
   you trusted before ask once more.**
 - `webfetch` refuses cloud metadata and other reserved addresses in every mode, and doesn't
-  follow a public page into the local network.
+  follow a public page into the local network, nor any page to a site that a rule denies.
 - With the OS sandbox on, commands can no longer change git hooks, git's configuration or
   `.alfa`, which would run later outside of it. Common tools that failed there work again.
 - Transcripts, keys and tool output can only be read by your own account, existing ones
