@@ -13,8 +13,8 @@
  * module, and every place that does `import { t }` reads the new language on its next
  * access.
  *
- * ⚠ So **no destructuring**: `const { paneFiles } = t` pulls out the value at that moment
- *   and keeps it, and it won't follow later language switches. Write `t.paneFiles` and
+ * ⚠ So **no destructuring**: `const { noOutput } = t` pulls out the value at that moment
+ *   and keeps it, and it won't follow later language switches. Write `t.noOutput` and
  *   read it fresh every time.
  *
  * ── reply affects only the model, not the UI ──

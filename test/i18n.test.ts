@@ -43,6 +43,12 @@ describe("catalogs", () => {
     }
   })
 
+  test("every entry is shown somewhere: a screen that goes takes its words along, in three languages", async () => {
+    const source = (await Promise.all([...new Bun.Glob("src/**/*.ts").scanSync(".")].filter((path) => !/i18n\/(en|zh|ja)\.ts$/.test(path)).map((path) => Bun.file(path).text()))).join("\n")
+    const used = new Set(source.match(/(?<=\bt\.)\w+/g))
+    expect(Object.keys(en).filter((key) => !used.has(key))).toEqual([])
+  })
+
   test("no empty strings — an empty string on screen means that spot was never done", () => {
     for (const [name, catalog] of Object.entries(CATALOGS)) {
       for (const [key, value] of Object.entries(catalog)) {
@@ -54,7 +60,6 @@ describe("catalogs", () => {
   test("★ parameterized entries really use their parameters", () => {
     for (const catalog of Object.values(CATALOGS)) {
       expect(catalog.queuedStatus(7)).toContain("7")
-      expect(catalog.toolsEarlier(3)).toContain("3")
       expect(catalog.unknownMode("xyz", "a, b")).toContain("xyz")
       expect(catalog.retrying("boom", "1.5s", 2, 8)).toContain("boom")
       expect(catalog.retrying("boom", "1.5s", 2, 8)).toContain("1.5s")
@@ -63,7 +68,7 @@ describe("catalogs", () => {
 
   test("key names and mode names are not translated — translated, the user can't press or search for them", () => {
     for (const catalog of Object.values(CATALOGS)) {
-      expect(catalog.recallFiles).toContain("ctrl-b")
+      expect(catalog.pressCtrlCAgain).toMatch(/ctrl-c/i)
       expect(catalog.modeAuto).toBe("auto")
     }
   })
@@ -72,12 +77,12 @@ describe("catalogs", () => {
 describe("interface language", () => {
   test("★ t is a live binding: after a language switch, modules that imported it earlier change too", () => {
     setInterfaceLanguage("ja")
-    expect(t.paneFiles).toBe(ja.paneFiles)
+    expect(t.noOutput).toBe(ja.noOutput)
     // modeInfo reads t in **another module** — if it had pulled the value out and stored
     // it once, this is where it would show
     expect(modeInfo("auto").hint).toBe(ja.modeAutoHint)
     setInterfaceLanguage("zh")
-    expect(t.paneFiles).toBe(zh.paneFiles)
+    expect(t.noOutput).toBe(zh.noOutput)
     expect(modeInfo("auto").hint).toBe(zh.modeAutoHint)
   })
 
@@ -214,9 +219,9 @@ describe("★ no UI string may bypass i18n", () => {
     expect(t.plainExitHint).not.toBe(en.plainExitHint)
   })
 
-  test("the file tree's empty-directory text and /reset's three explanations follow the language", () => {
+  test("/reset's three explanations follow the language", () => {
     setInterfaceLanguage("zh")
-    for (const key of ["treeEmpty", "resetConfigWhat", "resetDataWhat", "resetProjectWhat"] as const) {
+    for (const key of ["resetConfigWhat", "resetDataWhat", "resetProjectWhat"] as const) {
       expect(t[key]).toBe(zh[key])
       expect(t[key]).not.toBe(en[key])
     }

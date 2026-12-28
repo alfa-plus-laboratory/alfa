@@ -19,75 +19,25 @@
  */
 
 export const en = {
-  // ─────────────────────────────────────────── Panel titles
-  paneFiles: "files",
-  paneSession: "session",
-  paneStream: "conversation",
-  paneDetail: "detail",
-
-  promptTitle: "user",
-
-  // ─────────────────────────────────────────── Plan
-  planTitle: "plan",
-  /** Hangs to the right of the `plan ───` rule. `2/5` is enough — it's for a glance */
-  planProgress: (done: number, total: number) => `${done}/${total}`,
-  planClipped: (done: number, total: number, hidden: number) => `${done}/${total} · +${hidden}`,
-
   // ─────────────────────────────────────────── Live area
   working: "working",
   interruptHint: "esc to interrupt",
-  toolsEarlier: (n: number) => `${n} earlier`,
   noOutput: "(no output)",
   interrupted: "interrupted",
   stepLimit: "stopped at the step limit",
   retrying: (message: string, seconds: string, attempt: number, max: number) =>
     `${message} — retrying in ${seconds} (attempt ${attempt}/${max})`,
-  waitingForYou: "waiting for you",
-  liveEmpty: "waiting for your first message.",
-
-  // ─────────────────────────────────────────── Permission receipts
-  allowedOnce: "allowed once",
-  /**
-   * "Don't ask again" now really is remembered across restarts, so this line has to say
-   * so — see permission/approvals.ts
-   */
-  allowedAlways: "always — remembered",
-  rejected: "rejected",
 
   // ─────────────────────────────────────────── Status line
   queuedStatus: (n: number) => `${n} queued`,
-  queuedNow: (n: number) => `queued (${n})`,
   /**
    * Delivered into the turn that is already running (not queued until it ends). See
    * onSubmitBusy: cli/shell.ts calls it, cli/main.ts wires it
    */
   queuedLive: "sent — it will see it at its next step",
-  /** The last line when the queued lines don't all fit */
-  queuedMore: (n: number) => `+${n} more queued`,
-  recallFiles: "ctrl-b files",
-  recallDetail: "ctrl-] detail",
-  recallPlan: "ctrl-p plan",
   pressCtrlCAgain: "press ctrl-c again to exit",
-  detailLocked: "detail locked",
-  /**
-   * ctrl-l. What you press after the screen gets garbled — say something, or it looks
-   * like nothing happened
-   */
-  screenRepainted: "screen repainted",
-  detailFollows: "detail follows tools",
-  morePermissionRequests: (n: number) => (n === 1 ? "1 more permission request" : `${n} more permission requests`),
   languageSwitched: (kind: string, label: string) => `${kind} language: ${label}`,
   placeholder: "Type / for commands, @ to add a file",
-
-  // ─────────────────────────────────────────── Right column
-  detailNothing: "nothing to show yet.",
-  detailFollowsWhat: "it follows the latest tool call:",
-  detailMapRead: "read   -> file",
-  detailMapEdit: "edit   -> diff",
-  detailMapBash: "bash   -> output",
-  detailPickFile: "or pick a file on the left.",
-  detailBinary: "binary file",
-  detailTooLarge: (name: string, mb: string) => `${name} is ${mb}MB — too large to preview`,
 
   // ─────────────────────────────────────────── Permission modes
   modeConfirm: "confirm",
@@ -140,7 +90,6 @@ export const en = {
   clipboardNoImage: "no image on the clipboard",
   clipboardUnsupported: (tool: string) => `can't read images from the clipboard here — needs ${tool}`,
 
-
   // ─────────────────────────────────────────── Model
   modelCurrent: (spec: string) => `model: ${spec}`,
   modelWindow: (limit: string, budget: string) => `${limit} window · ${budget} usable`,
@@ -168,10 +117,6 @@ export const en = {
   forgotNothing: "nothing was remembered here.",
   forgotApprovals: (n: number) => (n === 1 ? "forgot 1 remembered rule." : `forgot ${n} remembered rules.`),
   bannerRemembered: (n: number) => (n === 1 ? "1 remembered rule" : `${n} remembered rules`),
-
-  // ─────────────────────────────────────────── View
-  unknownView: (value: string, known: string) => `unknown view "${value}" — try: ${known}`,
-  currentView: (label: string, hint: string) => `view: ${label} — ${hint}`,
 
   // ─────────────────────────────────────────── Language
   languageInterface: "interface",
@@ -263,7 +208,6 @@ export const en = {
   compacted: (folded: number, freed: string) => `compacted — ${folded} messages folded into a summary, ${freed} freed`,
   compactFailed: (why: string) => `not compacted (${why})`,
   compactNothing: "nothing to compact yet — the history is still short.",
-  compactBusy: "still running — stop it with esc first",
   /** When replaying an old session, the line a compaction point leaves in the scrollback */
   compactedMarker: (n: number) => `context compacted here — ${n} messages folded into a summary`,
 
@@ -279,7 +223,6 @@ export const en = {
   checkNone: "no project check found here (looked for tsconfig.json + a local tsc, Cargo.toml, go.mod)",
   checkOffNow: "automatic checks off — turn them back on with /check on",
   checkOnNow: (command: string) => `automatic checks on — ${command}`,
-  checkNothing: "nothing to check — no files were edited",
   checkOnHint: "run it automatically before it answers",
   checkOffHint: "only when you ask with /check",
   // ─────────────────────────────────────────── Background jobs
@@ -289,8 +232,6 @@ export const en = {
    */
   jobStarted: (id: string, command: string) => `${id} started in the background — ${command}`,
   jobEnded: (id: string, how: string) => `${id} finished — ${how}`,
-  /** Top line when it doesn't fit. Plain truncation would leave no trace of what was cut */
-  jobsMore: (n: number) => `${n} more running`,
   jobExitKilled: (signal: string) => `killed by ${signal}`,
   jobExitCode: (code: string) => `exit ${code}`,
   /**
@@ -302,7 +243,6 @@ export const en = {
   agentDone: (steps: number) => (steps === 1 ? "done in 1 step" : `done in ${steps} steps`),
   agentFailed: (why: string) => `stopped: ${why}`,
   agentStopped: "stopped by you",
-  agentThinking: "thinking",
   /** Stopping them when switching to a new session. See clearCommand in cli/main.ts */
   agentsStopped: (n: number) => (n === 1 ? "stopped 1 subagent from the previous session" : `stopped ${n} subagents from the previous session`),
 
@@ -315,7 +255,6 @@ export const en = {
   agentflowOff: "agentflow: off",
   agentflowHint: "it fans work out by default: many subagents at once, chained — it still edits and runs things itself",
   agentflowOffHint: (window: number) => `back to one thing at a time, with the occasional subagent (${window} at a time)`,
-  agentflowRemembered: "remembered — /agentflow switches it",
   agentflowUsage: (min: number, max: number) => `/agentflow, or /agentflow on | off | ${min}-${max}`,
   agentflowBadWidth: (value: string, min: number, max: number) =>
     `"${value}" is not a number of subagents between ${min} and ${max}`,
@@ -348,12 +287,6 @@ export const en = {
   /** The row that submits a multiple-choice card */
   askDone: "Done",
   askDismissed: "dismissed",
-  /**
-   * What to say when there's no TTY. "Nobody to ask" and "nobody answered" are two
-   * different things, see tool/ask.ts
-   */
-  askNobody: "nobody to ask",
-  moreQuestions: (n: number) => (n === 1 ? "1 more question" : `${n} more questions`),
 
   // ─────────────────────────────────────────── /rewind
   cmdRewind: "undo: go back to before one of your messages",
@@ -420,7 +353,6 @@ export const en = {
   // ─────────────────────────────────────────── alfa uninstall
   /** ── Two steps, the same rule as /reset: without confirm, only list what would go ── */
   uninstallTitle: "This removes alfa from this machine:",
-  uninstallBinary: "the alfa binary itself",
   uninstallConfirm: (command: string) => `Cannot be undone. Run ${command} to go ahead.`,
   uninstallNothing: "nothing to remove — alfa has nothing stored and is not installed as a binary",
   uninstallFromSource:
@@ -566,19 +498,9 @@ export const en = {
    * the UI
    */
   upgradeChecking: "checking for a newer release…",
-  /** ── The ones used by the exclusive overlay ── */
-  upgradeTitle: "upgrade",
-  upgradeFrom: (version: string) => `on ${version}`,
-  upgradeDownloadingNow: "downloading…",
   upgradeVerifying: "verifying the download…",
   upgradeInstalling: "installing…",
   upgradeCancelled: "cancelled — nothing was replaced",
-  /**
-   * While downloading, esc means "stop downloading". This box takes all keys, so it must
-   * spell out the only way out
-   */
-  upgradeCancelHint: "esc cancel — everything else waits until this finishes",
-  upgradeClose: "enter / esc to close",
   upgradeDownloading: (tag: string, asset: string) => `downloading ${tag} (${asset})…`,
   upgradeCurrent: (version: string) => `already on the latest release (${version})`,
   /** ★ If we can't find out, say so. Reporting "already the latest" is confidently wrong */
@@ -622,7 +544,7 @@ export const en = {
    */
   bannerWindowValue: (window: string, budget: string) => `${window} · ${budget} usable`,
 
-  // ─────────────────────────────────────────── Copy (ctrl-y; unbound, copy* unused)
+  // ─────────────────────────────────────────── Prompts
   // ── The spots that used to hard-code text, bypassing t.* ──
   // ★ Key names (Y/a/n, ctrl-c) are never translated
   /** The permission box line, see cli/confirm.ts */
@@ -644,72 +566,12 @@ export const en = {
   promptNoKeyboard: "cannot read a key",
   /** The status line while idle (statusLine in cli/shell.ts) */
   plainExitHint: "ctrl-c ×2 to exit",
-  treeEmpty: "(empty)",
   resetConfigWhat: "settings, and the global AGENTS.md if you wrote one",
   resetDataWhat: "API keys, every session, input history, saved tool output",
   resetProjectWhat: "notes this agent wrote about this project",
 
   // ─────────────────────────────────────────── /setting (see cli/settings.ts)
   settingNoScreen: "Settings require interactive input. Use /model /permission /access /trust /language /check in pipes.",
-  settingsTitle: "settings",
-  /**
-   * Section names say **where it's stored**: this section is per folder, the ones below
-   * are global
-   */
-  settingsFolderSection: "this folder",
-  settingsAgentSection: "the agent",
-  settingsModelSection: "model",
-  settingsLanguageSection: "language",
-  settingsOn: "on",
-  settingsOff: "off",
-  settingsView: "view",
-  settingsViewSession: "conversation",
-  settingsViewStream: "stream",
-  settingsTrust: "trust",
-  settingsTrustHint: "whether this folder's AGENTS.md, .alfa/memory and .alfa/skills reach the model",
-  settingsTrustedAt: (day: string) => `trusted on ${day}`,
-  settingsTrustYes: "trusted",
-  settingsTrustNo: "untrusted",
-  settingsTrustCheck: "look it over",
-  settingsPermission: "permission",
-  settingsThinking: "extended thinking",
-  settingsAgentflow: "agentflow",
-  settingsAutoCompact: "auto-compact",
-  settingsAutoCompactHint: "fold the session into a handoff summary when the context window fills",
-  settingsCheck: "check before handing back",
-  settingsCheckNone: "no type-check or build was detected in this project",
-  settingsCheckCommand: (command: string) => `runs: ${command}`,
-  settingsModel: "model",
-  settingsModelHint: "switching keeps the whole conversation — only thinking blocks are dropped",
-  settingsModelTitle: "model",
-  settingsModelCurrent: "this is the one in use",
-  settingsModelSwitch: "⏎ switch to this one",
-  settingsKeysRow: "API keys",
-  settingsKeysHint: "stored 0600 in your home directory, never in the project",
-  settingsKeysCount: (n: number) => (n === 1 ? "1 provider" : `${n} providers`),
-  settingsKeysTitle: "API keys",
-  settingsKeysEmpty: "no providers configured — add one with: alfa auth login",
-  settingsKeyMissing: "no key",
-  settingsKeySourceEnv: "from the environment",
-  settingsKeySourceFile: "stored",
-  settingsKeyHint: "⏎ open to replace or remove this key",
-  settingsKeyFromEnv: (id: string) => `an environment variable is set for ${id} — it wins over anything stored here`,
-  settingsKeyPaste: "paste a new key",
-  settingsKeyPasteHint: "⏎ then paste. It is never echoed and never shown again.",
-  settingsKeySaved: (id: string) => `saved the key for ${id}`,
-  settingsKeyEmpty: "nothing was pasted",
-  settingsKeyWhitespace: "the key contains whitespace — check for a stray copy/paste artifact",
-  settingsKeyRemove: "remove the stored key",
-  settingsKeyRemoveHint: "deletes it from auth.json. Environment variables are not touched.",
-  settingsKeyRemoved: (id: string) => `removed the stored key for ${id}`,
-  settingsLanguageInterface: "interface",
-  settingsLanguageReply: "replies",
-  settingsLanguageAuto: "auto",
-  settingsChanged: (what: string, value: string) => `${what}: ${value}`,
-  settingsKeys: "↑↓ pick · ←→ change · ⏎ open · esc back",
-  settingsPickKeys: "↑↓ pick · ⏎ choose · esc back",
-  settingsSecretKeys: "paste it, then ⏎ · esc cancel",
-  settingsSecretHint: "the key is not echoed — paste and press enter",
 
   // ─────────────────────────────────────────── First time in a folder
   /**
@@ -717,7 +579,6 @@ export const en = {
    * machine**, not a property of the repo
    */
   folderSetupTitle: (path: string) => `First time here — ${path}`,
-  folderSetupWhere: "Saved for this folder in your config. Nothing is written into the repo.",
   folderSetupTrust: "Trust this folder?",
   folderSetupTrustWhy: [
     "Its AGENTS.md / CLAUDE.md go into the system prompt, and .alfa/mcp.json",
@@ -732,12 +593,6 @@ export const en = {
   folderSetupTrustYesHint: "its AGENTS.md and .alfa/ take effect from the first message",
   folderSetupTrustCheck: "look it over first",
   folderSetupTrustCheckHint: "read those files, then trust it if nothing looks off",
-  /**
-   * The "step N" at the right end of the title. The user should know how many steps
-   * there are before pressing enter the first time
-   */
-  setupStep: (at: number, total: number) => `step ${at} of ${total}`,
-  setupKeys: "↑↓ pick · ⏎ next · ⌫ back · esc take the defaults",
 
   // ─────────────────────────────────────────── Help
   promptSession: "session",
