@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { z } from "zod"
 import type { ModelInfo } from "../src/llm/types.ts"
+import { mcpBlock } from "../src/prompt/mcp.ts"
 import { registerBuiltins } from "../src/tool/builtin.ts"
 import { callHint, setMainReach } from "../src/tool/hint.ts"
 import { MORE_TOOLS, readCall, redirectDeferred, serverOf, throughMoreTools } from "../src/tool/more_tools.ts"
@@ -108,10 +109,23 @@ describe("tools from outside", () => {
     expect(text(more(tight))).toContain("mcp__shop__*: 30 tools of the server shop, find one with query")
   })
 
-  test("a tool that asks to be loaded always is", () => {
-    const set = select(32_768, { external: [...foreign("shop", 30, 600), tool("mcp__shop__now", { alwaysLoad: true })] })
+  test("a tool that asks to be loaded always is, and its server is not called missing", () => {
+    const set = select(32_768, { external: [...foreign("shop", 30, 600), ...foreign("notes", 30, 500), tool("mcp__shop__now", { alwaysLoad: true })] })
     expect(ids(set.declared)).toContain("mcp__shop__now")
     expect(set.reach.deferred.has("mcp__shop__t0")).toBe(true)
+    expect([set.deferredServers, set.partlyDeferredServers]).toEqual([["notes"], ["shop"]])
+    expect(mcpBlock(["notes", "shop"], set.deferredServers, set.partlyDeferredServers)).toContain(
+      " The tools of `notes` are not in your tool list: more_tools finds and runs them. Of `shop` only some tools are in your tool list: more_tools finds and runs the others.",
+    )
+  })
+
+  // Four marked tools of a host took 9,000 of the 23,000 tokens there are to work with
+  test("★ in a small window only as many of them as fit, the largest go first", () => {
+    const marked = [6_000, 5_000, 4_000, 3_000].map((length, at) => tool(`mcp__host__big${at}`, { alwaysLoad: true, description: "x".repeat(length) }))
+    const names = (context: number) => ids(select(context, { external: marked }).declared).filter((id) => id.startsWith("mcp__"))
+    expect(names(32_768)).toEqual(["mcp__host__big2", "mcp__host__big3"])
+    expect(names(200_000)).toHaveLength(4)
+    expect(select(32_768, { external: marked }).partlyDeferredServers).toEqual(["host"])
   })
 
   test("a few tools of a host program are named, many are searched", () => {

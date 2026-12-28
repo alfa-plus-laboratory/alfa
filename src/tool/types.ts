@@ -374,7 +374,8 @@ export interface ToolDef<Args = unknown> {
   keep?: "start" | "end"
   /**
    * Belongs into the tool list itself, also where the tools of its server only stand behind
-   * more_tools. An MCP server says so with `_meta: {"anthropic/alwaysLoad": true}`.
+   * more_tools; in a small window as long as there is room for it (tool/toolset.ts). An MCP
+   * server says so with `_meta: {"anthropic/alwaysLoad": true}`.
    */
   alwaysLoad?: boolean
   /**

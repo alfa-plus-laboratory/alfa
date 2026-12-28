@@ -511,6 +511,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         ...(options.tools ?? []).flatMap((tool) => serverOf(tool.id) ?? []),
       ])],
       mcpDeferred: toolset.deferredServers,
+      mcpPartlyDeferred: toolset.partlyDeferredServers,
       ...(role === "main" && agentflow !== false ? { agentflow: flowOf(target.info, agentflow) } : {}),
       ...(options.appendSystemPrompt ? { append: options.appendSystemPrompt } : {}),
     }).parts

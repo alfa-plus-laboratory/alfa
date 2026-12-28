@@ -28,6 +28,8 @@ const NEEDS_SOMEBODY: ReadonlySet<string> = new Set(["ask", "exit_plan"])
 
 /** Part of the window the tools from outside may take before they go behind more_tools */
 const EXTERNAL_SHARE = 0.1
+/** Below this window that holds for the tools marked alwaysLoad too: a few of them took a third of a 32K one */
+const ALWAYS_LOAD_FROM = 200_000
 
 export interface ToolsetInput {
   /** alfa's own tools, already without what a rule forbids. Any order */
@@ -53,8 +55,9 @@ export interface Toolset {
   declared: ToolDef<any>[]
   deferred: ToolDef<any>[]
   reach: Reach
-  /** MCP servers whose tools are deferred */
+  /** MCP servers whose tools are deferred, and those where that is so for a part of them */
   deferredServers: string[]
+  partlyDeferredServers: string[]
 }
 
 export function selectTools(input: ToolsetInput): Toolset {
@@ -81,7 +84,7 @@ export function selectTools(input: ToolsetInput): Toolset {
     info.limit.context >= (tool.compactFrom ?? Infinity) ||
     (subagent && tool.id === "message") ||
     (!subagent && input.agentflow === true && FOR_AGENTFLOW.has(tool.id))
-  const behind = new Set(only ? [] : tooLarge(external, info.limit.context * EXTERNAL_SHARE))
+  const behind = new Set(only ? [] : tooLarge(external, info.limit.context * EXTERNAL_SHARE, info.limit.context < ALWAYS_LOAD_FROM))
 
   const declared = sorted([...builtin.filter(direct), ...external.filter((tool) => !behind.has(tool))])
   const deferred = sorted([...builtin.filter((tool) => !direct(tool)), ...behind])
@@ -94,7 +97,9 @@ export function selectTools(input: ToolsetInput): Toolset {
     const more = moreTools({ ...shown, builtin: new Set(builtin.map((tool) => tool.id)), profile: info.profile ?? "full", ownSkills: input.ownSkills ?? [] })
     shown.declared = sorted([...shown.declared, show(more, input, reach)])
   }
-  return { ...shown, reach, deferredServers: [...new Set([...behind].flatMap((tool) => serverOf(tool.id) ?? []))].sort() }
+  const servers = [...new Set([...behind].flatMap((tool) => serverOf(tool.id) ?? []))].sort()
+  const partly = servers.filter((server) => external.some((tool) => serverOf(tool.id) === server && !behind.has(tool)))
+  return { ...shown, reach, deferredServers: servers.filter((server) => !partly.includes(server)), partlyDeferredServers: partly }
 }
 
 const sorted = (tools: readonly ToolDef<any>[]): ToolDef<any>[] => tools.toSorted((a, b) => a.id.localeCompare(b.id))
@@ -115,15 +120,15 @@ function show(tool: ToolDef<any>, { info, role }: ToolsetInput, reach: Reach): T
 
 /**
  * The tools to move out so the rest fits: whole servers, the largest first. A server with
- * half of its tools in the list would look as if it had no others.
+ * half of its tools in the list would look as if it had no others. Only what is marked
+ * alwaysLoad stays without its neighbours, and goes last, one by one.
  */
-function tooLarge(tools: readonly ToolDef<any>[], budget: number): ToolDef<any>[] {
-  const groups = [...Map.groupBy(tools, (tool) => serverOf(tool.id) ?? "").values()]
-    .map((group) => group.filter((tool) => !tool.alwaysLoad))
-    .toSorted((a, b) => size(b) - size(a))
+function tooLarge(tools: readonly ToolDef<any>[], budget: number, marked: boolean): ToolDef<any>[] {
+  const large = (groups: ToolDef<any>[][]) => groups.toSorted((a, b) => size(b) - size(a))
+  const [always, others] = [tools.filter((tool) => tool.alwaysLoad), tools.filter((tool) => !tool.alwaysLoad)]
   let total = size(tools)
   const out: ToolDef<any>[] = []
-  for (const group of groups) {
+  for (const group of [...large([...Map.groupBy(others, (tool) => serverOf(tool.id) ?? "").values()]), ...(marked ? large(always.map((tool) => [tool])) : [])]) {
     if (total <= budget) break
     total -= size(group)
     out.push(...group)

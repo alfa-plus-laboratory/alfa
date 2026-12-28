@@ -75,6 +75,8 @@ export interface SystemInput extends EnvInput {
   mcpServers?: readonly string[]
   /** Those of them whose tools are only reachable through more_tools */
   mcpDeferred?: readonly string[]
+  /** And those of which that is so for some tools */
+  mcpPartlyDeferred?: readonly string[]
   /** What a host program or a flag adds. Near the end, so it counts for more than the rest */
   append?: string
   /**
@@ -113,7 +115,7 @@ export function buildSystem(input: SystemInput): SystemPrompt {
     : [subagent ? forSubagent(TEMPLATES[input.template]) : TEMPLATES[input.template], safetyBlock(), untrustedBlock()]
   const session = [
     !subagent && input.agentflow ? agentflowBlock({ ...input.agentflow, profile }) : "",
-    subagent ? "" : mcpBlock(input.mcpServers ?? [], input.mcpDeferred ?? []),
+    subagent ? "" : mcpBlock(input.mcpServers ?? [], input.mcpDeferred, input.mcpPartlyDeferred),
     input.skills ? skillCatalogue(input.skills) : "",
     renderInstructions(instructions),
     environmentBlock(input, profile),
