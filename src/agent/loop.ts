@@ -50,7 +50,7 @@ import { fixedTokens, promptSize, type PromptSize } from "./context.ts"
 import { Emitter, type RecoveryKind, type UIEvent } from "./events.ts"
 import { contextLimits } from "./limits.ts"
 import { Processor, type ProcessorOutcome } from "./processor.ts"
-import { EMPTY_NOTE, EndlessWatch, GIVEN_UP, LEAKED_NOTE, NO_STEPS_LEFT, RECOVERY_LIMITS, RepeatGuard, THINKING_OFF_AFTER, truncatedNote } from "./recovery.ts"
+import { EMPTY_NOTE, EndlessWatch, GIVEN_UP, invalidAgain, InvalidCalls, LEAKED_NOTE, NO_STEPS_LEFT, RECOVERY_LIMITS, RepeatGuard, THINKING_OFF_AFTER, truncatedNote } from "./recovery.ts"
 import { liveHistory, toLLMMessages } from "./to-model-messages.ts"
 import { accumulateBilled, emptyTokens } from "./tokens.ts"
 import { appendUserMessage, type Attachment, type UserMessageInput } from "./user-message.ts"
@@ -195,7 +195,7 @@ export type Verdict =
   | "truncated"
   /** The model wrote a tool call as text */
   | "leaked-tool-call"
-  /** The same calls over and over */
+  /** The same calls over and over, or calls that are never valid */
   | "loop"
   | "step-limit"
   /** Even relieved, the history doesn't fit */
@@ -280,6 +280,7 @@ export class Loop {
     let told = false
     const guard = new RepeatGuard((attempt) => emitter.emit({ type: "recovery", kind: "repeat", attempt: attempt - 1, limit: RECOVERY_LIMITS.repeat }))
     const offered = tools.map((tool) => guard.wrap(tool))
+    const invalid = new InvalidCalls()
 
     while (true) {
       if (input.abortSignal.aborted) {
@@ -504,6 +505,16 @@ export class Loop {
         const text = slip === "leaked-call" ? LEAKED_NOTE : slip === "empty" ? EMPTY_NOTE : slip === "truncated" ? truncatedNote(again) : undefined
         if (text) this.append({ sessionID: input.sessionID, text, synthetic: true })
       }
+      const wrong = slip === undefined ? invalid.add(final) : undefined
+      if (wrong && wrong.times > 1) {
+        const attempt = wrong.times - 1, limit = RECOVERY_LIMITS["invalid-call"]
+        emitter.emit({ type: "recovery", kind: "invalid-call", attempt, limit })
+        if (attempt >= limit) {
+          gaveUp = GIVEN_UP["invalid-call"]
+          break
+        }
+        if (attempt > 1) this.append({ sessionID: input.sessionID, text: invalidAgain(wrong.tool, wrong.times), synthetic: true })
+      }
       if (guard.looped) {
         gaveUp = GIVEN_UP.repeat
         break
@@ -658,7 +669,7 @@ export class Loop {
 // ─────────────────────────────────────────────── What a reply was worth
 
 /** What went wrong with a finished reply, if anything did */
-function judge(reply: ProcessorOutcome, request: LLMRequest, info: ModelInfo | undefined): Exclude<RecoveryKind, "repeat" | "thinking"> | undefined {
+function judge(reply: ProcessorOutcome, request: LLMRequest, info: ModelInfo | undefined): Exclude<RecoveryKind, "repeat" | "thinking" | "invalid-call"> | undefined {
   // Without a limit on calls that don't run, a word nobody knows yet costs a hundred requests
   if (reply.tools > 0) return reply.finishReason === "length" || reply.unrun ? "cut-call" : undefined
   // A progress note ends nothing, and the loop goes on by itself (isSettled)

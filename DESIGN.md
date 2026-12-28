@@ -5693,9 +5693,11 @@ done; what the user wants is never a paraphrase. A second refusal ends the turn 
 | nothing | go on, or say that you are done | 2 |
 | an answer cut off by the limit | go on from there; the parts become one answer | 2 |
 | a call cut off by the limit | never run; make the change in smaller pieces | 3 |
+| a call with wrong arguments, or of a tool that doesn't exist | what is wrong with it; from the third on also to do it another way | 4 |
 | thinking without an end | stopped, and once more without thinking | 1 |
 
-One step that got somewhere starts the count over. Behind the limit stands a verdict
+One step that got somewhere starts the count over; for wrong calls that is a call of the same
+tool that runs, because a look at a file between two wrong edits is no progress. Behind the limit stands a verdict
 (`RunResult.verdict`), and `-p` ends with 0 only for `answered`. The asymmetry in the second
 row: text that merely contains a call may be a quotation or an example, so running it is the
 worse mistake. A form with one meaning (`Read` for `read`, `"5"` for `5`) is put right without

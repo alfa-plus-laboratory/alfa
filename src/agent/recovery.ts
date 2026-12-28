@@ -26,13 +26,14 @@ export const RECOVERY_LIMITS = {
   empty: 2,
   truncated: 2,
   "cut-call": 3,
+  "invalid-call": 4,
 } as const satisfies Record<RecoveryKind, number>
 
 export const THINKING_OFF_AFTER = 2
 
 /** The verdict of a turn that gave up on it */
 export const GIVEN_UP: Record<Exclude<RecoveryKind, "thinking">, Verdict> = {
-  repeat: "loop", "leaked-call": "leaked-tool-call", empty: "empty", truncated: "truncated", "cut-call": "truncated",
+  repeat: "loop", "leaked-call": "leaked-tool-call", empty: "empty", truncated: "truncated", "cut-call": "truncated", "invalid-call": "loop",
 }
 
 export const LEAKED_NOTE = note("Your last reply had a tool call inside ordinary text, so nothing ran. Make the call again on its own.")
@@ -52,6 +53,31 @@ export function cutCall(tool: string, chars: number | undefined): string {
 
 /** For the other calls of that reply */
 export const cutSibling = (tool: string): string => `${tool} did not run, because the reply it was part of was cut off. Send it again.`
+
+// ─────────────────────────────────────────────── Invalid calls
+
+export const invalidAgain = (tool: string, times: number): string =>
+  note(`Your last ${times} calls of ${tool} did not run. Compare the error with what you sent and change the call, or do it another way.`)
+
+/**
+ * Counts the calls that were turned down before they ran. The error says what is wrong, but
+ * a small model may send the same call again all the same, and nothing else notices: the
+ * RepeatGuard only sees calls that run.
+ *
+ * ★ Counted by tool, until a call of it runs. A look at a file between two wrong edits is no
+ *   progress with the edit; an edit put right on the second try is, also the fifth time in a
+ *   long turn.
+ */
+export class InvalidCalls {
+  private readonly times = new Map<string, number>()
+
+  /** After each reply. @returns the tool that went wrong most often, if one did */
+  add({ invalid, ranTools }: { invalid: readonly string[]; ranTools: readonly string[] }): { tool: string; times: number } | undefined {
+    for (const tool of ranTools) this.times.delete(tool)
+    for (const tool of invalid) if (!ranTools.includes(tool)) this.times.set(tool, (this.times.get(tool) ?? 0) + 1)
+    return invalid.map((tool) => ({ tool, times: this.times.get(tool) ?? 0 })).toSorted((a, b) => b.times - a.times)[0]
+  }
+}
 
 // ─────────────────────────────────────────────── Repeated calls
 

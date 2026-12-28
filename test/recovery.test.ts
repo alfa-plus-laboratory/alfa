@@ -10,11 +10,13 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { z } from "zod"
 import { answerText } from "../src/agent/answer.ts"
 import { isSettled } from "../src/agent/loop.ts"
-import { EMPTY_NOTE, EndlessWatch, LEAKED_NOTE, NO_STEPS_LEFT, RepeatGuard, truncatedNote } from "../src/agent/recovery.ts"
+import { EMPTY_NOTE, EndlessWatch, invalidAgain, LEAKED_NOTE, NO_STEPS_LEFT, RepeatGuard, truncatedNote } from "../src/agent/recovery.ts"
 import { findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
 import { ContextOverflowError, type ModelInfo } from "../src/llm/types.ts"
 import { moreTools } from "../src/tool/more_tools.ts"
 import type { ToolContext, ToolDef } from "../src/tool/types.ts"
+import { workspace } from "./helpers/cli.ts"
+import { call as wireCall, finish, modelServer, text } from "./helpers/model-server.ts"
 import { INFO, MODEL, scripted, tool, type Reply, type Scripted } from "./helpers/scripted.ts"
 
 let open: Scripted[] = []
@@ -317,6 +319,52 @@ test("★ calls that never run, for a reason nobody knows yet, end the turn afte
   expect(ran).toBe(0)
   expect(h.results()[0]).toBe('This call did not run. Nothing changed. The reply had ended with "some_new_word".')
 })
+
+// ─────────────────────────────────────────────── Calls that are never valid
+
+describe("a call that is turned down before it runs", () => {
+  const wrong = (tool: string): NonNullable<Reply["calls"]>[number] => ({ tool, half: "{}" })
+
+  // Only the step limit ended this: a hundred requests, each with the same mistake in it
+  test("★ again and again: told from the third on, over at the fifth, whatever is wrong with it", async () => {
+    let ran = 0
+    const h = setup([{ calls: [wrong("edit")] }], [tool("edit", () => String(ran++))])
+    expect(await h.run()).toMatchObject({ verdict: "loop", steps: 5 })
+    expect(ran).toBe(0)
+    expect(h.recoveries()).toEqual(["invalid-call 1/4", "invalid-call 2/4", "invalid-call 3/4", "invalid-call 4/4"])
+    expect(h.notes()).toEqual([invalidAgain("edit", 3), invalidAgain("edit", 4)])
+    expect(h.notes()[0]).toContain("Your last 3 calls of edit did not run.")
+    expect(findUnpairedToolCalls(toLLMMessages(h.history(), { model: MODEL }))).toEqual([])
+  })
+
+  test("★ a look in between is no progress with it", async () => {
+    let at = 0
+    const h = setup([() => (at++ % 2 ? call("read", { filePath: `f${at}` }) : { calls: [wrong("edit")] })], [tool("edit", () => "ok"), tool("read", (args) => args.filePath)])
+    expect(await h.run()).toMatchObject({ verdict: "loop", steps: 9 })
+  })
+
+  test("★ put right on the second try, as often as it happens, it is work", async () => {
+    const h = setup([...Array.from({ length: 24 }, (_, i): Reply => (i % 2 ? call("edit", { filePath: `f${i}` }) : { calls: [wrong("edit")] })), { text: "done" }], [tool("edit", (args) => args.filePath)])
+    expect(await h.run()).toMatchObject({ verdict: "answered", steps: 25 })
+    expect(h.recoveries()).toEqual([])
+    // The same in one reply: one of the two ran
+    const both = setup([...Array.from({ length: 8 }, (_, i): Reply => ({ calls: [wrong("edit"), { tool: "edit", args: { filePath: `f${i}` } }] })), { text: "done" }], [tool("edit", (args) => args.filePath)])
+    expect((await both.run()).verdict).toBe("answered")
+  })
+})
+
+test("★ the same over the wire: five requests, a line that says why, and an exit code for the script", async () => {
+  const server = modelServer({ chat: (body) => body.tools?.length ? [wireCall("read", { file: 7 }), finish("tool_calls")] : [text("title"), finish()] }), space = workspace(server)
+  try {
+    const { exit, stdout, stderr } = await space.run(["-p", "go"])
+    expect([exit, stdout]).toEqual([1, ""])
+    expect(stderr).toContain("stopped: the model kept making the same calls, or invalid ones")
+    expect(server.bodies.filter((body) => body.tools?.length)).toHaveLength(5)
+  } finally {
+    space.remove()
+    server.stop()
+  }
+}, 30_000)
 
 // ─────────────────────────────────────────────── Thinking without an end
 
