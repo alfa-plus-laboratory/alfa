@@ -36,6 +36,7 @@ import { spawn, type ChildProcess } from "node:child_process"
 import type { Shell } from "../../env/shell.ts"
 import { buildChildEnv } from "../../env/whitelist.ts"
 import { streamDecoder } from "../../util/decode.ts"
+import { delay } from "../../util/delay.ts"
 import {
   __resetNamesForTest,
   reserveName,
@@ -45,6 +46,7 @@ import {
   type JobSnapshot,
 } from "../background.ts"
 import { groupAlive, killGroup, type KillOutcome } from "./kill.ts"
+import { appendOutput, cursor, drain, exited, waitForChange, wake, type JobOutput } from "../job-output.ts"
 import { OutputCollector } from "./output.ts"
 
 export type { JobSnapshot }
@@ -68,10 +70,8 @@ const KILL_SETTLE_MS = 1_000
 const DRAIN_MS = 300
 /** How often to look whether processes without a shell are still there; nothing reports their end */
 const WATCH_MS = 500
-/** Max chars kept in memory per job. The collector still spills the full output to disk */
-const MAX_KEEP_CHARS = 200_000
 
-interface Job {
+interface Job extends JobOutput {
   id: string
   command: string
   workdir: string
@@ -84,25 +84,11 @@ interface Job {
   left: boolean
   watch?: ReturnType<typeof setInterval>
   collector: OutputCollector
-  /** All output produced so far (bounded by the collector's ring buffer cap) */
-  seen: string
-  /** Length already handed to the model. Next time only the new part is given */
-  cursor: number
-  /** The user's slash-command view advances independently from the model's context */
-  userCursor: number
   status: "running" | "exited"
   startedAt: number
   endedAt?: number
   exit?: number | null
   signal?: string
-  /** Those waiting for new output. All woken on new output or when the process exits */
-  waiters: Array<() => void>
-  /**
-   * Those waiting for **exit**. Must be kept separate from waiters: mixed together, the
-   * process printing a single log line would wake whoever is "waiting for it to exit" —
-   * and that is exactly how start() tells "died on the spot" from "up and running".
-   */
-  exitWaiters: Array<() => void>
 }
 
 const jobs = new Map<string, Job>()
@@ -430,16 +416,7 @@ function pump(job: Job, decode: (chunk: Buffer | string) => string): (chunk: Buf
 
 function receive(job: Job, text: string): void {
   job.collector.push(text)
-  job.seen += text
-  // Past the cap, cut from the front and move the cursors along — otherwise the cut part
-  // would count as "already read", when in fact nobody ever saw it
-  if (job.seen.length > MAX_KEEP_CHARS) {
-    const over = job.seen.length - MAX_KEEP_CHARS
-    job.seen = job.seen.slice(over)
-    job.cursor = Math.max(0, job.cursor - over)
-    job.userCursor = Math.max(0, job.userCursor - over)
-  }
-  wake(job)
+  appendOutput(job, text)
 }
 
 async function stop(job: Job): Promise<KillOutcome> {
@@ -486,55 +463,4 @@ function snapshot(job: Job): JobSnapshot {
     ...(job.collector.path !== undefined ? { outputPath: job.collector.path } : {}),
     pending: Math.max(0, job.seen.length - job.cursor),
   }
-}
-
-/** Take the part after the cursor and advance the cursor. */
-function cursor(job: Job, reader: JobReader): number {
-  return reader === "user" ? job.userCursor : job.cursor
-}
-
-/** Take the part after this reader's cursor without consuming it for the other reader. */
-function drain(job: Job, reader: JobReader = "model"): string {
-  const out = job.seen.slice(cursor(job, reader))
-  if (reader === "user") job.userCursor = job.seen.length
-  else job.cursor = job.seen.length
-  return out
-}
-
-function wake(job: Job): void {
-  const waiters = job.waiters
-  job.waiters = []
-  for (const resolve of waiters) resolve()
-  if (job.status !== "exited") return
-  const leaving = job.exitWaiters
-  job.exitWaiters = []
-  for (const resolve of leaving) resolve()
-}
-
-/** @returns true = something happened (new output or exit), false = timed out waiting */
-function waitForChange(job: Job, ms: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (value: boolean) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(value)
-    }
-    const timer = setTimeout(() => finish(false), ms)
-    timer.unref?.()
-    job.waiters.push(() => finish(true))
-  })
-}
-
-function exited(job: Job): Promise<void> {
-  if (job.status === "exited") return Promise.resolve()
-  return new Promise((resolve) => job.exitWaiters.push(resolve))
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
 }

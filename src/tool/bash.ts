@@ -304,15 +304,15 @@ export const BashTool: ToolDef<Args> = {
     let job: string | undefined
     if (outcome.kind === "abort" || outcome.kind === "timeout") {
       killed = await killGroup(proc)
-      await Promise.race([outputClosed, delay(EXIT_GRACE_MS)])
+      await Promise.race([outputClosed, Bun.sleep(EXIT_GRACE_MS)])
     } else if (outcome.kind === "exit") {
       // What was printed last may still be on its way
-      await Promise.race([outputClosed, delay(EXIT_GRACE_MS)])
+      await Promise.race([outputClosed, Bun.sleep(EXIT_GRACE_MS)])
       const group = () => shell.detached && proc.pid !== undefined && groupAlive(proc.pid)
-      while (group() && Date.now() - started - elapsed < EXIT_GRACE_MS) await delay(30)
+      while (group() && Date.now() - started - elapsed < EXIT_GRACE_MS) await Bun.sleep(30)
       if (group()) left = "job"
       else {
-        while (!closed && Date.now() - lastOutput < EXIT_GRACE_MS && Date.now() - started - elapsed < DRAIN_LIMIT_MS) await Promise.race([outputClosed, delay(50)])
+        while (!closed && Date.now() - lastOutput < EXIT_GRACE_MS && Date.now() - started - elapsed < DRAIN_LIMIT_MS) await Promise.race([outputClosed, Bun.sleep(50)])
         if (!closed) left = "outside"
       }
     }
@@ -326,7 +326,7 @@ export const BashTool: ToolDef<Args> = {
       for (const stream of [proc.stdout, proc.stderr]) (stream as { unref?(): void } | null)?.unref?.()
     }
     if (statusStream) {
-      if (outcome.kind === "exit") await Promise.race([statusRead, delay(EXIT_GRACE_MS)])
+      if (outcome.kind === "exit") await Promise.race([statusRead, Bun.sleep(EXIT_GRACE_MS)])
       ;(statusStream as unknown as { destroy(): void }).destroy()
     }
     const result = await collector.finish()
@@ -384,8 +384,4 @@ function keptBack(dropped: readonly string[], text: string): string[] {
   const secrets = dropped.filter(looksSecret)
   const named = secrets.filter((name) => text.includes(name))
   return named.length > 0 ? named : /\b(?:40[13]|unauthori[sz]ed|forbidden|credentials?|api[ _-]?key|token|not logged in|authenticat\w*)\b/i.test(text) ? secrets : []
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }

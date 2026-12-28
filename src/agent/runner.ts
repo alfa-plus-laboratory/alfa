@@ -19,6 +19,7 @@
  * is worse than an occasional write race, and the timed-out run is still tracked by drain(),
  * which waits for it before the process exits.
  */
+import { delay } from "../util/delay.ts"
 import type { RunInput, RunResult } from "./loop.ts"
 import type { Loop } from "./loop.ts"
 
@@ -145,11 +146,4 @@ export class Runner {
     this.draining.add(promise)
     void promise.finally(() => this.draining.delete(promise))
   }
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
 }

@@ -66,10 +66,12 @@
  */
 import { forgetReads } from "../fs/freshness.ts"
 import { killAll as killProcessJobs } from "../tool/bash/jobs.ts"
+import { appendOutput, cursor, drain, exited, waitForChange, wake, type JobOutput } from "../tool/job-output.ts"
 import { inspectLocalText, LOCAL_SOURCES } from "../tool/untrusted.ts"
 import { note } from "../prompt/note.ts"
 import { callHint } from "../tool/hint.ts"
 import { newSessionID } from "../session/id.ts"
+import { delay } from "../util/delay.ts"
 import { appendUserMessage } from "./user-message.ts"
 import type { Store } from "../session/store.ts"
 import type { ToolPart } from "../session/schema.ts"
@@ -124,9 +126,6 @@ const HANDOFF_CHARS = 8_000
  * hundred ms buy "bad credentials show up on the spot"
  */
 const SETTLE_MS = 400
-
-/** Max characters of a subagent's output kept in memory */
-const MAX_KEEP_CHARS = 200_000
 
 /**
  * The line between the report and the process.
@@ -286,7 +285,7 @@ export class UnknownAgentError extends Error {
   }
 }
 
-interface AgentJob {
+interface AgentJob extends JobOutput {
   id: string
   /**
    * The first line of the brief. It's what the receipts and `job list` show — the name
@@ -300,7 +299,6 @@ interface AgentJob {
    */
   workdir: string
   controller: AbortController
-  status: "queued" | "running" | "exited"
   /**
    * Gone for good: no longer listed, read, messaged or woken — the same as a subagent of
    * another session (see owns). Only discard() sets it. Its session stays in the store.
@@ -376,17 +374,6 @@ interface AgentJob {
    * go; see deliverReport
    */
   parentSessionID: string
-  /** All the output produced so far */
-  seen: string
-  /**
-   * Length already handed to the model. Next time only the new part is given — the same
-   * cursor semantics as on the process side
-   */
-  cursor: number
-  /** The user's slash-command view advances independently from the model's context */
-  userCursor: number
-  waiters: Array<() => void>
-  exitWaiters: Array<() => void>
 }
 
 export class SubagentJobs implements AgentJobs {
@@ -1231,16 +1218,7 @@ export class SubagentJobs implements AgentJobs {
 
   private append(job: AgentJob, text: string): void {
     if (text.length === 0) return
-    job.seen += text.endsWith("\n") ? text : text + "\n"
-    if (job.seen.length > MAX_KEEP_CHARS) {
-      const over = job.seen.length - MAX_KEEP_CHARS
-      job.seen = job.seen.slice(over)
-      // The cursor has to move along with the cut — otherwise the part cut off would count
-      // as "already read"
-      job.cursor = Math.max(0, job.cursor - over)
-      job.userCursor = Math.max(0, job.userCursor - over)
-    }
-    wake(job)
+    appendOutput(job, text.endsWith("\n") ? text : text + "\n")
     this.deps.onChange?.()
   }
 
@@ -1322,55 +1300,6 @@ function snapshot(job: AgentJob, feeds: string[] = []): JobSnapshot {
 
 function hasSetup(setup: JobSetup): boolean {
   return setup.model !== undefined || setup.effort !== undefined || setup.tools !== undefined
-}
-
-function cursor(job: AgentJob, reader: JobReader): number {
-  return reader === "user" ? job.userCursor : job.cursor
-}
-
-function drain(job: AgentJob, reader: JobReader = "model"): string {
-  const out = job.seen.slice(cursor(job, reader))
-  if (reader === "user") job.userCursor = job.seen.length
-  else job.cursor = job.seen.length
-  return out
-}
-
-function wake(job: AgentJob): void {
-  const waiters = job.waiters
-  job.waiters = []
-  for (const resolve of waiters) resolve()
-  if (job.status !== "exited") return
-  const leaving = job.exitWaiters
-  job.exitWaiters = []
-  for (const resolve of leaving) resolve()
-}
-
-/** @returns true = something happened (new output or it ended), false = timed out waiting */
-function waitForChange(job: AgentJob, ms: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (value: boolean) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(value)
-    }
-    const timer = setTimeout(() => finish(false), ms)
-    timer.unref?.()
-    job.waiters.push(() => finish(true))
-  })
-}
-
-function exited(job: AgentJob): Promise<void> {
-  if (job.status === "exited") return Promise.resolve()
-  return new Promise((resolve) => job.exitWaiters.push(resolve))
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
 }
 
 /**

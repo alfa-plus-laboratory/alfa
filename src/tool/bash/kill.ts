@@ -93,7 +93,7 @@ export async function killGroup(proc: ChildProcess, options: { left?: boolean } 
     await raceExit(proc, SIGKILL_GRACE_MS)
   } else if ((options.left || holdsPipe(proc)) && groupAlive(pid)) {
     groupSignalled = send(proc, pid, "SIGTERM")
-    for (let waited = 0; waited < SIGKILL_GRACE_MS && groupAlive(pid); waited += REAP_POLL_MS) await delay(REAP_POLL_MS)
+    for (let waited = 0; waited < SIGKILL_GRACE_MS && groupAlive(pid); waited += REAP_POLL_MS) await Bun.sleep(REAP_POLL_MS)
   }
 
   // detached didn't take effect (already degraded to killing only the direct child), or the
@@ -121,7 +121,7 @@ export async function killGroup(proc: ChildProcess, options: { left?: boolean } 
   // Confirm the group really is empty before returning — Runner's drain() relies on this
   // to guarantee "no orphans on exit"
   for (let i = 0; i < REAP_MAX_POLLS && groupAlive(pid); i++) {
-    await delay(REAP_POLL_MS)
+    await Bun.sleep(REAP_POLL_MS)
   }
   if (groupAlive(pid)) {
     return { stopped: false, detail: "the process group survived SIGKILL (a stuck uninterruptible child?)" }
@@ -262,8 +262,4 @@ function raceExit(proc: ChildProcess, ms: number): Promise<boolean> {
     }
     proc.once("close", onClose)
   })
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }
