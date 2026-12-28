@@ -1,6 +1,6 @@
 /** The first lines of an interactive session: what holds in it that nobody would see otherwise. */
 import { relative } from "node:path"
-import { renewPermissionMode } from "../config/config.ts"
+import { configPath, ignoredRules, renewPermissionMode } from "../config/config.ts"
 import { resolveShell } from "../env/shell.ts"
 import { homePath } from "../fs/workspace.ts"
 import { t } from "../i18n/index.ts"
@@ -89,6 +89,8 @@ export function banner(deps: InteractiveDeps): void {
   if (!deps.models.classifierEnabled()) danger(t.classifierOffBanner)
   if (deps.gate.permissionMode === "bypass") danger(t.bypassBanner)
   if (renewPermissionMode()) warn(t.modeRenewed)
+  const ignored = ignoredRules([deps.root, deps.cwd])
+  if (ignored) warn(t.ignoredRules(homePath(ignored), homePath(configPath())))
   // Remembered allows must be announced at startup. They make some tool calls **stop
   // asking you**, which is exactly "invisible automation" — who approved it last time, and
   // what, is forgotten within a week

@@ -39,6 +39,7 @@ export const ja: Catalog = {
   bypassBanner: "bypass —— すべての操作が確認も審査もなしで実行されます · /permission",
   bypassOnce: "このセッションのみ。毎回この状態で起動するには /settings → 権限モード。",
   modeRenewed: "default は編集前に確認します。これまでと同じ acceptEdits に切り替えました · /permission",
+  ignoredRules: (path: string, own: string) => `${path} の権限設定は適用されません。alfa が読み込むのは ${own} の権限設定だけです。`,
   oldDefault: (path: string) => `${path} の "permission": "default" は 0.20 より前の意味、つまり acceptEdits として扱われます。編集のたびに確認するには "permissionModes": 2 を追加してください。`,
   ownRulesTitle: (n: number) => `自分で設定したルール ${n} 件（すべてのモードで有効）`,
   modeAutoHint: "自律実行。読み取りとワークスペース内の編集はそのまま実行し、それ以外は先にリスク判定",
