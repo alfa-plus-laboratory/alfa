@@ -351,6 +351,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const ownAuth = flags["endpoint-stdin"] === true ? auth : undefined
   let registry = buildRegistry({ config, auth })
   let spec = flags.model ?? defaultModelSpec({ config, auth })
+  /** A person is told the command. A program gets a word it knows: it has a page of its own for this */
+  const notConfigured = (why: string, ...more: string[]): number => {
+    if (driven || outputFormat !== "text") process.stderr.write(`not_configured: ${why}\n`)
+    else process.stderr.write(theme.red(`${why}\n`) + theme.dim(`\n${more.join("\n")}\n`))
+    return 1
+  }
   /**
    * Nothing is configured.
    *
@@ -361,11 +367,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    *   on a prompt waiting for input is much harder to debug than an error message.
    */
   if (!spec) {
-    if (!canPrompt()) {
-      process.stderr.write(theme.red("No model configured.\n"))
-      process.stderr.write(theme.dim(`\nRun: ${programName()} auth login\n`))
-      return 1
-    }
+    if (!canPrompt()) return notConfigured("No model configured.", `Run: ${programName()} auth login`)
     const result = await onboard("no-model")
     if (!result.spec) {
       if (!result.hinted) process.stdout.write(manualSetupHint())
@@ -412,10 +414,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           return result.cancelled ? 0 : 1
         }
       } else {
-        process.stderr.write(theme.red(`${error.message}\n`))
-        process.stderr.write(theme.dim(`\nConfigured providers: ${registry.ids().join(", ") || "(none)"}\n`))
-        process.stderr.write(theme.dim(`Add one with: ${programName()} auth login\n`))
-        return 1
+        return notConfigured(error.message, `Configured providers: ${registry.ids().join(", ") || "(none)"}`, `Add one with: ${programName()} auth login`)
       }
     } else {
       throw error

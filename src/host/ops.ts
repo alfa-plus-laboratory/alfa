@@ -9,7 +9,7 @@
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { loadAuth, removeCredential, setCredential } from "../config/auth.ts"
-import { loadConfig, saveConfig, type Config, type ModelConfig, type ProviderConfig, type ProviderType } from "../config/config.ts"
+import { loadConfig, saveConfig, type Config, type ModelConfig, type ModelLimit, type ProviderConfig, type ProviderType } from "../config/config.ts"
 import { MIN_CONTEXT } from "../agent/limits.ts"
 import { uiText } from "../i18n/index.ts"
 import { DiscoverError, discoverEndpoint, type DiscoveredEndpoint } from "../llm/discover.ts"
@@ -189,24 +189,35 @@ async function configure(args: Args): Promise<unknown> {
   const useKey = key || (keep ? auth[id]?.apiKey ?? "" : "")
 
   // Asked before anything is written: the answer decides which address and window to store
-  let server: DiscoveredEndpoint | undefined, warning: string | null = null
+  let server: DiscoveredEndpoint | undefined, warning: string | null = null, failure: DiscoverError | undefined
   try {
     server = await discoverEndpoint({ type, baseURL: typed, apiKey: useKey, ...(raw["local"] === true ? { local: true } : {}), ...(sameAddress && before?.keyHeader ? { keyHeader: before.keyHeader } : {}), timeoutMs: 5_000 })
   } catch (error) {
     // It may be switched off right now. What was typed is stored, and the caller is told
     warning = said(error)
+    if (error instanceof DiscoverError) failure = error
   }
   const served = server?.models.find((one) => one.id === model)
   if (server && !served && server.models.length > 0) warning = `model_not_found: ${model}`
-  if (context === undefined && !served?.context && type !== "anthropic") throw new OpError("need_context", "the server doesn't say how large the window is")
+  if (context === undefined && !served?.context && type !== "anthropic") {
+    // A wrong key or address isn't mended by a number. A server without a list of models may be fine
+    if (failure && failure.code !== "not_openai") throw failure
+    throw new OpError("need_context", "the server doesn't say how large the window is")
+  }
   if (context === undefined && served?.context && served.context < MIN_CONTEXT) throw new OpError("bad_context", `the server runs with ${served.context} tokens, and at least ${MIN_CONTEXT} are needed`)
   if (context !== undefined && served?.context && context > served.context) warning = `window: ${uiText(`the server runs with ${served.context} tokens`, `服务器实际只有 ${served.context} tokens`, `サーバーは ${served.context} トークンで動いています`)}`
 
-  const limit = Math.min(context ?? Infinity, served?.context ?? Infinity)
+  // alfa asks a server of the user's own at every start. Its window of today, written down, would
+  // look like the user's choice, and hold when the server is started with a larger one
+  const asked = context === undefined && isLocalEndpoint({ type, baseURL: typed, ...(useKey ? {} : { noKey: true }), ...(raw["local"] === true ? { local: true } : {}) })
+  const room = Math.min(context ?? Infinity, served?.context ?? Infinity)
+  const limit: ModelLimit = asked || room === Infinity ? {} : { context: room, output: DEFAULT_OUTPUT }
+  if (output !== undefined) limit.output = output
+  if (limit.output !== undefined) limit.output = Math.min(limit.output, Math.floor(room / 2))
   const { limit: _limit, images: _images, disabled: _disabled, ...modelBefore } = (sameAddress ? before?.models?.[model] : undefined) ?? {}
   const entry: ModelConfig = {
     ...modelBefore,
-    ...(Number.isFinite(limit) ? { limit: { context: limit, output: Math.min(output ?? DEFAULT_OUTPUT, Math.floor(limit / 2)) } } : {}),
+    ...(limit.output !== undefined ? { limit } : {}),
     ...(typeof args["vision"] === "boolean" ? { images: args["vision"] } : typeof served?.vision === "boolean" ? { images: served.vision } : {}),
   }
   const { noKey: _noKey, disabled: _off, models: listed, local: _local, ...kept } = (sameAddress && before ? before : {}) as Partial<ProviderConfig>
