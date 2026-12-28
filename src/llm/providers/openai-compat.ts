@@ -16,6 +16,7 @@ import { settledFinish } from "../finish-reason.ts"
 import type { ModelConfig, ModelLimit } from "../../config/config.ts"
 import { contextLimits } from "../../agent/limits.ts"
 import { authHeaders, isLocalEndpoint } from "../endpoint.ts"
+import { isHostedName } from "../family.ts"
 import { refreshFacts, serverFacts } from "../probe.ts"
 import { chooseProfile, CLAUDE_NAME, decideLimit, type Provider, type ResolvedModel } from "../registry.ts"
 import { HOSTED_PATIENCE, LLAMA_CPP_PATIENCE, LOCAL_PATIENCE, patientFetch } from "../transport.ts"
@@ -69,14 +70,17 @@ export function openAICompatProvider(options: {
       const config = options.models?.[modelID]
       if (config?.disabled) throw new Error(`Model disabled: ${modelID}`)
       const facts = serverFacts(baseURL, modelID)
+      // A gateway to hosted models, on this machine or next to it: nothing here is small
+      const gateway = local && options.local === undefined && isHostedName(modelID) && (facts?.kind ?? "unknown") === "unknown"
+      const own = local && !gateway
       const window = decideLimit({
         configured: { ...options.limit, ...config?.limit },
         ...(facts?.context !== undefined ? { reported: facts.context } : {}),
-        fallback: { context: local ? LOCAL_CONTEXT_LIMIT : DEFAULT_CONTEXT_LIMIT, output: DEFAULT_OUTPUT },
+        fallback: { context: own && !facts?.outgrown ? LOCAL_CONTEXT_LIMIT : DEFAULT_CONTEXT_LIMIT, output: DEFAULT_OUTPUT },
       })
       const off = request.thinking === false || request.effort === "none"
       const tuning = tune({
-        modelID, local,
+        modelID, local: own,
         ...(facts ? { facts } : {}),
         ...(config ? { config } : {}),
         ...(off ? { thinking: false } : request.thinking ? { thinking: true } : {}),
@@ -85,7 +89,7 @@ export function openAICompatProvider(options: {
         ...(request.jsonSchema ? { jsonSchema: request.jsonSchema } : {}),
         maxOutput: request.maxOutput ?? contextLimits(window.limit).maxOutput,
       })
-      const patience = !local ? HOSTED_PATIENCE : facts?.kind === "llama.cpp" ? LLAMA_CPP_PATIENCE : LOCAL_PATIENCE
+      const patience = !own ? HOSTED_PATIENCE : facts?.kind === "llama.cpp" ? LLAMA_CPP_PATIENCE : LOCAL_PATIENCE
       const client = createOpenAICompatible({
         fetch: Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
           captureProviderRequest("openai-chat", id, input, init)
@@ -154,13 +158,13 @@ export function openAICompatProvider(options: {
          */
         singleSystem: true,
         baseURL,
-        ...(local ? { rawChunks: true } : {}),
+        ...(own ? { rawChunks: true } : {}),
         callIDs: tuning.callIDs ?? "short",
         plainSchemas: true,
         info: {
           ref: { providerID: id, modelID },
           ...window,
-          profile: chooseProfile(config?.profile, { local, context: window.limit.context }),
+          profile: chooseProfile(config?.profile, { local: own, context: window.limit.context }),
           supportsThinking: tuning.supportsThinking,
           promptTemplate: CLAUDE_NAME.test(modelID) ? "anthropic" : "default",
           // prompt_tokens already includes prompt_tokens_details.cached_tokens; don't add
@@ -169,7 +173,8 @@ export function openAICompatProvider(options: {
           images: config?.images ?? options.images ?? facts?.vision ?? true,
           keepReasoning: tuning.keepReasoning,
           ...(tuning.efforts ? { efforts: tuning.efforts } : {}),
-          ...(local ? { local: true } : {}),
+          ...(own ? { local: true } : {}),
+          ...(facts?.tokenRatio !== undefined ? { tokenRatio: facts.tokenRatio } : {}),
           ...(facts?.kind ? { server: facts.kind } : {}),
           ...(facts?.slots !== undefined ? { slots: facts.slots } : {}),
         },

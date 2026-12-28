@@ -1106,6 +1106,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     store,
     emitter,
     info: () => model.info,
+    refresh: () => refreshModel(),
     relieve: relief.relieve,
     verify: async ({ touched, abortSignal }) => {
       if (!checker || checkOff) return undefined

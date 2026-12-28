@@ -30,7 +30,7 @@ import { adaptTools } from "./adapt-tools.ts"
 import { adjust } from "./adjust.ts"
 import { LLMError } from "./errors.ts"
 import { estimatePrompt } from "./estimate.ts"
-import { learn, serverFacts } from "./probe.ts"
+import { forgetWindow, learn, serverFacts } from "./probe.ts"
 import type { LLMRegistry } from "./registry.ts"
 import { toInstructions, toModelMessages } from "./to-model-messages.ts"
 import { cutOffCall, explainBadCall, newCallID, repairCall, resolveToolName } from "./tool-call.ts"
@@ -142,7 +142,7 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
   // Servers that add the two up refuse a prompt that fits, if the reply asked for doesn't.
   // ⚠ Not where the window is only a guess: past it the replies would get shorter for nothing
   const estimate = estimatePrompt(request)
-  const guessed = before.limitSource === "default" && !before.local
+  const guessed = before.limitSource === "default" && (!before.local || estimate > before.limit.context)
   const room = guessed ? Infinity : before.limit.context - Math.ceil(estimate * (facts?.tokenRatio ?? 1)) - ESTIMATE_MARGIN
   const maxOutput = Math.min(corrected ?? Math.max(MIN_OUTPUT, room), contextLimits(before.limit).maxOutput, request.maxOutputTokens ?? Infinity)
 
@@ -265,6 +265,8 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
    * drops what doesn't fit without a word.
    */
   async function settle(address: string, tokens: Tokens): Promise<Error | undefined> {
+    // A guess, or what a refusal said before the server was started anew
+    if (tokens.input > (facts?.context ?? resolved.info.limit.context)) forgetWindow(address, request.model.modelID)
     // Of a short prompt the server's own additions are a large part
     if (tokens.input > 0 && estimate > 1_000) learn(address, request.model.modelID, { tokenRatio: Math.min(2, Math.max(0.6, tokens.input / estimate)) })
     if (resolved.info.server !== "ollama" || facts?.context !== undefined) return undefined

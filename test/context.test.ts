@@ -160,12 +160,21 @@ describe("token estimation", () => {
     expect(estimateTokens("hello")).toBeGreaterThan(0)
   })
 
-  test("★ CJK text is counted per character, not by dividing the length — dividing underestimates Chinese sessions threefold", () => {
-    const chinese = "上下文窗口还剩多少"
+  // Counts of the real vocabularies of Qwen 3 and GPT (o200k). A whole token per character, as
+  // it was counted before, is what vocabularies of 2023 needed
+  test.each([
+    ["登录接口需要加上限流：同一个 IP 每分钟最多 5 次，超过后返回 429，并在 Retry-After 里写明还要等多久。状态保存在 src/limits.ts，不要引入新的依赖。现有的会话测试必须保持通过，路由器的公开接口不能改，因为其他团队在使用它。", 75, 77],
+    ["ログイン API にレート制限を追加してください。同じアドレスからは 1 分間に 5 回まで、それを超えたら 429 を返します。状態は src/limits.ts に保存し、新しい依存関係は追加しないでください。既存のテストはすべて通る必要があります。", 74, 75],
+    ["로그인 경로에 속도 제한을 추가하고 테스트를 작성하세요. 같은 주소에서는 분당 5회까지만 허용하고, 넘으면 429를 반환합니다. 상태는 src/limits.ts에 저장하고 새로운 의존성은 추가하지 마세요. 공개 인터페이스는 변경하지 마세요.", 79, 67],
+  ])("★ Chinese, Japanese and Korean are counted by the character, close to what they cost: %#", (text, qwen, gpt) => {
+    for (const real of [qwen, gpt]) {
+      expect(estimateTokens(text)).toBeGreaterThan(real)
+      expect(estimateTokens(text)).toBeLessThan(real * 1.3)
+    }
+    // Dividing the length, as for Latin, would come to half of it
+    expect(estimateTokens("字".repeat(1_000))).toBe(800)
+    expect(estimateTokens("𠮷".repeat(1_000))).toBe(800)
     const latin = "how much context is left"
-    expect(estimateTokens(chinese)).toBeGreaterThanOrEqual(chinese.length)
-    // the same nine "words": the English string has far more characters, but the token
-    // counts should be in the same ballpark
     expect(estimateTokens(latin)).toBeLessThan(latin.length)
   })
 

@@ -12,7 +12,7 @@ import { answerText } from "../src/agent/answer.ts"
 import { isSettled } from "../src/agent/loop.ts"
 import { EMPTY_NOTE, EndlessWatch, LEAKED_NOTE, NO_STEPS_LEFT, RepeatGuard, truncatedNote } from "../src/agent/recovery.ts"
 import { findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
-import { ContextOverflowError } from "../src/llm/types.ts"
+import { ContextOverflowError, type ModelInfo } from "../src/llm/types.ts"
 import { moreTools } from "../src/tool/more_tools.ts"
 import type { ToolContext, ToolDef } from "../src/tool/types.ts"
 import { INFO, MODEL, scripted, tool, type Reply, type Scripted } from "./helpers/scripted.ts"
@@ -417,6 +417,68 @@ describe("the server refuses the request as too long", () => {
     const nothing = setup([refused(9_000, 8_192)], [], { relieve: async () => "nothing" })
     expect((await nothing.run()).verdict).toBe("context-too-small")
     expect(nothing.requests).toHaveLength(1)
+    // Two equal numbers, or a smaller first one, would contradict what they explain
+    for (const refusal of [refused(), refused(undefined, 32_768), refused(20_000, 32_768)]) {
+      expect((await setup([refusal], [], { relieve: async () => "nothing" }).run()).error?.message).toMatch(/^This server refuses the request of about \d+ tokens as too long\. Start the server/)
+    }
+  })
+
+  test("★ too long by the estimate alone is still sent: only the server knows. Except to Ollama, which would drop the start", async () => {
+    const text = "字".repeat(50_000)
+    const h = setup([{ text: "read it" }], [], { relieve: async () => "nothing" })
+    expect(await h.run({ text })).toMatchObject({ verdict: "answered", steps: 1 })
+    const ollama = setup([{ text: "read half of it" }], [], { relieve: async () => "nothing" }, { ...INFO, server: "ollama" })
+    expect(await ollama.run({ text })).toMatchObject({ verdict: "context-too-small", steps: 0 })
+  })
+
+  test("★ the server's count corrects the estimate", async () => {
+    const asked: number[] = []
+    const relieve = async ({ promptTokens }: { promptTokens: number }) => { asked.push(promptTokens); return "nothing" as const }
+    const text = "word ".repeat(16_000)
+    await setup([{ text: "ok" }], [], { relieve }, { ...INFO, tokenRatio: 0.7 }).run({ text })
+    expect(asked).toEqual([])
+    await setup([{ text: "ok" }], [], { relieve }, { ...INFO, tokenRatio: 1.2 }).run({ text })
+    expect(asked[0]).toBeGreaterThan(26_000)
+  })
+
+  test("★ a turn that ended because the window is too small has the server asked again before the next one", async () => {
+    let context = 8_192, asked = 0
+    const h = setup([(request) => request.messages.length < 3 && context < 10_000 ? refused(9_000, context) : { text: "done" }], [], {
+      info: () => ({ ...INFO, limit: { context, output: 4_096 } }), relieve: async () => "nothing",
+      refresh: async () => { asked++; context = 65_536 },
+    })
+    expect((await h.run()).verdict).toBe("context-too-small")
+    expect(asked).toBe(0)
+    expect((await h.run()).verdict).toBe("answered")
+    expect((await h.run()).verdict).toBe("answered")
+    expect(asked).toBe(1)
+  })
+
+  test("★ what a refusal without numbers let us guess holds for that turn only", async () => {
+    const windows: unknown[] = []
+    const big = { prompt: 21_000, ...call("bash", { command: "a" }) }
+    const h = setup([refused(), { text: "ok" }, big, { text: "ok" }], [tool("bash", () => "x".repeat(9_000))], {
+      relieve: async ({ window }) => { windows.push(window); return "freed" },
+    })
+    await h.run({ text: "word ".repeat(8_000) })
+    await h.run()
+    expect(windows[0]).toBeLessThan(12_000)
+    expect(windows.at(-1)).toBeUndefined()
+  })
+
+  test("★ a guessed window folds no session that was there before, nor one the server took", async () => {
+    const guess: ModelInfo = { ...INFO, limitSource: "default" }
+    const asked: string[] = []
+    const relieve = async ({ reason }: { reason: string }) => { asked.push(reason); return "freed" as const }
+    const long = setup([{ ...call("bash", { command: "a" }), prompt: 190_000 }, { ...call("bash", { command: "b" }), prompt: 191_000 }, { text: "still here", prompt: 192_000 }], [tool("bash", () => "ok")], { relieve }, guess)
+    await long.run({ text: "word ".repeat(150_000) })
+    expect(asked).toEqual([])
+    // Refused, it is made shorter, and from there on it is a small window like any other
+    await setup([refused(190_000, 32_768), { text: "ok" }], [], { relieve }, guess).run({ text: "word ".repeat(150_000) })
+    expect(asked).toEqual(["overflow"])
+    // One that grew into it here is kept below the line, as with a window the server told
+    await setup([{ ...call("bash", { command: "a" }), prompt: 25_000 }, { text: "ok" }], [tool("bash", () => "ok")], { relieve }, guess).run()
+    expect(asked).toEqual(["overflow", "pressure"])
   })
 
   // Ollama drops what doesn't fit without a word; what it has loaded shows only behind the reply

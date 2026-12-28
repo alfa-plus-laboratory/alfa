@@ -2,36 +2,35 @@
  * How long a request is before anybody has counted it. Only used to leave room for the reply,
  * and corrected by the server's own count of the request before (ServerFacts.tokenRatio).
  */
-import { estimateTokens, IMAGE_TOKENS } from "../agent/context.ts"
+import { IMAGE_TOKENS } from "../agent/context.ts"
 import type { ToolDef } from "../tool/types.ts"
 import { schemaOf } from "./tool-call.ts"
 import type { LLMRequest } from "./types.ts"
+import { DENSE_CHARS, estimateTokens } from "../util/tokens.ts"
 
-/** Code, numbers and paths take more tokens than prose: 3.1 characters each instead of 3.6 */
-const DENSE = 3.6 / 3.1
 const PER_MESSAGE = 6
 
 export function estimatePrompt(request: Pick<LLMRequest, "system" | "messages" | "tools">): number {
-  let prose = 0, dense = 0, fixed = 0
-  for (const text of request.system) prose += estimateTokens(text)
-  for (const def of request.tools) dense += toolSize(def)
+  let tokens = 0
+  for (const text of request.system) tokens += estimateTokens(text)
+  for (const def of request.tools) tokens += toolSize(def)
   for (const message of request.messages) {
-    fixed += PER_MESSAGE
-    if (typeof message.content === "string") { prose += estimateTokens(message.content); continue }
+    tokens += PER_MESSAGE
+    if (typeof message.content === "string") { tokens += estimateTokens(message.content); continue }
     for (const part of message.content) {
-      if ("output" in part) dense += estimateTokens(part.output)
-      else if (part.type === "tool-call") dense += estimateTokens(JSON.stringify(part.input) ?? "")
-      else if (part.type === "file") fixed += IMAGE_TOKENS
-      else prose += estimateTokens(part.text)
+      if ("output" in part) tokens += estimateTokens(part.output, DENSE_CHARS)
+      else if (part.type === "tool-call") tokens += estimateTokens(JSON.stringify(part.input) ?? "", DENSE_CHARS)
+      else if (part.type === "file") tokens += IMAGE_TOKENS
+      else tokens += estimateTokens(part.text)
     }
   }
-  return Math.ceil(prose + dense * DENSE + fixed)
+  return tokens
 }
 
 const schemaSizes = new WeakMap<ToolDef<any>, number>()
 
 function toolSize(def: ToolDef<any>): number {
   let size = schemaSizes.get(def)
-  if (size === undefined) schemaSizes.set(def, (size = estimateTokens(JSON.stringify(schemaOf(def) ?? {}))))
-  return size + estimateTokens(typeof def.description === "function" ? def.description() : def.description)
+  if (size === undefined) schemaSizes.set(def, (size = estimateTokens(JSON.stringify(schemaOf(def) ?? {}), DENSE_CHARS)))
+  return size + estimateTokens(typeof def.description === "function" ? def.description() : def.description, DENSE_CHARS)
 }

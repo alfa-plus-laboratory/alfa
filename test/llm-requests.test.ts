@@ -103,7 +103,7 @@ describe("max_tokens", () => {
     expect(left).toBeLessThan(32_768 - 105_000 / 3.6)
     expect(left).toBeGreaterThan(2_000)
     // Chinese counts by the character
-    expect(await maxTokens({ system: ["字".repeat(29_000)] })).toBeLessThan(3_600)
+    expect(await maxTokens({ system: ["字".repeat(36_000)] })).toBeLessThan(3_800)
     expect(await maxTokens({ maxOutputTokens: 64 })).toBe(64)
   })
   test("a window that is only a guess shortens nothing", async () => {

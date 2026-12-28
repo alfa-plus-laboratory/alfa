@@ -128,6 +128,40 @@ describe("the window alfa plans with", () => {
     expect(server!.asked).toEqual([])
   })
 
+  test("★ a hosted model behind a gateway of one's own keeps the hosted window and the full prompt", async () => {
+    const { url } = serve({ get: { "/v1/models": { data: [{ id: "anthropic/claude-sonnet-5" }] } } })
+    const registry = registryFor({ url })
+    for (const name of ["anthropic/claude-sonnet-5", "gpt-5.5", "gemini-3-pro", "deepseek-chat", "Kimi-K3", "glm-5", "MiniMax-M3", "qwen3-max"]) {
+      const info = await registry.probe(`s/${name}`)
+      expect([name, info]).toEqual([name, expect.objectContaining({ limit: { context: 256_000, output: 16_000 }, limitSource: "default", profile: "full" })])
+      expect(info.local).toBeUndefined()
+    }
+    for (const name of ["gpt-oss-20b", "deepseek-r1:8b", "glm-4-9b", "qwen3.5-27b", "my-model"]) expect([name, (await registry.probe(`s/${name}`)).limit.context]).toEqual([name, 32_768])
+    // A server that is known for running models at home tells its own window, whatever the name
+    const ollama = serve({ get: { "/api/ps": { models: [{ name: "glm-5", context_length: 65_536 }] } } })
+    expect(await registryFor(ollama).probe("s/glm-5")).toMatchObject({ limit: { context: 65_536 }, limitSource: "server", local: true, profile: "compact" })
+    // And what the user says about the address wins
+    expect(await registryFor(serve({}), { local: true }).probe("s/gpt-5.5")).toMatchObject({ limit: { context: 32_768 }, local: true })
+  })
+
+  test("★ a window that proves too small is given up: a guess, and what a refusal said before a restart", async () => {
+    let used = 40_000
+    const { url } = serve({ chat: () => used > 0 ? [text("ok"), finish("stop", used)] : Response.json({ error: { message: "This model's maximum context length is 20000 tokens." } }, { status: 400 }) })
+    const registry = registryFor({ url }), send = async () => { for await (const _ of stream(registry, ask({})).events) { /* read */ } }
+    expect(registry.resolve("s/m").info.limit.context).toBe(32_768)
+    await send()
+    expect(registry.resolve("s/m").info).toMatchObject({ limit: { context: 256_000 }, limitSource: "default", local: true })
+    used = 0
+    await send().catch(() => {})
+    expect(registry.resolve("s/m").info).toMatchObject({ limit: { context: 20_000 }, limitSource: "server" })
+    used = 19_000
+    await send()
+    expect(registry.resolve("s/m").info.limit.context).toBe(20_000)
+    used = 30_000
+    await send()
+    expect(registry.resolve("s/m").info.limit.context).toBe(256_000)
+  })
+
   test("the profile can be set, and a small window alone makes a hosted model compact", async () => {
     expect((await info({ models: { m: { profile: "full" } } })).profile).toBe("full")
     const hosted = (limit: { context: number; output: number }) => buildRegistry({ env: {}, config: { providers: { h: { type: "anthropic", baseURL: "https://gw.example/v1", noKey: true, models: { m: { limit } } } } } }).resolve("h/m").info

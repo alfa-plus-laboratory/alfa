@@ -44,6 +44,7 @@ import type { AssistantMessage, MessageWithParts, ToolPart } from "../session/sc
 import type { Store } from "../session/store.ts"
 import { redirectDeferred } from "../tool/more_tools.ts"
 import type { ToolContext, ToolDef } from "../tool/types.ts"
+import { PROSE_CHARS } from "../util/tokens.ts"
 import { fixedTokens, promptSize, type PromptSize } from "./context.ts"
 import { Emitter, type RecoveryKind, type UIEvent } from "./events.ts"
 import { contextLimits } from "./limits.ts"
@@ -59,6 +60,11 @@ export interface LoopDeps {
   stream: LLMStreamFn
   /** The model as known now; a server may say more about itself at any request. Without it nothing is known before the first reply, and no room is made before then */
   info?(): ModelInfo
+  /**
+   * Ask the server again what it runs with. Before the next turn when one ended because the
+   * window was too small: the user was told to start the server with a larger one.
+   */
+  refresh?(): Promise<void>
   /** Asked once per run: the list can't change under a turn without the server reading everything again */
   tools(): ToolDef<any>[]
   /** Asked once per run, like the tools. What changes meanwhile has to be told in a message */
@@ -211,8 +217,10 @@ export interface RunResult {
 const THINKING_SHARE = 0.75
 
 export class Loop {
-  /** Windows that turned out smaller than the model's info says, by model */
-  private readonly windows = new Map<string, number>()
+  /** The last turn ended because the window was too small */
+  private outgrown = false
+  /** Sessions that were below the line once, so what fills them came in meanwhile */
+  private readonly roomy = new Set<string>()
 
   constructor(private readonly deps: LoopDeps) {}
 
@@ -242,7 +250,15 @@ export class Loop {
     let hitStepLimit = false
     let verifyRounds = 0
     let gaveUp: Verdict | undefined
+    if (this.outgrown) await this.deps.refresh?.()
+    this.outgrown = false
     let info = this.deps.info?.()
+    /**
+     * The window as a refusal in this run has shown it, where that is less than the info says.
+     * Not kept any longer: the server may be another one by the next turn, and learning it
+     * again costs one refused request.
+     */
+    let window: number | undefined
     /** Making room brought nothing at this size. Not asked again before the prompt has grown */
     let restUntil = 0
     /** This request was already refused as too long and made shorter */
@@ -289,19 +305,24 @@ export class Loop {
         history = store.listLive(input.sessionID)
       }
 
-      const known = info && { ...info, ref: input.model }, window = this.windows.get(modelKey(input.model))
+      const known = info && { ...info, ref: input.model }
       const limits = known && contextLimits({ ...known.limit, context: Math.min(known.limit.context, window ?? known.limit.context) })
       let size: PromptSize | undefined = known && promptSize(history, known, fixed)
       const relieve = async (reason: RelieveInput["reason"], promptTokens: number): Promise<"freed" | "nothing" | "off"> => {
-        const seen = this.windows.get(modelKey(input.model))
         const done = await this.deps.relieve?.({
-          sessionID: input.sessionID, reason, promptTokens, signal: input.abortSignal, fixedTokens: fixed, ...(seen !== undefined ? { window: seen } : {}),
+          sessionID: input.sessionID, reason, promptTokens, signal: input.abortSignal, fixedTokens: fixed, ...(window !== undefined ? { window } : {}),
         }) ?? "off"
         if (done !== "freed") return done
         guard.forget(visibleCalls(store.listLive(input.sessionID)))
         return done
       }
-      if (known && size && limits && limits.compactAt > 0 && size.tokens >= Math.max(limits.compactAt, restUntil)) {
+      if (size && limits && size.tokens < limits.compactAt) this.roomy.add(input.sessionID)
+      // ★ A window that is only a guess folds nothing by itself: a session that was already
+      //   longer when it was opened, or a prompt the server took although it is longer. Models
+      //   behind a gateway lost everything they had been told to a number nobody had measured
+      const doubtful = known?.limitSource === "default" && window === undefined &&
+        (!this.roomy.has(input.sessionID) || (size!.measured && size!.tokens > known.limit.context))
+      if (known && size && limits && !doubtful && limits.compactAt > 0 && size.tokens >= Math.max(limits.compactAt, restUntil)) {
         const done = await relieve("pressure", size.tokens)
         if (input.abortSignal.aborted) {
           interrupted = true
@@ -312,8 +333,9 @@ export class Loop {
         size = promptSize(history, known, fixed)
         // It wasn't enough. Next time when half of what is left is used up, not at every step
         restUntil = size.tokens >= limits.compactAt ? size.tokens + Math.max(500, Math.floor((limits.context - size.tokens) / 2)) : 0
-        // Sent anyway, it would come back refused, or on some servers silently cut at its start
-        if (done !== "off" && size.tokens > limits.context * (size.measured ? 1 : 1.1)) {
+        // Everybody else is asked: the estimate may be wrong, and so may what is known of the
+        // window. Ollama doesn't refuse, it drops the start without a word
+        if (done !== "off" && known.server === "ollama" && size.tokens > limits.context * (size.measured ? 1 : 1.1)) {
           gaveUp = "context-too-small"
           error = tooSmall(size.tokens, limits.context)
           this.fail(input, latestUser(history)!.info.id, error)
@@ -408,8 +430,8 @@ export class Loop {
         const told = info?.limit.context ?? Infinity, sent = size?.tokens ?? 0
         // Without a number from the server: what it refused is more than it has
         const found = failure.contextTokens ?? (sent > 0 && sent < told * 0.9 ? sent : undefined)
-        if (found !== undefined && found < told) this.windows.set(modelKey(input.model), found)
-        const context = Math.min(told, found ?? Infinity)
+        if (found !== undefined && found < told) window = found
+        const context = Math.min(told, found ?? Infinity), needed = failure.promptTokens ?? sent
         const promptTokens = failure.promptTokens ?? Math.max(sent, Number.isFinite(context) ? context : 0)
         const made = shortened ? "nothing" : await relieve("overflow", promptTokens)
         if (input.abortSignal.aborted) {
@@ -421,7 +443,7 @@ export class Loop {
           if (!ran) steps--
           continue
         }
-        error = made === "off" || failure.contextTokens === undefined && promptTokens <= context ? describe(failure) : tooSmall(promptTokens, context)
+        error = made === "off" ? describe(failure) : tooSmall(needed, context)
         if (made === "nothing") gaveUp = "context-too-small"
         this.fail(input, parentID, error)
         break
@@ -480,6 +502,7 @@ export class Loop {
       }
     }
 
+    this.outgrown = gaveUp === "context-too-small"
     return {
       verdict: interrupted ? "interrupted" : gaveUp ?? (error ? "error" : hitStepLimit ? "step-limit" : "answered"),
       steps,
@@ -528,7 +551,7 @@ export class Loop {
   private watch(info: ModelInfo, input: RunInput): EndlessWatch {
     const limits = contextLimits(info.limit)
     // Whoever asked for thinking gets as much as the reply holds; a hosted model knows when to stop
-    const cap = input.thinking || info.limit.context >= 200_000 ? Infinity : limits.maxOutput * THINKING_SHARE * 3.6
+    const cap = input.thinking || info.limit.context >= 200_000 ? Infinity : limits.maxOutput * THINKING_SHARE * PROSE_CHARS
     return new EndlessWatch(cap)
   }
 
@@ -782,15 +805,17 @@ function describe(error: Error): Error {
 }
 
 function tooSmall(promptTokens: number, context: number): Error {
-  const n = String(Math.round(promptTokens)), limit = Number.isFinite(context) ? String(context) : "?"
+  const n = String(Math.round(promptTokens))
+  // It refused a prompt that is shorter than what it says it has: then the number explains nothing
+  const [en, zh, ja] = context < promptTokens
+    ? [`The request needs about ${n} tokens, but this server gives ${context}.`, `该请求约需 ${n} tokens，但此服务器只提供 ${context}。`, `このリクエストには約 ${n} トークンが必要ですが、このサーバーの上限は ${context} です。`]
+    : [`This server refuses the request of about ${n} tokens as too long.`, `该请求约 ${n} tokens，服务器认为过长并拒绝了它。`, `約 ${n} トークンのリクエストは長すぎるとして、サーバーに拒否されました。`]
   return new ContextOverflowError(uiText(
-    `The request needs about ${n} tokens, but this server gives ${limit}. Start the server with a larger context, or use /clear to begin a new session.`,
-    `该请求约需 ${n} tokens，但此服务器只提供 ${limit}。请用更大的上下文启动服务器，或用 /clear 开始新会话。`,
-    `このリクエストには約 ${n} トークンが必要ですが、このサーバーの上限は ${limit} です。より大きなコンテキストでサーバーを起動するか、/clear で新しいセッションを始めてください。`,
+    `${en} Start the server with a larger context, or use /clear to begin a new session.`,
+    `${zh}请用更大的上下文启动服务器，或用 /clear 开始新会话。`,
+    `${ja}より大きなコンテキストでサーバーを起動するか、/clear で新しいセッションを始めてください。`,
   ))
 }
-
-const modelKey = (model: ModelRef): string => `${model.providerID}/${model.modelID}`
 
 /** Calls whose results still reach the model as they were */
 function visibleCalls(history: MessageWithParts[]): Set<string> {

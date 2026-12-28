@@ -10,12 +10,9 @@
  * title — faced with a breakdown that doesn't add up to its total, a reader trusts neither.
  *
  * ── Estimation rule: rather rough than falsely precise ──
- * No tokenizer. A real tokenizer means swapping tables per model, and the purpose here is
- * "how much room is left"; being 10% off changes no decision. CJK characters run about 1
- * token per character, everything else 3.6 characters per token, and tool results 3.1: code
- * with line numbers and command output are denser than prose, and they are most of a history.
- * Each message adds a bit of structural overhead — the message wrapper, role names and
- * tool_use ids are all real positions that cost money.
+ * The purpose here is "how much room is left"; being 10% off changes no decision. For the
+ * numbers see util/tokens.ts. Each message adds a bit of structural overhead: the message
+ * wrapper, role names and tool_use ids are all real positions that cost money.
  *
  * ── What's counted is what the **next request** will send ──
  * History before the compaction point stays in the store but is never sent to the model
@@ -32,6 +29,9 @@ import { contextLimits, usable } from "./limits.ts"
 import { accumulateBilled, contextTokens, emptyTokens, safe } from "./tokens.ts"
 import { compactionPoint, liveHistory, loopStartIndex } from "./to-model-messages.ts"
 import { resultTokens } from "../tool/fit.ts"
+import { estimateTokens } from "../util/tokens.ts"
+
+export { estimateTokens }
 
 /**
  * Structural overhead of one message.
@@ -175,42 +175,6 @@ export interface ContextInput {
  *   and trigger compaction on the spot.
  */
 export const IMAGE_TOKENS = 1_600
-
-/** Characters per token. See the header */
-const PROSE_CHARS = 3.6
-
-/**
- * Roughly how many tokens a piece of text is.
- *
- * CJK characters (Han, kana, Hangul) are about one token per character; Latin text about
- * one per 3.6 characters. These two coefficients are rules of thumb from common BPE
- * vocabularies — not exact to the unit, but good enough to answer "how much is left".
- */
-export function estimateTokens(text: string, perToken = PROSE_CHARS): number {
-  if (text.length === 0) return 0
-  let wide = 0
-  let rest = 0
-  for (const char of text) {
-    if (isIdeograph(char.codePointAt(0) ?? 0)) wide++
-    else rest++
-  }
-  return Math.ceil(wide + rest / perToken)
-}
-
-/**
- * CJK characters: one character is one token (sometimes more than one), so you can't divide
- * by the character count.
- */
-function isIdeograph(code: number): boolean {
-  return (
-    (code >= 0x3040 && code <= 0x30ff) || // Hiragana / Katakana
-    (code >= 0x3400 && code <= 0x4dbf) || // Extension A
-    (code >= 0x4e00 && code <= 0x9fff) || // basic block (CJK Unified Ideographs)
-    (code >= 0xac00 && code <= 0xd7af) || // Hangul
-    (code >= 0xf900 && code <= 0xfaff) || // Compatibility Ideographs
-    (code >= 0x20000 && code <= 0x2ebef) // Extensions B–F
-  )
-}
 
 /**
  * How much the tool definitions take.
@@ -409,24 +373,27 @@ export interface PromptSize {
  *   overflowing.
  *
  * A reported number holds only as long as nothing in front of it was taken away. After a
- * compaction or a clearing everything is estimated, until the next reply reports again.
+ * compaction or a clearing everything is estimated, until the next reply reports again. The
+ * estimate goes by what the server's own count of an earlier request has shown.
  *
  * @param fixed Tokens of the system prompt and the tool list
  */
-export function promptSize(history: MessageWithParts[], info: Pick<ModelInfo, "ref" | "cacheInInput" | "keepReasoning">, fixed: number): PromptSize {
+export function promptSize(history: MessageWithParts[], info: Pick<ModelInfo, "ref" | "cacheInInput" | "keepReasoning" | "tokenRatio">, fixed: number): PromptSize {
   const live = liveHistory(history).messages
   const all = info.keepReasoning === "all", start = loopStartIndex(live)
   const at = measuredAt(history, live, info)
-  if (at < 0) return { tokens: live.reduce((sum, entry, index) => sum + messageTokens(entry, all || index > start), fixed), measured: false }
+  const ratio = info.tokenRatio ?? 1
+  if (at < 0) return { tokens: Math.ceil(ratio * live.reduce((sum, entry, index) => sum + messageTokens(entry, all || index > start), fixed)), measured: false }
 
   const reply = live[at]!.info
-  let tokens = contextTokens(reply.role === "assistant" ? reply.tokens : undefined, info)
+  let tokens = 0
   for (let i = at; i < live.length; i++) tokens += messageTokens(live[i]!, all || i > start)
   // A new loop has begun since, so thinking that was in that prompt isn't in this one
   if (!all) for (let i = loopStartIndex(live.slice(0, at)) + 1; i < at && i <= start; i++) {
     for (const part of live[i]!.parts) if (part.type === "reasoning" && !part.cleared) tokens -= estimateTokens(part.text)
   }
-  return { tokens: Math.max(0, tokens), measured: true }
+  const reported = contextTokens(reply.role === "assistant" ? reply.tokens : undefined, info)
+  return { tokens: Math.max(0, Math.ceil(reported + ratio * tokens)), measured: true }
 }
 
 /** Index in `live` of the last reply whose reported prompt size still says something. -1 = none */

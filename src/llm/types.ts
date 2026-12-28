@@ -88,6 +88,8 @@ export interface ModelInfo {
    * all of it, for models trained to have it. Absent = "loop".
    */
   keepReasoning?: "loop" | "all"
+  /** Tokens the server counted for each one we estimated. Absent = it hasn't counted yet */
+  tokenRatio?: number
   /** Runs on the user's own hardware. See isLocalEndpoint in llm/endpoint.ts */
   local?: boolean
   /** What answered the probe, for display */

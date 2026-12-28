@@ -67,8 +67,8 @@ describe("the cap of the registry", () => {
 
 test("fitLines counts Chinese as what it costs", () => {
   expect(fitLines("short", 100, "start")).toBeUndefined()
-  expect(resultTokens("中文".repeat(50))).toBe(100)
-  const fitted = fitLines(`${"中".repeat(60)}\n${"文".repeat(60)}`, 100, "end")!
+  expect(resultTokens("中文".repeat(50))).toBe(80)
+  const fitted = fitLines(`${"中".repeat(60)}\n${"文".repeat(60)}`, 80, "end")!
   expect(fitted).toEqual({ text: "文".repeat(60), kept: 1, total: 2, partLine: false })
 })
 

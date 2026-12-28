@@ -160,7 +160,7 @@ export function createRelief(deps: ReliefDeps): Relief {
     const history = store.listAll(sessionID), live = liveHistory(history).messages
     const fixed = input.fixedTokens ?? deps.fixedTokens()
     // Where the server counted, it counted with its own tokenizer; ours may be off by a third
-    const estimated = promptSize(live, { ...info, ref: { providerID: "", modelID: "" } }, fixed).tokens
+    const estimated = promptSize(live, { ...info, ref: { providerID: "", modelID: "" }, tokenRatio: 1 }, fixed).tokens
     const scale = Math.min(2, Math.max(0.6, promptTokens / Math.max(1, estimated)))
 
     const clearing = clearable(history, live, info)
