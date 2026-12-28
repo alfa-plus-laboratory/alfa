@@ -22,6 +22,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { leadsAway } from "../permission/auto/secrets.ts"
 import { configDir } from "../util/xdg.ts"
 import { sanitize, scanForInjection, warningLines } from "../tool/untrusted.ts"
 
@@ -45,6 +46,8 @@ export interface InstructionFile {
   /** The line the rest begins at, when truncated */
   nextLine?: number
   scope: "global" | "project"
+  /** A link in the repository to something it does not contain. Never read */
+  linked?: true
 }
 
 export interface DiscoverInput {
@@ -70,6 +73,11 @@ export function discoverInstructions(input: DiscoverInput): InstructionFile[] {
     if (budget <= 0) return false
     const key = canonical(path)
     if (!key || seen.has(key)) return false
+    if (scope === "project" && leadsAway(path, input.root)) {
+      seen.add(key)
+      out.push({ path, content: "", truncated: false, scope, linked: true })
+      return true
+    }
     const file = readCapped(path, Math.min(cap, budget))
     if (!file) return false
     seen.add(key)
@@ -166,6 +174,7 @@ export function renderInstructions(files: InstructionFile[]): string {
   const own = files.filter((file) => file.scope === "global")
     .map((file) => `Contents of ${file.path} (the user's own instructions for every project; follow them):\n\n${file.content}${cut(file)}`)
   const project = files.filter((file) => file.scope === "project").map((file) => {
+    if (file.linked) return `${file.path} is a link to a file outside this project, or to one that holds keys. It was not loaded. Tell the user if you miss its rules.`
     const clean = sanitize(file.content)
     const warning = warningLines(scanForInjection(file.content), clean)
     return [`Contents of ${file.path} (from this repository):`, "", `${clean.text}${cut(file)}`, ...warning].join("\n")

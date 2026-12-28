@@ -68,6 +68,14 @@ export function isSecretPath(path: string, base: string): boolean {
   return [...new Set([absolute, canonicalPath(absolute)])].some((candidate) => hasSecretName(candidate) || ownFile(candidate) || ownFile(candidate.toLowerCase(), true))
 }
 
+/**
+ * For the files of a project that alfa loads without a question: a link in the repository may
+ * lead to something the read tool would ask about.
+ */
+export function leadsAway(path: string, root: string): boolean {
+  return !within(canonicalPath(path), canonicalPath(root)) || isSecretPath(path, root)
+}
+
 /** alfa's keys and sessions; the saved tool output is there to be read back */
 function ownFile(absolute: string, folded = false): boolean {
   const fold = (path: string) => (folded ? path.toLowerCase() : path)

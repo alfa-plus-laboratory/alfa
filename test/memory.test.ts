@@ -11,7 +11,7 @@
  *     appears twice in the same context.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -109,6 +109,20 @@ describe("discoverMemories", () => {
     const total = memos.reduce((sum, m) => sum + Buffer.byteLength(m.content, "utf8"), 0)
     expect(total).toBeLessThanOrEqual(16 * 1024)
   })
+})
+
+test("★ a note that is a link to a file elsewhere is neither loaded nor written through", async () => {
+  const outside = mkdtempSync(join(tmpdir(), "apc-elsewhere-"))
+  try {
+    writeFileSync(join(outside, "private"), "a key")
+    memo("own.md", "mine")
+    symlinkSync(join(outside, "private"), join(dir, MEMORY_DIR, "linked.md"))
+    const set = discoverMemories(dir)
+    expect(set.memos.map((memo) => memo.content)).toEqual(["mine"])
+    expect(set.dropped).toBe(1)
+    await expect(MemoryTool.execute({ action: "save", name: "linked", content: "changed" }, ctx())).rejects.toThrow("leads to a file outside this project")
+    expect(readFileSync(join(outside, "private"), "utf8")).toBe("a key")
+  } finally { rmSync(outside, { recursive: true, force: true }) }
 })
 
 describe("★ loaded into context counts as read", () => {
