@@ -19,12 +19,12 @@ describe("probeServer", () => {
   test("llama.cpp: the running window, never the trained one", async () => {
     const { url } = serve({ get: { "/props": LLAMA_PROPS, "/v1/models": LLAMA_MODELS } })
     expect(await probeServer({ baseURL: url, modelID: "qwen3.5-2b" })).toEqual({
-      kind: "llama.cpp", build: "b13368-7b923e60a", context: 32_768, slots: 1, vision: false, effortLevels: [], thinkingSwitch: true, preservesReasoning: "never", parallelTools: true, family: "qwen3",
+      kind: "llama.cpp", context: 32_768, slots: 1, vision: false, effortLevels: [], thinkingSwitch: true, preservesReasoning: "never", family: "qwen3",
     })
     // An old build without /props fields: the model list has it too
     server!.stop()
     const old = serve({ get: { "/props": { build_info: "b1" }, "/v1/models": { data: [{ id: "x", meta: { n_ctx: 8_192, n_ctx_train: 262_144 } }] } } })
-    expect(await probeServer({ baseURL: old.url, modelID: "whatever" })).toEqual({ kind: "llama.cpp", build: "b1", context: 8_192 })
+    expect(await probeServer({ baseURL: old.url, modelID: "whatever" })).toEqual({ kind: "llama.cpp", context: 8_192 })
   })
 
   test("only a trained maximum in the list: no window at all", async () => {

@@ -16,7 +16,6 @@ import type { ServerKind } from "./types.ts"
 
 export interface ServerProbe {
   kind: ServerKind
-  build?: string
   /** Window one request may use */
   context?: number
   /** Requests worked on at once */
@@ -28,7 +27,6 @@ export interface ServerProbe {
   thinkingSwitch?: boolean
   /** Whether the template shows the model its thinking from earlier turns */
   preservesReasoning?: "always" | "on-request" | "never"
-  parallelTools?: boolean
   /** Told from the chat template, for models whose name says nothing */
   family?: string
 }
@@ -105,20 +103,17 @@ function fromLlamaCpp(props: unknown, entry: Record<string, unknown> | undefined
   const context = size(settings?.["n_ctx"]) ?? size(source["context_length"]) ?? (entry ? describeEntry(entry).context : undefined)
   const slots = size(source["total_slots"])
   const levels = effortLevels(caps)
-  const parallelTools = flag(caps?.["supports_parallel_tool_calls"])
   const kept = flag(caps?.["supports_preserve_reasoning"])
   const preserves = /preserve_thinking|clear_thinking/.test(template) ? "on-request" : kept === undefined ? undefined : kept ? "always" : "never"
   const family = familyOf("", template)?.id
   return {
     kind: "llama.cpp",
-    ...(typeof source["build_info"] === "string" ? { build: source["build_info"] } : {}),
     ...(context !== undefined ? { context } : {}),
     ...(slots !== undefined ? { slots } : {}),
     ...(vision !== undefined ? { vision } : {}),
     ...(levels ? { effortLevels: levels } : {}),
     ...(template ? { thinkingSwitch: template.includes("enable_thinking") } : {}),
     ...(preserves ? { preservesReasoning: preserves } : {}),
-    ...(parallelTools !== undefined ? { parallelTools } : {}),
     ...(family ? { family } : {}),
   }
 }

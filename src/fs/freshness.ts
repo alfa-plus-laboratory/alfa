@@ -201,11 +201,3 @@ export function forgetReads(sessionID?: string, keep: ReadonlySet<string> = new 
   else if (keep.size === 0) ledgers.delete(sessionID)
   else for (const path of ledgers.get(sessionID)?.keys() ?? []) if (!keep.has(path)) ledgers.get(sessionID)!.delete(path)
 }
-
-/** For tests only. */
-export function __ledgerSizeForTest(sessionID?: string): number {
-  if (sessionID !== undefined) return ledgers.get(sessionID)?.size ?? 0
-  let total = 0
-  for (const ledger of ledgers.values()) total += ledger.size
-  return total
-}

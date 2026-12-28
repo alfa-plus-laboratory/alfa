@@ -52,5 +52,3 @@ export function logger(scope: string) {
     error: (message: string, extra?: unknown) => write("ERROR", scope, message, extra),
   }
 }
-
-export const logEnabled = ENABLED

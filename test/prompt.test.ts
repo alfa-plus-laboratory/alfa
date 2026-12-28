@@ -19,7 +19,7 @@ import {
   renderInstructions,
 } from "../src/prompt/instructions.ts"
 import { buildSystem } from "../src/prompt/system.ts"
-import { MAX_STEPS, MAX_STEPS_PROMPT } from "../src/prompt/max-steps.ts"
+import { maxStepsPrompt } from "../src/prompt/max-steps.ts"
 import { mcpBlock } from "../src/prompt/mcp.ts"
 import { sessionNote } from "../src/prompt/session-note.ts"
 import { toInstructions } from "../src/llm/to-model-messages.ts"
@@ -650,11 +650,11 @@ describe("buildSystem", () => {
   })
 })
 
-describe("MAX_STEPS_PROMPT", () => {
+describe("maxStepsPrompt", () => {
   test("names the concrete limit and asks for a progress report, not an apology", () => {
-    expect(MAX_STEPS_PROMPT).toContain(String(MAX_STEPS))
-    expect(MAX_STEPS_PROMPT).toStartWith("<alfa-note>")
-    expect(MAX_STEPS_PROMPT).toContain("left unfinished")
+    expect(maxStepsPrompt(37)).toContain("37 steps")
+    expect(maxStepsPrompt(37)).toStartWith("<alfa-note>")
+    expect(maxStepsPrompt(37)).toContain("left unfinished")
   })
 })
 

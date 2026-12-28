@@ -226,11 +226,6 @@ export interface HostSession {
   /** How much is used now, and by whom. Used by `/context` */
   diagnostics(): DiagnosticSnapshot
   measure(): ContextReport
-  /**
-   * Re-estimate usage. Must be called after compaction, clearing or switching sessions —
-   * the reported number no longer holds
-   */
-  remeasure(): void
   /** A turn finished: re-estimate + one reminder when nearly full */
   settleContext(): void
   /** Have the summary written, and nothing else. `relief` does the rest */

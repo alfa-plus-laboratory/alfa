@@ -117,16 +117,3 @@ export function color256(code: number): Paint {
   const prefix = `\u001b[38;5;${code}m`
   return (text) => (enabled ? prefix + text + "\u001b[39m" : text)
 }
-
-/**
- * Escape sequences must be stripped before computing visible width, or alignment goes
- * off.
- *
- * ESC must be written as the \u001b escape, never as a bare control character — a
- * bare one is invisible in diff, grep and editors, and if it ever got broken nobody
- * would notice (this repo has been bitten by that once already).
- */
-const ANSI = /\u001b\[[0-9;]*m/g
-export function visibleLength(text: string): number {
-  return text.replace(ANSI, "").length
-}

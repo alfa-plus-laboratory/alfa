@@ -11,7 +11,7 @@ import { Processor } from "../src/agent/processor.ts"
 import { Emitter, type UIEvent } from "../src/agent/events.ts"
 import { findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
 import { COMPACTION_BUFFER, usable } from "../src/agent/limits.ts"
-import { contextTokens, usageRatio, accumulateBilled } from "../src/agent/tokens.ts"
+import { contextTokens, accumulateBilled } from "../src/agent/tokens.ts"
 import { Store } from "../src/session/store.ts"
 import { newMessageID, newPartID, newSessionID } from "../src/session/id.ts"
 import type { AssistantMessage, MessageWithParts, Part, ToolPart } from "../src/session/schema.ts"
@@ -466,11 +466,6 @@ describe("tokens", () => {
 
   test("usable subtracts the output budget and compaction buffer", () => {
     expect(usable({ context: 200_000, output: 32_000 })).toBe(200_000 - 32_000 - COMPACTION_BUFFER)
-  })
-
-  test("usageRatio caps at 1", () => {
-    expect(usageRatio(tokens(usable(INFO.limit) * 2), INFO)).toBe(1)
-    expect(usageRatio(undefined, INFO)).toBe(0)
   })
 
   test("garbage data (NaN/negative/undefined) counts as 0", () => {

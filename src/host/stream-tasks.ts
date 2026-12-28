@@ -82,10 +82,6 @@ export class Tasks {
     return this.tasks.get(job)?.id
   }
 
-  outputFile(job: string): string | undefined {
-    return this.tasks.get(job)?.file
-  }
-
   byID(id: string): { job: string; kind: Task["kind"]; over: boolean } | undefined {
     return [...this.tasks.values()].find((task) => task.id === id)
   }

@@ -68,9 +68,3 @@ export type PartID = string
 export const newSessionID = (): SessionID => crypto.randomUUID()
 export const newMessageID = (): MessageID => next("msg")
 export const newPartID = (): PartID => next("prt")
-
-/** Tests only: reset the module's counter state. */
-export function __resetIdStateForTest(): void {
-  lastMs = 0
-  seq = 0
-}

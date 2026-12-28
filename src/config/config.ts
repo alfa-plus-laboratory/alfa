@@ -738,14 +738,6 @@ export function repairProviderType(id: string, type: ProviderType, path = config
   saveJSON(parsed, path)
 }
 
-/** Put one entry into providers and write it to disk. */
-export function setProvider(id: string, provider: ProviderConfig, path = configPath()): Config {
-  const config = loadConfig(path)
-  config.providers = { ...config.providers, [id]: provider }
-  saveConfig(config, path)
-  return config
-}
-
 export function removeProvider(id: string, path = configPath()): boolean {
   const config = loadConfig(path)
   if (!config.providers || !(id in config.providers)) return false

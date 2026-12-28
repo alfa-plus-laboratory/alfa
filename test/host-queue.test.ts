@@ -100,14 +100,6 @@ test("drain waits for the report of a subagent, and for the answer to it", async
   expect(turns[1]!.input).toBeUndefined()
 })
 
-test("an item is taken back until it starts", async () => {
-  const { queue, turns, texts } = bench()
-  queue.submit({ text: "FIRST", id: "1" }); queue.submit({ text: "SECOND", id: "2" }); await settle()
-  expect([queue.cancel("1"), queue.cancel("2"), queue.cancel("2")]).toEqual([false, true, false])
-  turns[0]!.end(); await queue.idle()
-  expect(texts()).toEqual(["FIRST"])
-})
-
 test("a hook that throws loses its own item only", async () => {
   const failures: unknown[] = []
   const { queue, turns, texts } = bench({ prepare: async item => { if (item.text === "bad") throw new Error("no"); return item }, failed: error => failures.push(error) })

@@ -17,10 +17,10 @@ import {
   isFirstVisit,
   needsTrustChoice,
   markTrust,
+  mayInstruct,
   rememberFolder,
   today,
   trustFor,
-  trustsProjectInstructions,
 } from "../src/config/folders.ts"
 import { displayWidth } from "../src/cli/width.ts"
 import { buildSystem } from "../src/prompt/system.ts"
@@ -46,9 +46,9 @@ function write(config: Config): void {
 }
 
 describe("folder with no record", () => {
-  test("★ project instructions stay out of the system prompt until the user has been asked", () => {
+  test("★ nothing the project says reaches the model until the user has been asked", () => {
     expect(trustFor("/repo", {})).toBe("untrusted")
-    expect(trustsProjectInstructions("/repo", {})).toBe(false)
+    expect(mayInstruct(trustFor("/repo", {}))).toBe(false)
   })
 
   test("first visit", () => {
@@ -86,22 +86,10 @@ describe("folder with no record", () => {
   })
 })
 
-describe("★ unsure means don't allow", () => {
-  test("while checking, not one word of the project's instruction files enters the system prompt", () => {
-    const config: Config = { folders: { "/repo": { trust: "checking" } } }
-    expect(trustFor("/repo", config)).toBe("checking")
-    // these few seconds are exactly when we've sent someone to read those files. Following
-    // them while still reading them makes this check worthless
-    expect(trustsProjectInstructions("/repo", config)).toBe(false)
-  })
-
-  test("same for untrusted", () => {
-    expect(trustsProjectInstructions("/repo", { folders: { "/repo": { trust: "untrusted" } } })).toBe(false)
-  })
-
-  test("★ concerns is a red-light state, not an allow", () => {
-    expect(trustsProjectInstructions("/repo", { folders: { "/repo": { trust: "concerns", concern: "README 有隐藏指令" } } })).toBe(false)
-  })
+// Those few seconds of checking are exactly when somebody is reading the files. That the session
+// goes by it is in host-session.test.ts
+test("★ unsure means don't allow", () => {
+  expect((["untrusted", "checking", "concerns", "trusted"] as const).filter(mayInstruct)).toEqual(["trusted"])
 })
 
 describe("persistence", () => {
@@ -153,12 +141,6 @@ describe("empty folder", () => {
 })
 
 describe("★ which paths untrusted closes", () => {
-  const untrusted: Config = { folders: { "/repo": { trust: "untrusted" } } }
-
-  test("project AGENTS.md / CLAUDE.md stay out of the system prompt", () => {
-    expect(trustsProjectInstructions("/repo", untrusted)).toBe(false)
-  })
-
   // the home-directory one is written by the user for themselves; it has nothing to do
   // with which repo they're standing in right now
   test("★ but the home-directory one still goes in — it's 'this repo' that's closed, not 'all instruction files'", () => {

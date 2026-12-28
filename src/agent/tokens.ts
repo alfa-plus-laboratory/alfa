@@ -32,13 +32,6 @@ export function contextTokens(tokens: Tokens | undefined, info?: Pick<ModelInfo,
   return info?.cacheInInput ? Math.max(input, cached) : input + cached
 }
 
-/** Usage ratio from 0 to 1, for the status line's progress bar. */
-export function usageRatio(tokens: Tokens | undefined, info: ModelInfo): number {
-  const budget = usable(info.limit)
-  if (budget === 0) return 0
-  return Math.min(1, contextTokens(tokens, info) / budget)
-}
-
 /**
  * Sum the usage of several steps — **for billing only, never for context usage**.
  *

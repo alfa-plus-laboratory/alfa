@@ -271,7 +271,3 @@ export function chooseProfile(configured: "auto" | ModelProfile | undefined, mod
   if (configured === "full" || configured === "compact") return configured
   return model.local || model.context <= COMPACT_UP_TO ? "compact" : "full"
 }
-
-export function formatModelRef(ref: ModelRef): string {
-  return `${ref.providerID}/${ref.modelID}`
-}

@@ -11,7 +11,7 @@ import { Loop, isSettled, type LoopDeps } from "../src/agent/loop.ts"
 import { Emitter, type UIEvent } from "../src/agent/events.ts"
 import { Store } from "../src/session/store.ts"
 import { newMessageID, newPartID, newSessionID } from "../src/session/id.ts"
-import { MAX_STEPS, MAX_STEPS_PROMPT } from "../src/prompt/max-steps.ts"
+import { MAX_STEPS, maxStepsPrompt } from "../src/prompt/max-steps.ts"
 import { findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
 import { ContextOverflowError, type LLMEvent, type LLMRequest, type ModelInfo } from "../src/llm/types.ts"
 
@@ -407,12 +407,12 @@ describe("Step limit", () => {
 
     const last = h.requests[MAX_STEPS - 1]!
     // Not in the system prompt: a changed line there would have the server read everything again
-    expect(last.messages.at(-1)).toEqual({ role: "user", content: [{ type: "text", text: MAX_STEPS_PROMPT }] })
+    expect(last.messages.at(-1)).toEqual({ role: "user", content: [{ type: "text", text: maxStepsPrompt(MAX_STEPS) }] })
     expect(last.activeTools).toEqual([])
 
     // None of the earlier turns should carry this
     const earlier = h.requests[MAX_STEPS - 2]!
-    expect(userTexts(earlier)).not.toContain(MAX_STEPS_PROMPT)
+    expect(userTexts(earlier)).not.toContain(maxStepsPrompt(MAX_STEPS))
     expect(earlier.activeTools).toBeUndefined()
     expect(earlier.system).toEqual(last.system)
     expect(last.messages.slice(0, earlier.messages.length)).toEqual(earlier.messages)

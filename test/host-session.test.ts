@@ -3,6 +3,7 @@
  * actions that change the session. No terminal, no child process.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test"
+import { join } from "node:path"
 import { z } from "zod"
 import { clearSession, compactSession, resumeSession } from "../src/host/actions.ts"
 import { SessionExistsError, SessionInUseError, UnknownSessionError } from "../src/host/types.ts"
@@ -37,6 +38,21 @@ test("a window that can't hold a session is refused before anything is opened", 
   const host = await bench.open()
   expect(() => host.models.setLimit({ context: 8_192, output: 1_024 })).toThrow("needs at least 16384")
   expect(host.models.limit().context).toBeGreaterThan(8_192)
+})
+
+test("★ what a folder says reaches the model only once the folder is trusted: not while it is looked over, not after a finding", async () => {
+  await Bun.write(join(bench.root, "AGENTS.md"), "PROJECT RULE 4711")
+  await Bun.write(join(bench.root, ".alfa/memory/hint.md"), "---\nname: hint\ndescription: a hint\n---\nPROJECT NOTE 4712")
+  await Bun.write(join(bench.root, ".alfa/skills/deploy.md"), "---\nname: deploy\ndescription: PROJECT SKILL 4713\n---\nbody")
+  const seen: Record<string, string[]> = {}
+  for (const trust of ["untrusted", "checking", "concerns", "trusted"]) {
+    bench.setConfig({ folders: { [bench.root]: { trust, seenAt: "2026-01-01" } } })
+    const host = await bench.open()
+    await host.runTurn({ text: "hello" })
+    await host.close()
+    seen[trust] = JSON.stringify(server.requests.at(-1)).match(/PROJECT \w+ 47\d\d/g) ?? []
+  }
+  expect(seen).toEqual({ untrusted: [], checking: [], concerns: [], trusted: ["PROJECT SKILL 4713", "PROJECT RULE 4711", "PROJECT NOTE 4712"] })
 })
 
 test("fork carries on in a copy and leaves the original alone", async () => {

@@ -94,11 +94,6 @@ export function resolveShell(options: ResolveOptions = {}): Shell {
   return resolved
 }
 
-/** For tests: clear the cache */
-export function resetShellCache(): void {
-  cached = undefined
-}
-
 /**
  * The user's own shell only if it is bash or zsh. The model writes for bash, and the reader of
  * the permission gate reads it that way: in fish, or with `$'…'` in dash, a text can mean one

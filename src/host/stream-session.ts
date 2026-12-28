@@ -91,10 +91,6 @@ export class SessionStream {
     })
   }
 
-  openCalls(): readonly ToolPart[] {
-    return [...this.running.values()]
-  }
-
   private tool(part: ToolPart): void {
     if (part.state.status === "pending") return
     this.flush()

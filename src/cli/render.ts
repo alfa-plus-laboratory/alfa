@@ -304,12 +304,6 @@ export class Renderer {
 
   // ───────────────────────────────────────────── primitives
 
-  /** Separator before a user prompt. */
-  banner(text: string): void {
-    this.newlineIfNeeded()
-    this.line(theme.dim(text))
-  }
-
   line(text: string): void {
     this.newlineIfNeeded()
     this.sink.write(redact(text) + "\n")

@@ -2,7 +2,7 @@
  * The plan: the tool, tidying up the list, windowing, and how it looks in the two views.
  */
 import { describe, expect, test } from "bun:test"
-import { planProgress, planRows, planWindow } from "../src/cli/plan.ts"
+import { planProgress, planRows } from "../src/cli/plan.ts"
 import { Renderer } from "../src/cli/render.ts"
 import { setColorEnabled } from "../src/cli/theme.ts"
 import { stripAnsi } from "../src/cli/width.ts"
@@ -136,26 +136,6 @@ describe("list rows", () => {
     ).toEqual({ done: 1, total: 3, active: "c" })
   })
 
-  test("★ when it doesn't fit, the window centers on the active item", () => {
-    const list: TodoItem[] = [
-      ...items("一", "二", "三"),
-      { text: "四", status: "active" },
-      ...items("五", "六"),
-    ]
-    const { shown, hidden } = planWindow(list, 3)
-    // keep one item above as an anchor, give the rest to what hasn't happened yet
-    expect(shown.map((one) => one.text)).toEqual(["三", "四", "五"])
-    expect(hidden).toBe(3)
-  })
-
-  test("shows everything when it fits", () => {
-    expect(planWindow(items("一", "二"), 5).shown).toHaveLength(2)
-    expect(planWindow(items("一", "二"), 5).hidden).toBe(0)
-  })
-
-  test("with no active item, starts from the top", () => {
-    expect(planWindow(items("一", "二", "三"), 2).shown.map((one) => one.text)).toEqual(["一", "二"])
-  })
 })
 
 // ─────────────────────────────────────────────────────── the two views

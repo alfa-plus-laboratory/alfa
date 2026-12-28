@@ -35,7 +35,7 @@ import { billedFromHistory, WARN_AT } from "../agent/tokens.ts"
 import { appendUserMessage, type Attachment } from "../agent/user-message.ts"
 import { loadAuth } from "../config/auth.ts"
 import { configPath, loadConfig, rememberAgentflow, rememberAutoCompact, rememberAutoOutsideReads, rememberCheck, rememberClassifierEnabled, rememberClassifierModel, rememberEffort, rememberPermission, rememberThinking, saveConfig, setDefaultModel, type Config, type LanguageConfig, type TrustState } from "../config/config.ts"
-import { folderConfig, isEmptyFolder, isFirstVisit, markTrust, needsTrustChoice, rememberFolder, trustFor } from "../config/folders.ts"
+import { folderConfig, isEmptyFolder, isFirstVisit, markTrust, mayInstruct, needsTrustChoice, rememberFolder, trustFor } from "../config/folders.ts"
 import { PRODUCT, programName } from "../env/program.ts"
 import { envNameInUse } from "../env/vars.ts"
 import { Extensions } from "../extension/api.ts"
@@ -443,7 +443,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    *   separate.
    */
   const visibleSkills = (): SkillSet =>
-    trust === "trusted" ? skills : { ...skills, skills: skills.skills.filter((one) => one.origin !== "project") }
+    mayInstruct(trust) ? skills : { ...skills, skills: skills.skills.filter((one) => one.origin !== "project") }
 
   /**
    * What one agent is sent in front of the conversation: system prompt and tools.
@@ -503,7 +503,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       temporary: access.scratch(),
       replyLanguage: language.reply,
       instructionBytes: contextLimits(target.info.limit).instructionBytes,
-      trustProject: trust === "trusted",
+      trustProject: mayInstruct(trust),
       ...(toolset.reach.declared.has("skill") ? { skills: visibleSkills() } : {}),
       // Only the connected ones: a tool of a server that is still starting can't be called
       mcpServers: [...new Set([
@@ -523,7 +523,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const assemble = (): Assembly => {
     const toolset = toolsetFor("main", model.info)
     return {
-      key: assemblyKey(), toolset, flow: agentflow, trusted: trust === "trusted",
+      key: assemblyKey(), toolset, flow: agentflow, trusted: mayInstruct(trust),
       system: systemFor("main", model, toolset), external: new Set(externalIDs()), told: new Map(),
     }
   }
@@ -565,7 +565,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    *   from here, so there is one check.
    */
   const projectMemory = (sessionID: string): { text: string; notes: number } | undefined => {
-    if (trust !== "trusted") return undefined
+    if (!mayInstruct(trust)) return undefined
     const set = discoverMemories(root, sessionID, profileOf(model.info) === "compact" ? contextLimits(model.info.limit).instructionBytes : undefined)
     return set.memos.length === 0 ? undefined : { text: renderMemories(set), notes: set.memos.length }
   }
@@ -591,7 +591,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     sandbox: access.sandboxActive,
     // A single file is open because a call just read it, which the model knows
     grants: access.list().filter((one) => one.directory),
-    untrusted: trust === "trusted" ? false : loadedIn === session.id ? "withdrawn" : hasProjectTexts() ? "not-loaded" : false,
+    untrusted: mayInstruct(trust) ? false : loadedIn === session.id ? "withdrawn" : hasProjectTexts() ? "not-loaded" : false,
     unattended, subagent,
   })
 
@@ -609,7 +609,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   /** For a compaction: it folds the notes that said these things. One entry may have several lines */
   const standingLines = (): string[] => [
     ...openingLines(sessionState(), profileOf(model.info)),
-    ...[...preview().told].flatMap(([what, text]) => what === "project" && trust !== "trusted" ? [] : [text]),
+    ...[...preview().told].flatMap(([what, text]) => what === "project" && !mayInstruct(trust) ? [] : [text]),
   ]
 
   /** What the program wrote into this session, oldest first */
@@ -677,7 +677,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     if (project === undefined || programTexts().some((text) => text.includes(project))) return
     sent!.told.delete("project")
     loadedIn = undefined
-    if (trust === "trusted") introduceProject(false)
+    if (mayInstruct(trust)) introduceProject(false)
   }
 
   /** A task's `model`. Read live: registry and model both change under /model and /setting */
@@ -1735,7 +1735,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     spec: () => model.spec,
     workspace: workspaceLabel(root, cwd),
     store, checkpoints, language, titleSession,
-    meter, measure, remeasure, settleContext,
+    meter, measure, settleContext,
     diagnostics: () => diagnostics.snapshot(),
     relief,
     compact: (history, request = {}) => {

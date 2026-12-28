@@ -112,8 +112,6 @@ export interface LoopDeps {
    * accuracy really matters, the block tells it to run git itself.
    */
   gitContext?(): string | undefined
-  /** The program's own notes in front of a new session's first message, before the other two */
-  opening?(sessionID: string): string[]
   /**
    * Make room in the history. Reasons: the next prompt is at compactAt or over
    * (agent/limits.ts), or the server just refused one as too long. "nothing" = there was

@@ -46,26 +46,6 @@ export function planRows(items: readonly TodoItem[], width: number): string[] {
 }
 
 /**
- * Which items to keep when they don't all fit.
- *
- * Open the window centered on **the item in progress**, not cut from the top: once the
- * list gets long its head is all checked-off history, while "which step are we on now,
- * and what's still ahead" is what needs to be seen. Keeping one done item above as an
- * anchor is enough.
- */
-export function planWindow(items: readonly TodoItem[], room: number): { shown: readonly TodoItem[]; hidden: number } {
-  if (room <= 0) return { shown: [], hidden: items.length }
-  if (items.length <= room) return { shown: items, hidden: 0 }
-  const at = items.findIndex((item) => item.status === "active")
-  // No item in progress (all done / not started): common sense says start from the top
-  const center = at === -1 ? 0 : at
-  // Keep one done item above as an anchor and give the rest to what follows — that's
-  // what hasn't happened yet
-  const from = Math.max(0, Math.min(center - 1, items.length - room))
-  return { shown: items.slice(from, from + room), hidden: items.length - room }
-}
-
-/**
  * What a todo call changed, for the transcript: the whole list the first time or when the
  * items themselves changed (added, removed, reworded, reordered), otherwise only the items
  * whose status moved.

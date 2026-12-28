@@ -81,14 +81,6 @@ export class TurnQueue {
     return "queued"
   }
 
-  /** Take back an item that hasn't started. False = it has, or it never was here */
-  cancel(id: string): boolean {
-    const at = this.pending.findIndex((item) => item.id === id)
-    if (at < 0) return false
-    this.pending.splice(at, 1)
-    return true
-  }
-
   wake(): void {
     if (this.running) this.woken = true
     else this.pump()

@@ -23,5 +23,3 @@ export const MAX_STEPS = 100
 export const maxStepsPrompt = (limit: number): string => note(
   `This turn has used all of its ${limit} steps, and no more tool calls will run in it. End it with a message: what is done, what is left unfinished and where you stopped, and the next step. The work can go on from there in the next turn.`,
 )
-
-export const MAX_STEPS_PROMPT = maxStepsPrompt(MAX_STEPS)

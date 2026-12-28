@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { loadAuth, maskKey, removeCredential, saveAuth, setCredential } from "../src/config/auth.ts"
-import { InvalidProviderTypeError, loadConfig, rememberAgentflow, rememberClassifierEnabled, rememberClassifierModel, rememberEffort, removeProvider, repairProviderType, saveConfig, setProvider } from "../src/config/config.ts"
+import { InvalidProviderTypeError, loadConfig, rememberAgentflow, rememberClassifierEnabled, rememberClassifierModel, rememberEffort, removeProvider, repairProviderType, saveConfig } from "../src/config/config.ts"
 import { FLOW_WINDOW } from "../src/agent/flow.ts"
 import { buildRegistry, defaultModelSpec, resolveProviders } from "../src/llm/setup.ts"
 import { performReset, resetScope } from "../src/cli/reset.ts"
@@ -190,7 +190,7 @@ describe("config file", () => {
   })
 
   test("★ no secrets ever land in config.json", () => {
-    setProvider("minimax", { type: "anthropic", baseURL: "https://x/v1" }, conf)
+    saveConfig({ providers: { minimax: { type: "anthropic", baseURL: "https://x/v1" } } }, conf)
     setCredential("minimax", { apiKey: "sk-super-secret-value" }, auth)
     expect(readFileSync(conf, "utf8")).not.toContain("sk-super-secret")
   })
