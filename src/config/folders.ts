@@ -52,7 +52,7 @@ export function folderConfig(root: string, config: Config): FolderConfig | undef
   return config.folders?.[folderKey(root)]
 }
 
-/** Has the opening card asked yet. See cli/folder-setup.ts */
+/** Has the opening card asked yet. See cli/trust.ts */
 export function isFirstVisit(root: string, config: Config): boolean {
   return folderConfig(root, config)?.seenAt === undefined
 }

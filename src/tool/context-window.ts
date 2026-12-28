@@ -24,7 +24,7 @@
  * ── Boundary ──
  * `src/tool` doesn't know about the loop, so
  * the report is not computed here: the shape is declared in types.ts, and the value is
- * injected by the CLI layer when it builds the ToolContext (see cli/main.ts).
+ * injected when the ToolContext is built (see host/session.ts).
  */
 import { z } from "zod"
 import type { ContextView, ToolDef } from "./types.ts"

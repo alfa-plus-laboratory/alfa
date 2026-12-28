@@ -224,7 +224,7 @@ describe("breakdown", () => {
 
   test("★ a subagent's report doesn't count as 'your messages' — under agentflow it's the biggest chunk", () => {
     // in the DB it looks exactly like what the user typed: role user, a text part. The
-    // only difference is a synthetic flag (see injectSynthetic in cli/main.ts)
+    // only difference is a synthetic flag (see injectSynthetic in host/session.ts)
     const report = (text: string) => message("user", { type: "text", text, synthetic: true })
     const long = "调查agent 交回来的一大段结论。".repeat(80)
 

@@ -63,7 +63,7 @@ const DEFAULT_TIMEOUT_MS = 120_000
 /**
  * Cap on a single request's timeout: 30 minutes.
  *
- * Same reason as MAX_TIMEOUT_MS in tool/bash.ts, and that one has already bitten in real
+ * Same reason as MAX_TIMEOUT in tool/bash.ts, and that one has already bitten in real
  * runs: a setTimeout delay above 2^31-1 ms doesn't error, it's **silently changed to 1 ms**
  * — so the request "times out" on the spot, and the reported cause points in completely
  * the wrong direction. The number here can be passed in by the caller, so it must be

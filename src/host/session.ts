@@ -188,8 +188,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   let autoCompact = config.autoCompact !== false
   /**
    * This folder's trust state. **Mutable** — the "take a look first" path flips it
-   * mid-session, and so does `/trust`. For who reads it, see the trustProject star in
-   * buildSystemParts.
+   * mid-session, and so does `/trust`. Read by assemble() and holds() below.
    */
   let trust: TrustState = options.trust ?? trustFor(root, config)
   let trustConcern = options.trust ? undefined : folderConfig(root, config)?.concern

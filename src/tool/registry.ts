@@ -1,9 +1,8 @@
 /**
  * Tool registry.
  *
- * Deliberately kept pure: **no** conversion to AI SDK shapes here. The plan originally put
- * toAiSdkTools() in this file, but that would make src/tool depend on "ai", which clashes
- * with the boundary "the tool layer doesn't know the SDK". The conversion lives in
+ * Deliberately kept pure: **no** conversion to AI SDK shapes here. In this file it
+ * would make src/tool depend on "ai", which clashes with the boundary "the tool layer doesn't know the SDK". The conversion lives in
  * src/llm/adapt-tools.ts — the LLM layer knows both sides, so it is the only place that
  * should carry the translation job.
  */
