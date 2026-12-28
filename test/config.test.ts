@@ -288,6 +288,7 @@ describe("config file", () => {
     for (const [wrong, why] of [
       [["Bash"], /must be an object/], [{ denied: ["Bash"] }, /no "denied"/], [{ deny: "Bash" }, /list of strings/],
       [{ deny: ["Bash(rm *"] }, /is not a rule/], [{ deny: ["Edit()"] }, /nothing between/], [{ deny: ["mcp__mail(send)"] }, /no pattern/],
+      [{ deny: ["Reed(.env)"] }, /called Reed\. Did you mean Read\?$/], [{ deny: ["Execute(rm *)"] }, /called Execute\.$/],
     ] as const) {
       writeFileSync(conf, JSON.stringify({ permissions: wrong }))
       expect(() => loadConfig(conf)).toThrow(why)

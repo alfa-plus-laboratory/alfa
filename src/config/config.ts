@@ -501,7 +501,7 @@ export function loadConfig(path = configPath()): Config {
   }
   if (source["permissions"] !== undefined) {
     const rules = checkRules(source["permissions"])
-    if (typeof rules === "string") throw new Error(`${path}: "permissions" ${rules}.`)
+    if (typeof rules === "string") throw new Error(`${path}: "permissions" ${rules}${/[.?]$/.test(rules) ? "" : "."}`)
     config.permissions = rules
   }
   const misplaced = misplacedRules(source)
