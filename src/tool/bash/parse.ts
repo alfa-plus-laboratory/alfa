@@ -11,17 +11,19 @@
  * Where the grammar isn't followed (`((…))`, quotes inside `${…}`, coproc), complete is
  * false. ⚠ Guessing there instead would break the first promise without any error.
  *
- * dash agrees with bash in the part read here. What zsh reads differently stops the reader:
- * glob qualifiers and `=(…)` by their parenthesis, `if true { rm x }` by the brace among the
- * arguments, `>! file` by the exclamation mark. env/shell.ts gives commands to no other shell.
+ * dash agrees with bash in the part read here. zsh, the login shell of macOS, runs the user's
+ * commands there, so the promises hold for it too (env/shell.ts gives them to no other shell).
+ * Where the two part, neither reading is taken: glob qualifiers and `=(…)` stop the reader by
+ * their parenthesis, `if true { rm x }` by the brace among the arguments, `>! file` by the
+ * exclamation mark; `$~HOME`, `$HOME:h`, `$HOME[1]`, `$é` and `=ls` are hidden parts.
  */
 
 export type Part =
   | { text: string }
-  /** `$NAME` or `${NAME}` */
-  | { variable: string }
+  /** `$NAME` or `${NAME}`. `bare` = without quotes, so it may become several words, or none */
+  | { variable: string; bare?: true }
   /** Whatever the shell puts here can't be told from the text */
-  | { hidden: string }
+  | { hidden: string; bare?: true }
 
 export interface Word {
   raw: string
@@ -52,7 +54,12 @@ export interface ShellCommand {
   redirects: Redirect[]
   /** Runs inside `$(…)`, backquotes, `<(…)` or an unquoted here-document */
   nested: boolean
+  /** Reads what the command in front of it writes */
+  piped?: true
 }
+
+/** `for name in words`. It holds for the commands from the one with this number on */
+export interface Loop { name: string; words: Word[]; from: number }
 
 export type Form =
   | "substitution" | "process-substitution" | "heredoc" | "pipe" | "background" | "group" | "function"
@@ -63,6 +70,7 @@ export type Stop = "quote" | "escape" | "parenthesis" | "syntax"
 
 export interface Parsed {
   commands: ShellCommand[]
+  loops: Loop[]
   forms: Set<Form>
   complete: boolean
   stop?: Stop
@@ -88,7 +96,7 @@ const JOINABLE = /^(?:if|then|elif|else|fi|while|until|do|done|for|select|case|e
 interface Heredoc { delimiter: string; quoted: boolean; stripTabs: boolean }
 
 export function parseShell(text: string): Parsed {
-  const parsed: Parsed = { commands: [], forms: new Set(), complete: true }
+  const parsed: Parsed = { commands: [], loops: [], forms: new Set(), complete: true }
   const reader = new Reader(text, parsed, 0, 0)
   try {
     reader.list("end")
@@ -141,6 +149,8 @@ class Reader {
       }
       if (ch === "&" && !this.src.startsWith("&>", this.at)) {
         if (this.src[this.at + 1] === "&") this.at += 2
+        // zsh: `&!` is one sign, so `&!x` runs x and not `!x`
+        else if (/^&![^ \t\n]/.test(this.src.slice(this.at, this.at + 3))) throw new Unreadable("syntax")
         else { this.at++; this.out.forms.add("background") }
         afterBlock = false
         continue
@@ -175,7 +185,7 @@ class Reader {
         continue
       }
       const keyword = this.keyword()
-      if (keyword === undefined || (piped && keyword === "time")) { this.simple(); piped = false; continue }
+      if (keyword === undefined || (piped && keyword === "time")) { this.simple(piped); piped = false; continue }
       afterBlock = piped = false
       this.at += keyword.length
       if (keyword !== "!" && keyword !== "time") this.out.forms.add(keyword === "{" || keyword === "}" ? "group" : "control")
@@ -281,7 +291,8 @@ class Reader {
   private loopHeader(): void {
     this.blanks()
     if (this.src[this.at] === "(") throw new Unreadable("syntax")
-    this.word()
+    const loop: Loop = { name: this.word().text, words: [], from: this.out.commands.length }
+    this.out.loops.push(loop)
     this.skipLines()
     if (!/^in(?=[ \t\n;&|<>()]|$)/.test(this.src.slice(this.at, this.at + 3))) return
     this.at += 2
@@ -290,7 +301,7 @@ class Reader {
       const ch = this.src[this.at]
       if (ch === undefined) throw new Unreadable("syntax")
       if (ch === ";" || ch === "\n") return
-      this.word()
+      loop.words.push(this.word())
     }
   }
 
@@ -324,9 +335,9 @@ class Reader {
     this.at++
   }
 
-  private simple(): void {
+  private simple(piped: boolean): void {
     const from = this.at
-    const command: ShellCommand = { raw: "", assignments: [], words: [], redirects: [], nested: this.nested > 0 }
+    const command: ShellCommand = { raw: "", assignments: [], words: [], redirects: [], nested: this.nested > 0, ...(piped ? { piped } : {}) }
     // Before the commands inside its own substitutions, so the order is the one on screen
     this.out.commands.push(command)
     let end = from
@@ -347,6 +358,8 @@ class Reader {
       if (redirect) { command.redirects.push(redirect); end = this.at; command.raw = this.src.slice(from, end); continue }
       const word = this.word()
       if (word.raw === "{" || word.raw === "}") throw new Unreadable("syntax")
+      // zsh: `{ls}` is a group, and a name in front of `=` may have any letter
+      if (command.words.length === 0 && (word.raw.startsWith("{") || /^[^=]*[^\x00-\x7f][^=]*=/.test(word.raw))) throw new Unreadable("syntax")
       if (command.words.length === 0 && ASSIGNMENT.test(word.raw)) command.assignments.push(word)
       else command.words.push(word)
       end = this.at
@@ -374,6 +387,8 @@ class Reader {
   }
 
   private redirect(): Redirect | undefined {
+    // zsh: `<1-9>` is a wildcard
+    if (/^<\d*-\d*>/.test(this.src.slice(this.at, this.at + 24))) throw new Unreadable("syntax")
     const match = /^(?:\d+|\{[A-Za-z_][A-Za-z0-9_]*\})?(<<<|<<-|<<|<>|<&|>>|>&|>\||[<>](?!\())|^(&>>|&>)/.exec(this.src.slice(this.at, this.at + 64))
     const op = match?.[1] || match?.[2]
     if (!match || !op) return undefined
@@ -404,6 +419,8 @@ class Reader {
       if (last && "text" in last) last.text += text
       else parts.push({ text })
     }
+    // zsh: `=ls` is the path of ls
+    if (/^=[^= \t\n;&|<>()]/.test(this.src.slice(from, from + 2))) { parts.push({ hidden: "=" }); this.at++ }
     for (;;) {
       const ch = this.src[this.at]
       if (ch === undefined) break
@@ -438,16 +455,19 @@ class Reader {
         continue
       }
       if (ch === '"') { quoted = true; add(""); this.doubleQuotes(parts); continue }
-      if (ch === "`") { parts.push({ hidden: this.backquotes(false) }); continue }
+      if (ch === "`") { parts.push({ hidden: this.backquotes(false), bare: true }); continue }
       if (ch === "$") {
         const next = this.src[this.at + 1]
         if (next === "'") { quoted = true; parts.push({ hidden: this.ansiQuotes() }); continue }
-        if (next === '"') { this.at++; continue }
+        // Translated by bash, a dollar sign and a string for zsh
+        if (next === '"') { this.at++; parts.push({ hidden: "" }); continue }
         this.dollar(parts, false)
         continue
       }
       if (ch === "*" || ch === "?" || ch === "[") glob = true
       if (ch === "{") brace = true
+      // zsh: ends a group even without a blank in front
+      if (ch === "}" && !brace && this.at > from && /^}(?:$|[ \t\n;&|<>()\\])/.test(this.src.slice(this.at, this.at + 2))) throw new Unreadable("syntax")
       add(ch)
       this.at++
     }
@@ -463,13 +483,14 @@ class Reader {
     if (plain !== raw && (/[<>]/.test(this.src[this.at] ?? "") || JOINABLE.test(plain))) throw new Unreadable("syntax")
     return {
       raw, parts, quoted,
-      // The command `[` is no pattern
-      glob: glob && raw !== "[",
+      // The commands `[` and `[[` are no patterns
+      glob: glob && raw !== "[" && raw !== "[[",
       text: parts.map((part) => ("text" in part ? part.text : "variable" in part ? `$${part.variable}` : part.hidden)).join(""),
       literal: parts.every((part) => "text" in part),
       // The shell also looks for `~` in arguments that look like an assignment
       ...(/^[A-Za-z_][A-Za-z0-9_]*\+?=(?:.*:)?~/s.test(plain) ? { tilde: "other" as const } : {}),
-      ...(plain.startsWith("~") ? { tilde: plain === "~" || plain.startsWith("~/") ? "home" as const : "other" as const } : {}),
+      // zsh doesn't mind empty quotes in front
+      ...(/^(?:""|'')*~/.test(plain) ? { tilde: plain === "~" || plain.startsWith("~/") ? "home" as const : "other" as const } : {}),
     }
   }
 
@@ -538,7 +559,7 @@ class Reader {
 
   /** `$name`, `${…}`, `$(…)`, `$((…))`, or a plain dollar sign */
   private dollar(parts: Part[], quoted: boolean): void {
-    const from = this.at
+    const from = this.at, bare = quoted ? {} : { bare: true as const }
     const next = this.src[this.at + 1]
     if (this.src.startsWith("\\\n", this.at + 1)) throw new Unreadable("syntax")
     if (next === "(") {
@@ -546,12 +567,24 @@ class Reader {
       this.out.forms.add("substitution")
       this.at += 2
       this.inside()
-      parts.push({ hidden: this.src.slice(from, this.at) })
+      parts.push({ hidden: this.src.slice(from, this.at), ...bare })
       return
     }
     if (next === "[") throw new Unreadable("syntax")
     if (next === "{") { this.parameter(parts, quoted); return }
+    // zsh: `$~name` looks for files called like that, `$=name` splits, `$+name` asks if it is set
+    if (next !== undefined && "~=^+".includes(next)) {
+      parts.push({ hidden: `$${next}` })
+      this.at += 2
+      return
+    }
     const name = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])/.exec(this.src.slice(this.at + 1, this.at + 256))?.[0]
+    // zsh: a letter of any alphabet belongs to a name, so `$é.env` is `.env`
+    if (this.src.charCodeAt(this.at + 1 + (name?.length ?? 0)) > 0x7f) {
+      parts.push({ hidden: `$${name ?? ""}` })
+      this.at += 1 + (name?.length ?? 0)
+      return
+    }
     if (name === undefined) {
       const last = parts[parts.length - 1]
       if (last && "text" in last) last.text += "$"
@@ -559,8 +592,9 @@ class Reader {
       this.at++
       return
     }
-    parts.push({ variable: name })
     this.at += 1 + name.length
+    // zsh: `$HOME:h` is the folder above it, `$path[1]` one element
+    parts.push(/^(?:\[|:[A-Za-z&#])/.test(this.src.slice(this.at, this.at + 2)) ? { hidden: `$${name}` } : { variable: name, ...bare })
   }
 
   /**
@@ -583,8 +617,8 @@ class Reader {
       this.at++
     }
     const body = this.src.slice(from + 2, this.at - 1)
-    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(body)) parts.push({ variable: body })
-    else parts.push({ hidden: this.src.slice(from, this.at) })
+    const bare = quoted ? {} : { bare: true as const }
+    parts.push(/^[A-Za-z_][A-Za-z0-9_]*$/.test(body) ? { variable: body, ...bare } : { hidden: this.src.slice(from, this.at), ...bare })
   }
 
   private arithmetic(): void {

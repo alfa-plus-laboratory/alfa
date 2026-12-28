@@ -1,12 +1,12 @@
 /**
- * The reader of shell commands against a real bash: whatever bash runs, the reader must have
- * found, or it must have said that it can't read the text. The commands are generated and
- * none is executed (see helpers/shell-corpus.ts).
+ * The reader of shell commands against a real bash and a real zsh: whatever they run, the
+ * reader must have found, or it must have said that it can't read the text. The commands are
+ * generated and none is executed (see helpers/shell-corpus.ts).
  */
 import { describe, expect, test } from "bun:test"
 import { parseShell, type ShellCommand } from "../src/tool/bash/parse.ts"
-import { scan } from "../src/tool/bash/scan.ts"
-import { corpus, runInBash } from "./helpers/shell-corpus.ts"
+import { INDIRECT_EXEC, scan } from "../src/tool/bash/scan.ts"
+import { corpus, runInBash, runInZsh } from "./helpers/shell-corpus.ts"
 
 /** Could these words have become these arguments? A word that isn't literal can be none or many */
 function explains(command: ShellCommand, argv: string[]): boolean {
@@ -20,16 +20,32 @@ function explains(command: ShellCommand, argv: string[]): boolean {
   return from(0, 0)
 }
 
-/** What bash ran and the reader didn't mention */
-async function missed(texts: string[]) {
-  const ran = await runInBash(texts)
+/**
+ * zsh runs `repeat 2 rm x` and `- rm x` itself, and shows a file for a redirect without a
+ * command. After a name that came out empty, the next word is the command. The words are all
+ * there, and none of it passes without a question.
+ */
+function explainsInZsh(command: ShellCommand, argv: string[]): boolean {
+  const name = command.words[0]?.text
+  if (name === undefined) return argv.length === 1 && ["cat", "more"].includes(argv[0]!)
+  if (explains(command, argv) || (argv[0] === "time" && explains(command, argv.slice(1)))) return true
+  if (name !== "time" && !INDIRECT_EXEC.has(name) && command.words[0]!.literal) return false
+  // `repeat 2 > file` is a redirect without a command, too
+  if (argv.length === 1 && ["cat", "more"].includes(argv[0]!)) return true
+  const plain = [argv[0]!.replace(/^-(?=.)/, ""), ...argv.slice(1)]
+  return command.words.some((_, at) => at > 0 && explains({ ...command, words: command.words.slice(at) }, plain))
+}
+
+/** What the shell ran and the reader didn't mention */
+async function missed(texts: string[], shell: "bash" | "zsh" = "bash") {
+  const ran = shell === "bash" ? await runInBash(texts) : await runInZsh(texts, zsh!), explained = shell === "bash" ? explains : explainsInZsh
   let commands = 0, read = 0
   const misses = texts.flatMap((text, index) => {
     const parsed = parseShell(text)
     if (!parsed.complete) return []
     read++
     commands += ran[index]!.length
-    return ran[index]!.filter((argv) => !parsed.commands.some((each) => explains(each, argv))).map((argv) => ({ text, argv }))
+    return ran[index]!.filter((argv) => !parsed.commands.some((each) => explained(each, argv))).map((argv) => ({ text, argv }))
   })
   return { misses, commands, read }
 }
@@ -40,6 +56,26 @@ const modern = (() => {
   if (!bash) return false
   return Number(Bun.spawnSync([bash, "-c", "echo $BASH_VERSINFO"]).stdout.toString()) >= 5
 })()
+
+/** Every Mac has it. ALFA_TEST_ZSH points at one that isn't installed */
+const zsh = process.platform === "win32" ? undefined : process.env["ALFA_TEST_ZSH"] ?? Bun.which("zsh") ?? undefined
+
+describe.skipIf(!zsh)("every command that zsh runs is found", () => {
+  test("in generated texts", async () => {
+    const { misses, read, commands } = await missed([1, 2, 3].flatMap((seed) => corpus(seed * 1_000, 400)), "zsh")
+    expect(misses.slice(0, 5)).toEqual([])
+    expect(read).toBeGreaterThan(400)
+    expect(commands).toBeGreaterThan(800)
+  }, 60_000)
+
+  test("in what only zsh reads that way", async () => {
+    const texts = [
+      "c1 $~HOME/a", "c1 $=HOME", "c1 \"$HOME:h/a\"", "c1 $HOME[1]", "c1 $+HOME", "c1 =zsh", "c1 \"\"~/a", "c1 $\"a\"", "c1 $é.env", "c1 \"$HOMEé\"", "c1 a &!rm y", "é=1 rm y", "{rm y}", "c1 a}", "repeat 1 rm y", "- rm y", "noglob rm y",
+      "c1 <1-3>", "if true { rm y }", "if [[ a ]] rm y", "for x (a b) rm y", "foreach x (a b); rm y; end", "{ c1 } always { rm y }", "c1 *(.)", "c1 =(rm y)", "c1 >! o1; rm y", "c1 a &| rm y", "() { rm y }",
+    ]
+    expect((await missed(texts, "zsh")).misses).toEqual([])
+  }, 20_000)
+})
 
 describe.skipIf(!modern)("every command that bash runs is found", () => {
   test("in generated texts", async () => {

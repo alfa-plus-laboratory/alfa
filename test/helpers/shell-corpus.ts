@@ -3,6 +3,7 @@
  * command that isn't a builtin ends in command_not_found_handle, which writes down its
  * arguments. What bash ran can then be compared with what alfa's reader said it would run.
  */
+import { spawn } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -24,6 +25,9 @@ const SOUP = [
   "<", ">", ">>", "2>&1", "&>", "<<", "<<-", "<<<", "<<E\n", "<<'E'\n", "\nE\n", "E", "<<\\E\n", "\\\n", "\\'", '\\"', "\\`", "\\$", "\\c",
   " if ", " then ", " else ", " elif ", " fi", " while ", " until ", " do ", " done", " for x in ", " case ", " in ", " esac", ";;", "a) ", "function f ", "f() ", "time ", "coproc ",
   "c1", "c2 a", "c3 b c", "f1", " c4 ", " rm x ", "echo ", "x", ",", "..", "-p", "\r", "é",
+  // Only zsh reads something into these
+  "$~", "$=x", "$^x", "$+", "$#x", " =", ":h", "$x:h", "$x[1]", "${~x}", "${(e)x}", ">!", "&!", "&|", ";|", "*(.)", "<1-3>",
+  " repeat 2 ", " foreach x (a b) ", " end ", " - ", " noglob ", " nocorrect ", " always ", "() ",
 ]
 
 const pick = <T>(next: () => number, from: readonly T[]): T => from[Math.floor(next() * from.length)]!
@@ -49,6 +53,7 @@ function script(next: () => number, depth = 0): string {
         () => (depth < 3 && chance(0.4) ? pick(next, [(inner: string) => `"$(${inner})"`, (inner: string) => `$(${inner})`])(deeper()) : "$x"),
         () => (depth < 3 && chance(0.3) ? `\`${deeper().replace(/[\\`$]/g, "\\$&")}\`` : "$1"),
         () => `$'${pick(next, ["a", "\\'", "\\n", "\\x41", "\\101", ";", "\\\\", "#", "\\u00e9"])}'`,
+        () => pick(next, ["$~x", "$=x", "$+x", "$x:h", "$x[1]", "$#x", "=c1", "a=~", "a==c1"]),
         () => pick(next, ["$?", "$x", "${x}", "${#x}", "${x:-y}", "${x#a}", "${x[0]}", "$((1+2))", "$((x*(2+1)))", "*.none", "?z", "[ab]c", "{a,b}", "~", "~/x", "~nobody"]),
       ])()
     } while (chance(0.25))
@@ -127,6 +132,36 @@ export async function runInBash(texts: readonly string[], options: { bash?: stri
       // After some unterminated texts bash 5.2 runs leftovers of its own memory
       ran[Number(index)]?.push(argv)
     }
+    return ran
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/** The same for zsh. One process each: it can't end a text that runs away by itself */
+export async function runInZsh(texts: readonly string[], zsh: string): Promise<string[][][]> {
+  const dir = mkdtempSync(join(tmpdir(), "alfa-zsh-"))
+  const prelude = `command_not_found_handler() { print -rn -- "$0"$'\\x10'"\${(pj:\\x10:)@}"$'\\x11' >&9; [[ $1 != f1 ]]; }; exec 9>&1 >/dev/null; x=a; eval "$TEXT"; wait`
+  const ran: string[][][] = texts.map(() => [])
+  try {
+    let at = 0
+    await Promise.all(Array.from({ length: 16 }, async () => {
+      while (at < texts.length) {
+        const index = at++, child = spawn(zsh, ["-f", "-c", prelude], {
+          cwd: dir, env: { TEXT: texts[index]!, PATH: "/nonexistent", HOME: "/home-of-nobody", LC_ALL: "C.UTF-8" },
+          stdio: ["ignore", "pipe", "ignore"], detached: true,
+        })
+        const chunks: Buffer[] = []
+        child.stdout.on("data", (chunk) => chunks.push(chunk))
+        // With everything it started: a loop in the background would hold the pipe for ever
+        const end = () => { try { process.kill(-child.pid!, "SIGKILL") } catch { /* all gone */ } }
+        const timer = setTimeout(end, 1_000)
+        child.once("exit", end)
+        await new Promise((resolve) => child.once("close", resolve))
+        clearTimeout(timer)
+        ran[index] = Buffer.concat(chunks).toString().split("\x11").slice(0, -1).map((line) => line.split("\x10").slice(1))
+      }
+    }))
     return ran
   } finally {
     rmSync(dir, { recursive: true, force: true })
