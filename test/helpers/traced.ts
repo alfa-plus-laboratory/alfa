@@ -328,8 +328,9 @@ async function worker(work: Work): Promise<Report> {
   }
   let index = 0
   const path = process.env["PATH"]!
-  for (const { line, shell } of chosen(work)) {
-    const file = files[shell]
+  for (const { line, shell: wanted } of chosen(work)) {
+    // Without zsh, bash also takes the lines that were zsh's turn
+    const shell = wanted === "zsh" && line.shell ? (files.zsh ? "zsh" : "bash") : wanted, file = files[shell]
     if (!file) continue
     if ((performance.now() - started) / 1000 > work.seconds) { report.problems.push({ line, shell, as: "looks", exit: null, started: [], problems: [{ what: "ends", detail: "the time was up before all lines were tried" }] }); break }
     report.tried++
