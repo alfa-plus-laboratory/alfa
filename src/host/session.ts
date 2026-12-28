@@ -383,7 +383,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     onChange: () => liveChanged?.(),
   })
 
-  const messages = createMessages({ store, emitter, session, cwd, busy, reachable, subagents, inbox, trust, closing: () => closing })
+  const messages = createMessages({
+    store, emitter, session, cwd, busy, reachable, subagents, inbox, trust, notice, closing: () => closing,
+    mode: () => ({ mode: gate.permissionMode, dontAsk: gate.dontAsk }),
+  })
 
   /**
    * Data sources for `/jobs` and `/agents`. **Separate**, not one.

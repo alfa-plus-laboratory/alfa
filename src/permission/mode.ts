@@ -102,6 +102,23 @@ export interface ModeChoice {
   dontAsk: boolean
 }
 
+/** From the one that lets the least run. In plan nothing is changed at all */
+const LADDER: readonly PermissionMode[] = ["plan", "confirm", "default", "acceptEdits", "auto", "bypass"]
+
+/**
+ * May a message from another session set off work in this one? ★ Not from a session that may do
+ * less itself: what its user keeps it from doing it would have done here.
+ *
+ * @param from Its mode as `modeName` gives it, "" if it is not known
+ */
+export function maySetOff(from: string, to: ModeChoice): boolean {
+  const sender = parseMode(from)
+  return sender !== undefined && !sender.dontAsk && sender.mode !== "plan" && LADDER.indexOf(sender.mode) >= LADDER.indexOf(to.mode)
+}
+
+/** As `parseMode` takes it */
+export const modeName = ({ mode, dontAsk }: ModeChoice): string => (dontAsk ? "dontAsk" : mode)
+
 /** undefined = no such name */
 export function fromWireMode(name: string): ModeChoice | undefined {
   if (!(WIRE_MODES as readonly string[]).includes(name)) return undefined
