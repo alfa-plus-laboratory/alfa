@@ -9,9 +9,8 @@
  *    control. The strategy: normalize everything to LF for matching, and expand back to
  *    **the file's original style** when writing. In a file that mixes both, a changed part
  *    leaves the other lines as they were (keepLineEndings); a file written whole gets one.
- * 3. **Non-UTF-8** — see decodeWithBomStrict. A caller that **changes one part and writes
- *    back the whole file** (edit) must use the strict one, otherwise every invalid byte in
- *    the file gets replaced with U+FFFD on the way back.
+ * 3. **Non-UTF-8** — see decodeWithBomStrict: such a file is refused by everything that
+ *    writes it back.
  */
 
 export const BOM = "﻿"
@@ -31,50 +30,23 @@ export function bomJoin(text: string, bom: string): string {
   return text.startsWith(BOM) ? text : bom + text
 }
 
-/**
- * Decode file bytes in a way that keeps the BOM visible. **Lenient** — invalid bytes
- * become U+FFFD.
- *
- * Only for uses like "compute a diff of the old content for a human to look at" (the write
- * tool: it overwrites the whole file, and writes back nothing it failed to understand).
- * Anything that will **write the decoded result back to the file** uses the strict one
- * below, no exceptions.
- */
-export function decodeWithBom(bytes: Uint8Array): BomSplit {
-  return bomSplit(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes))
-}
-
-/** The file is not valid UTF-8. Thrown when edit refuses to go any further */
 export class NotUtf8Error extends Error {
   constructor(display: string) {
     super(
-      `${display} is not valid UTF-8, so edit cannot safely modify it. ` +
-        `Editing decodes the whole file, replaces in text, and writes the whole file back — ` +
-        `every byte it could not decode would be replaced with U+FFFD, including on lines this edit does not touch. ` +
-        `Do not retry this edit. Tell the user the file's encoding needs converting first (e.g. iconv), or use a shell command that works on bytes.`,
+      `Nothing changed: ${display} is not valid UTF-8, and writing it back would destroy every character that could not be read, also in lines this change does not touch. ` +
+        `Do not try edit or write again. Change it with a command that knows its encoding, such as python3 with encoding="gbk" or "latin-1", or tell the user that it has to be converted first.`,
     )
     this.name = "NotUtf8Error"
   }
 }
 
 /**
- * Strict decoding: throws if it isn't valid UTF-8.
+ * Decode a file that will be written back; throws if it isn't valid UTF-8.
  *
- * ★ Why edit must use this ──
- *   edit's shape is "decode the whole file → replace within the string → write the whole
- *   file back". Lenient decoding turns every invalid byte into U+FFFD, and on write-back
- *   they are stored as the bytes of U+FFFD — **the original bytes are gone for good**.
- *   What's more:
- *
- *   - `fs/binary.ts` counts bytes ≥0x80 as printable, so Latin-1 / Shift-JIS / GBK files
- *     pass read and the freshness check, and the model sees nothing wrong at all;
- *   - the destroyed bytes are often **on lines the edit never touched**;
- *   - the approval diff is computed from the **decoded** text, so that damage is
- *     **invisible** on the approval screen.
- *
- *   All three together = an edit that looks perfectly normal quietly corrupting another
- *   part of the file. So this fails closed: better to refuse the edit than to guess the
- *   user's encoding.
+ * ★ Never lenient, for write as little as for edit. Decoded leniently, every invalid byte
+ *   becomes U+FFFD and is stored as that. fs/binary.ts lets Latin-1, Shift-JIS and GBK
+ *   through, so the model read replacement characters without knowing; it copies them back
+ *   with the rest of the file, and the diff for approval shows them on both sides.
  */
 export function decodeWithBomStrict(bytes: Uint8Array, display: string): BomSplit {
   let text: string

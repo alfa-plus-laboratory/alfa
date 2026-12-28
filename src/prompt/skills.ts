@@ -431,27 +431,31 @@ function placeholders(input: SkillInput & { libraryDir?: string }): Record<strin
   }
 }
 
-/** Tiny YAML subset: `key: value`, only between the leading `---` pair. Enough, no deps */
+/**
+ * Tiny YAML subset: `key: value`, only between the leading `---` pair. Enough, no deps.
+ *
+ * Indented lines belong to the key above them, whatever the way to write a long text
+ * (`>`, `|`, or just going on): read line by line, one skill in ten of the ready-made ones had
+ * the description ">". They become one line, because that is what the catalogue shows.
+ */
 function frontmatter(text: string): { fields: Record<string, string>; body: string } {
   const normalized = text.replaceAll("\r\n", "\n")
   if (!normalized.startsWith("---\n")) return { fields: {}, body: normalized.trim() }
   const end = normalized.indexOf("\n---", 3)
   if (end < 0) return { fields: {}, body: normalized.trim() }
-  const head = normalized.slice(4, end)
-  const fields: Record<string, string> = {}
-  for (const line of head.split("\n")) {
-    const at = line.indexOf(":")
-    if (at <= 0) continue
-    const key = line.slice(0, at).trim()
-    let value = line.slice(at + 1).trim()
-    if (
-      (value.startsWith('"') && value.endsWith('"') && value.length > 1) ||
-      (value.startsWith("'") && value.endsWith("'") && value.length > 1)
-    ) {
-      value = value.slice(1, -1)
+  const parts = new Map<string, string[]>()
+  let current: string[] | undefined
+  for (const line of normalized.slice(4, end).split("\n")) {
+    const at = line.indexOf(":"), item = /^\s*- +(.*)/.exec(line)?.[1]
+    if (item !== undefined || /^\s/.test(line)) {
+      const more = (item ?? line).trim()
+      if (more) current?.push(item !== undefined && current.length > 0 ? `, ${more}` : ` ${more}`)
+    } else if (at > 0) {
+      const value = line.slice(at + 1).trim()
+      parts.set(line.slice(0, at).trim(), current = /^(?:[>|][-+\d]*)?$/.test(value) ? [] : [value])
     }
-    if (key.length > 0) fields[key] = value
   }
+  const fields = Object.fromEntries([...parts].map(([key, lines]) => [key, lines.join("").trim().replace(/^(["'])(.*)\1$/s, "$2")]))
   const rest = normalized.slice(end + 4)
   return { fields, body: rest.replace(/^\n+/, "").trim() }
 }

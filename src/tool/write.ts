@@ -19,7 +19,7 @@ import { describeChange, renderDiffPreview } from "./edit/diff.ts"
 import {
   bomJoin,
   convertToLineEnding,
-  decodeWithBom,
+  decodeWithBomStrict,
   detectLineEnding,
   normalizeLineEndings,
 } from "./edit/line-ending.ts"
@@ -62,7 +62,7 @@ export const WriteTool: ToolDef<Args> = {
       if (exists) assertFresh(ctx.sessionID, path, args.filePath, "write")
 
       const bytes = exists ? new Uint8Array(await Bun.file(path).arrayBuffer()) : undefined
-      const source = bytes ? decodeWithBom(bytes) : { text: "", bom: "" }
+      const source = bytes ? decodeWithBomStrict(bytes, args.filePath) : { text: "", bom: "" }
 
       // An existing file keeps its line-ending style; a new file follows its own content
       const ending = exists ? detectLineEnding(source.text) : detectLineEnding(args.content)

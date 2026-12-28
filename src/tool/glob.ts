@@ -11,6 +11,7 @@ import { z } from "zod"
 import { statSync } from "node:fs"
 import { isAbsolute, join, relative } from "node:path"
 import { authorizePath } from "../fs/guard.ts"
+import { pathGlob } from "../fs/glob.ts"
 import { DEPENDENCY_DIRS, walk } from "../fs/walk.ts"
 import { resultTokens } from "./fit.ts"
 import { displayed } from "./grep.ts"
@@ -51,19 +52,22 @@ export const GlobTool: ToolDef<Args> = {
 
     // An absolute pattern inside the folder means the same as a relative one
     const pattern = (isAbsolute(args.pattern) ? relative(folder, args.pattern) : args.pattern).replaceAll("\\", "/").replace(/^\.\//, "")
-    const glob = new Bun.Glob(pattern)
+    const glob = pathGlob(pattern)
     const enter = DEPENDENCY_DIRS.filter((name) => pattern.includes(name))
-    const find = async (ignored: boolean) => {
-      const found: Array<{ path: string; mtime: number }> = []
-      for await (const path of walk(folder, { ignored, enter, signal: ctx.abortSignal })) {
-        if (!glob.match(path)) continue
-        try { found.push({ path, mtime: statSync(join(folder, path)).mtimeMs }) } catch { /* gone in the meantime */ }
-      }
-      return found
+    const found: Array<{ path: string; mtime: number }> = [], ignored: string[] = []
+    const take = (path: string) => {
+      if (!glob.match(path)) return
+      try { found.push({ path, mtime: statSync(join(folder, path)).mtimeMs }) } catch { /* gone in the meantime */ }
     }
-    let found = await find(false)
+    const options = { enter, signal: ctx.abortSignal }
+    for await (const path of walk(folder, { ...options, into: glob.into, onIgnored: (path, isFolder) => ignored.push(isFolder ? `${path}/` : path) })) take(path)
     const excluded = found.length === 0
-    if (excluded) found = await find(true)
+    if (excluded) {
+      for (const path of ignored) {
+        if (!path.endsWith("/")) take(path)
+        else for await (const below of walk(join(folder, path), { ...options, ignored: true, into: (each) => glob.into(path + each) })) take(path + below)
+      }
+    }
     if (ctx.abortSignal.aborted) throw new Error("Search interrupted")
 
     if (found.length === 0) {

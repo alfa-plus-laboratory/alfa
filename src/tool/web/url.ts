@@ -53,7 +53,8 @@ const ALLOWED_SCHEMES = new Set(["http:", "https:"])
  *
  * A bare domain (`example.com`) gets https:// prepended: both the model and the user
  * write it that way, and answering "Invalid URL" to make them guess which prefix to add
- * is pure friction.
+ * is pure friction. A development server (`localhost:3000`) gets http://, since those seldom
+ * have a certificate.
  */
 export function parseUrl(raw: string): URL {
   const trimmed = raw.trim()
@@ -61,7 +62,12 @@ export function parseUrl(raw: string): URL {
 
   let url: URL
   try {
-    url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`)
+    // `localhost:3000` has the form of a scheme too
+    if (/^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(trimmed)) url = new URL(trimmed)
+    else {
+      const port = /^[^/?#]*:(\d+)(?=[/?#]|$)/.exec(trimmed)?.[1], plain = new URL(`http://${trimmed}`)
+      url = (port ? port.endsWith("443") : classifyHostname(plain.hostname) === undefined) ? new URL(`https://${trimmed}`) : plain
+    }
   } catch {
     throw new Error(`Not a usable URL: ${JSON.stringify(trimmed)}`)
   }

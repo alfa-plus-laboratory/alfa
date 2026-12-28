@@ -212,10 +212,10 @@ export class PermissionGate {
   }
 
   /** May a search show this file without asking? See ToolContext.mayRead */
-  mayRead(path: string): boolean {
-    const verdict = this.rules.file(path, "read")
+  mayRead(path: string, real?: string): boolean {
+    const verdict = this.rules.file(path, "read", real)
     if (verdict) return verdict.action === "allow"
-    return !isSecretPath(path, this.root)
+    return !isSecretPath(path, this.root, real)
   }
 
   // ─────────────────────────────────────────── the decision

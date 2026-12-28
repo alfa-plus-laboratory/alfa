@@ -198,6 +198,8 @@ export const zh: Catalog = {
   // ─────────────────────────────────────────── Background jobs
   jobStarted: (id: string, command: string) => `${id} 已在后台启动 —— ${command}`,
   jobEnded: (id: string, how: string) => `${id} 结束了 —— ${how}`,
+  jobStopped: (id: string) => `${id} 已停止`,
+  modeKeepsRunning: (mode: string, names: string) => `仍在运行：${names}。之后的操作按 ${mode} 处理。`,
   jobExitKilled: (signal: string) => `已被 ${signal} 终止`,
   jobExitCode: (code: string) => `退出码 ${code}`,
   agentStarted: (id: string, task: string) => `${id} —— 子 agent 正在处理：${task}`,

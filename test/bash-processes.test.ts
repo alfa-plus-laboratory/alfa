@@ -139,8 +139,7 @@ describe("the end of a command, in words", () => {
 
   test("killed by a signal, or never started", async () => {
     expect(last((await bash("kill -9 $$")).output)).toMatch(/^\[killed by SIGKILL, /)
-    const gone = await failure(bash("true", { workdir: "nowhere" })).catch(() => bash("true", { workdir: "nowhere" }).then((result) => result.output))
-    expect(gone).toMatch(/It did not run|Could not start|no such|not exist|not found/i)
+    expect(await failure(bash("true", { workdir: "nowhere" }))).toStartWith("Nothing ran: there is no folder nowhere.")
   })
 
   test("colours, progress bars and backspaces are gone", async () => {

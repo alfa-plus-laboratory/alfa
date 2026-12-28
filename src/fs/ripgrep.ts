@@ -16,9 +16,12 @@
  *   would tell, one search at a time, what is in them.
  */
 import { readEnv } from "../env/vars.ts"
-import { readFileSync, statSync } from "node:fs"
+import { statSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { delay } from "../util/delay.ts"
+import { pauses } from "../util/pause.ts"
 import { isBinaryPath } from "./binary.ts"
+import { pathGlob } from "./glob.ts"
 import { DEPENDENCY_DIRS, walk } from "./walk.ts"
 
 export interface Match {
@@ -36,6 +39,10 @@ export interface GrepResult {
   /** Left out because `skip` said so. At most MAX_NAMED of them; skippedCount counts all */
   skipped: string[]
   skippedCount: number
+  /** How many files `include`, .gitignore and `skip` left to search. Not counted to the end when truncated */
+  files: number
+  /** .gitignore excludes all of them; they were searched because there was nothing else */
+  excluded?: boolean
   /** What else kept the search from being complete, in words for the model */
   incomplete?: string
   engine: "ripgrep" | "fallback"
@@ -52,6 +59,8 @@ export interface GrepOptions {
   lineChars?: number
   /** Whether a file (relative to cwd) is left out */
   skip?(path: string): boolean
+  /** Also what .gitignore excludes */
+  ignored?: boolean
   signal?: AbortSignal
 }
 
@@ -63,6 +72,10 @@ const FALLBACK_MAX_FILE_BYTES = 5 * 1024 * 1024
 const MAX_NAMED = 10
 /** Long enough for any project; what takes longer is a search of a whole disk */
 const TIME_LIMIT_MS = 30_000
+/** With more matches than fit, how long the names of the files left out may still take */
+const NAMING_MS = 250
+/** Files the fallback reads at a time */
+const READ_AT_ONCE = 64
 
 export class InvalidPatternError extends Error {
   constructor(pattern: string, detail: string) {
@@ -73,15 +86,6 @@ export class InvalidPatternError extends Error {
 
 export function escapePattern(text: string): string {
   return text.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&")
-}
-
-/**
- * ripgrep takes a name without a slash at any depth, Bun.Glob only at the top. ripgrep's
- * way wins; it is also what the model expects.
- */
-export function normalizeIncludeGlob(include: string): string {
-  const pattern = include.replace(/^\.\//, "")
-  return pattern.includes("/") ? pattern : `**/${pattern}`
 }
 
 let rgPath: string | null | undefined
@@ -100,7 +104,11 @@ export function __resetRipgrepCacheForTest(): void {
 
 export async function grep(options: GrepOptions): Promise<GrepResult> {
   const rg = ripgrepPath()
-  return (rg ? await grepWithRipgrep(rg, options) : undefined) ?? grepFallback(options)
+  const search = async (options: GrepOptions) => (rg ? await grepWithRipgrep(rg, options) : undefined) ?? grepFallback(options)
+  const result = await search(options)
+  if (result.files > 0 || result.skippedCount > 0 || options.file || options.ignored) return result
+  const other = await search({ ...options, ignored: true })
+  return other.files > 0 || other.skippedCount > 0 ? { ...other, excluded: true } : result
 }
 
 // ────────────────────────────────────────────── ripgrep
@@ -110,76 +118,101 @@ async function grepWithRipgrep(rg: string, options: GrepOptions): Promise<GrepRe
   const common = [
     "--no-config", // or RIPGREP_CONFIG_PATH of the user changes what is found
     "--hidden", // .github and the like are part of a project
-    "--no-require-git", "--no-ignore-global", "--no-ignore-dot",
+    ...(options.ignored ? ["--no-ignore"] : ["--no-require-git", "--no-ignore-global", "--no-ignore-dot"]),
     ...[".git", ...DEPENDENCY_DIRS].map((name) => `--glob=!${name}`),
   ]
   // ⚠ Not as --glob: a positive glob overrides .gitignore, and `*.log` would then search
   //   every ignored log. A type narrows without overriding, but knows only file names, so
   //   a pattern with a folder in it is checked on the results alone
-  const include = options.include === undefined ? undefined : new Bun.Glob(normalizeIncludeGlob(options.include))
-  const name = options.include?.replace(/^(?:\.\/)?\*\*\//, "")
-  if (name && !name.includes("/")) common.push(`--type-add=alfainclude:${name}`, "--type=alfainclude")
+  const include = options.include === undefined || options.file ? undefined : pathGlob(options.include, { anyDepth: true })
+  if (include?.names) common.push(...include.names.map((name) => `--type-add=alfainclude:${name}`), "--type=alfainclude")
+  const wanted = (path: string) => include === undefined || include.names !== undefined || include.match(path)
+  // Matches come file by file
+  let last: string | undefined, out = false
+  const leftOut = (path: string): boolean => {
+    if (path !== last) [last, out] = [path, !wanted(path) || options.skip?.(path) === true]
+    return out
+  }
 
   const signal = AbortSignal.any([AbortSignal.timeout(TIME_LIMIT_MS), ...(options.signal ? [options.signal] : [])])
-  const target = options.file ? [`./${options.file}`] : ["."]
-  // Sorted, so that the same search gives the same lines when there are too many of them
-  const search = Bun.spawn([rg, ...common, "--json", "--crlf", "--no-messages", "--sort=path", "--engine=auto", "--", options.pattern, ...target], {
-    cwd: options.cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", signal,
-  })
-  const stderr = new Response(search.stderr).text()
-  const leftOut = options.file ? Promise.resolve(emptySkips()) : ripgrepSkips(rg, common, include, options, signal)
-
-  const matches: Match[] = []
-  let truncated = false, tooLong = false
-  for await (const event of textLines(search.stdout)) {
-    if (event === undefined) { tooLong = true; continue }
-    const match = parseRipgrepLine(event, options.lineChars ?? DEFAULT_LINE_CHARS)
-    if (!match || options.skip?.(match.path) || (include && !options.file && !include.match(match.path))) continue
-    if (matches.length >= options.limit) {
-      truncated = true
-      search.kill()
-      break
+  const search = async (order: string[]) => {
+    const target = options.file ? `./${options.file}` : "."
+    const child = Bun.spawn([rg, ...common, "--json", "--crlf", "--no-messages", ...order, "--engine=auto", "--", options.pattern, target], {
+      cwd: options.cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", signal,
+    })
+    const stderr = new Response(child.stderr).text()
+    const matches: Match[] = []
+    let truncated = false, tooLong = false
+    for await (const event of textLines(child.stdout)) {
+      if (event === undefined) { tooLong = true; continue }
+      // Before it is parsed: with a folder in `include`, nearly all of them are about other files
+      const early = /^\{"type":"match","data":\{"path":\{"text":"([^"\\]+)"/.exec(event)?.[1]
+      if (early !== undefined && leftOut(normalizeRelative(early))) continue
+      const match = parseRipgrepLine(event, options.lineChars ?? DEFAULT_LINE_CHARS)
+      if (!match || leftOut(match.path)) continue
+      if (matches.length >= options.limit) {
+        truncated = true
+        child.kill()
+        break
+      }
+      matches.push(match)
     }
-    matches.push(match)
+    return { matches, truncated, tooLong, code: await child.exited, message: (await stderr).trim() }
   }
-  const code = await search.exited
-  const skips = await leftOut
+
+  const listing = options.file ? undefined : ripgrepFiles(rg, common, wanted, options, signal)
+  // Sorted, so that the same search gives the same lines when there are too many of them.
+  // ripgrep sorts with one thread, ten times slower, so it does only when that is so
+  let found = await search([])
+  if (found.truncated && !options.file && !signal.aborted) found = await search(["--sort=path"])
+  const { truncated, code, message } = found
+  const files = await listing?.done(truncated) ?? { skipped: [], skippedCount: 0, files: 1 }
   if (options.signal?.aborted) throw new Error("Search interrupted")
   const timedOut = signal.aborted
   // 0 = matches, 1 = none, 2 = an error, with or without matches from the other files
   if (code === 2 && !truncated && !timedOut) {
-    const message = (await stderr).trim()
     if (/regex parse error|error parsing regex|PCRE2: error compiling/i.test(message)) {
       throw new InvalidPatternError(options.pattern, message.split("\n").at(-1)!.replace(/^error: /, ""))
     }
     if (/unrecognized flag|unexpected argument|invalid value/i.test(message)) return undefined
   }
-  const incomplete = timedOut ? timeNote() : code === 2 ? "some files could not be read" : tooLong ? "some matches are in lines too long to show" : undefined
-  return { matches, truncated, ...skips, ...(incomplete ? { incomplete } : {}), engine: "ripgrep" }
+  const incomplete = timedOut ? timeNote() : code === 2 ? "some files could not be read" : found.tooLong ? "some matches are in lines too long to show" : undefined
+  return { matches: found.matches.toSorted((a, b) => byPath(a.path, b.path)), truncated, ...files, ...(incomplete ? { incomplete } : {}), engine: "ripgrep" }
 }
 
-type Skips = Pick<GrepResult, "skipped" | "skippedCount">
-const emptySkips = (): Skips => ({ skipped: [], skippedCount: 0 })
-
-function noteSkip(skips: Skips, path: string): void {
-  skips.skippedCount++
-  if (skips.skipped.length < MAX_NAMED) skips.skipped.push(path)
+/** Folder by folder, as a sorted walk comes by them */
+function byPath(a: string, b: string): number {
+  const one = a.replaceAll("/", "\0"), other = b.replaceAll("/", "\0")
+  return one < other ? -1 : one > other ? 1 : 0
 }
 
-async function ripgrepSkips(rg: string, common: string[], include: Bun.Glob | undefined, options: GrepOptions, signal: AbortSignal): Promise<Skips> {
-  const skips = emptySkips()
-  if (!options.skip) return skips
-  const list = Bun.spawn([rg, ...common, "--files", "--no-messages", "--sort=path", "--", "."], { cwd: options.cwd, stdin: "ignore", stdout: "pipe", stderr: "ignore", signal })
-  for await (const line of textLines(list.stdout)) {
-    const path = normalizeRelative(line ?? "")
-    if (path && (!include || include.match(path)) && options.skip(path)) noteSkip(skips, path)
+type Files = Pick<GrepResult, "skipped" | "skippedCount" | "files">
+
+/** Which files the search is about, and which of them it must leave out */
+function ripgrepFiles(rg: string, common: string[], wanted: (path: string) => boolean, options: GrepOptions, signal: AbortSignal): { done(hurry: boolean): Promise<Files> } {
+  const list = Bun.spawn([rg, ...common, "--files", "--no-messages", "--", "."], { cwd: options.cwd, stdin: "ignore", stdout: "pipe", stderr: "ignore", signal })
+  const skipped: string[] = []
+  let files = 0
+  const read = (async () => {
+    for await (const line of textLines(list.stdout)) {
+      const path = normalizeRelative(line ?? "")
+      if (!path || !wanted(path)) continue
+      if (options.skip?.(path)) skipped.push(path)
+      else files++
+    }
+  })()
+  return {
+    async done(hurry) {
+      await (hurry ? Promise.race([read, delay(NAMING_MS)]) : read)
+      list.kill()
+      return { skipped: skipped.toSorted(byPath).slice(0, MAX_NAMED), skippedCount: skipped.length, files }
+    },
   }
-  return skips
 }
 
 /** Lines of a stream. undefined = one that was too long to keep */
 async function* textLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string | undefined> {
-  const decoder = new TextDecoder()
+  const decoder = new TextDecoder(), pause = pauses()
   let held: string[] = [], size = 0
   const finish = (): string | undefined => {
     const line = size > MAX_EVENT_CHARS ? undefined : held.join("")
@@ -197,6 +230,7 @@ async function* textLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<st
       for (const part of parts.slice(0, -1)) {
         hold(part)
         yield finish()
+        if (pause.due()) await pause.take()
       }
       hold(parts.at(-1)!)
     }
@@ -221,7 +255,7 @@ function parseRipgrepLine(raw: string, lineChars: number): Match | undefined {
 }
 
 function normalizeRelative(path: string): string {
-  return path.replaceAll("\\", "/").replace(/^\.\//, "").replace(/^\//, "")
+  return path.replaceAll("\\", "/").replace(/^\.?\//, "")
 }
 
 /** The part of a long line around the match; its start alone may not even show why it matched */
@@ -238,47 +272,60 @@ function timeNote(): string {
 // ────────────────────────────────────────────── the same in TypeScript
 
 export async function grepFallback(options: GrepOptions): Promise<GrepResult> {
-  const regex = toRegExp(options.pattern)
-  const include = options.include === undefined || options.file ? undefined : new Bun.Glob(normalizeIncludeGlob(options.include))
-  const matches: Match[] = [], skips = emptySkips(), started = performance.now()
-  let truncated = false, large = 0, slow = false
-  let paused = started
-  for await (const file of options.file ? [options.file] : walk(options.cwd, { signal: options.signal })) {
-    if (options.signal?.aborted) throw new Error("Search interrupted")
-    if (include && !include.match(file)) continue
-    if (options.skip?.(file)) { noteSkip(skips, file); continue }
-    // The rest of the walk only collects the names above
-    if (truncated || slow) continue
-    const now = performance.now()
-    if (now - started > TIME_LIMIT_MS) { slow = true; continue }
-    if (now - paused > 50) {
-      await new Promise((done) => setImmediate(done))
-      paused = performance.now()
+  const { cwd, limit, signal } = options
+  const regex = toRegExp(options.pattern), anywhere = overLines(regex)
+  const include = options.include === undefined || options.file ? undefined : pathGlob(options.include, { anyDepth: true })
+  const matches: Match[] = [], skipped: string[] = [], started = performance.now(), pause = pauses()
+  let truncated = false, large = 0, slow = false, files = 0, batch: string[] = []
+
+  /** ★ Many at a time: one after the other, and split into lines, a large repository took twenty seconds */
+  const search = async (): Promise<void> => {
+    const texts = await Promise.all(batch.map((file) => Bun.file(resolve(cwd, file)).slice(0, FALLBACK_MAX_FILE_BYTES + 1).text().catch(() => "")))
+    for (const [i, file] of batch.entries()) {
+      if (truncated) break
+      if (pause.due()) await pause.take()
+      const text = texts[i]!
+      // Three bytes at most for one unit of a string
+      if (text.length * 3 > FALLBACK_MAX_FILE_BYTES && statSync(resolve(cwd, file), { throwIfNoEntry: false })?.size! > FALLBACK_MAX_FILE_BYTES) { large++; continue }
+      if (anywhere && !anywhere.test(text)) continue
+      if (text.includes("\u0000")) continue // a binary file the extension check didn't catch
+      for (const [at, raw] of (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n").entries()) {
+        const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw, hit = regex.exec(line)
+        if (!hit) continue
+        if (matches.length >= limit) { truncated = true; break }
+        matches.push({ path: normalizeRelative(file), line: at + 1, text: clipLine(line, () => hit.index, options.lineChars ?? DEFAULT_LINE_CHARS) })
+      }
     }
-    const absolute = resolve(options.cwd, file)
-    if (isBinaryPath(absolute)) continue
-    let content: string
-    try {
-      if (statSync(absolute).size > FALLBACK_MAX_FILE_BYTES) { large++; continue }
-      content = readFileSync(absolute, "utf8")
-    } catch {
+    batch = []
+  }
+
+  let fullSince: number | undefined
+  for await (const file of options.file ? [options.file] : walk(cwd, { signal, ignored: options.ignored, into: include?.into })) {
+    if (signal?.aborted) break
+    if (include && !include.match(file)) continue
+    if (options.skip?.(file)) { skipped.push(file); continue }
+    files++
+    // The rest of the walk only collects the names above
+    if (truncated || slow) {
+      if (performance.now() - (fullSince ??= performance.now()) > NAMING_MS) break
       continue
     }
-    if (content.includes("\u0000")) continue // a binary file the extension check didn't catch
-    if (content.endsWith("\n")) content = content.slice(0, -1)
-
-    let line = 0
-    for (const raw of content.split("\n")) {
-      line++
-      const text = raw.endsWith("\r") ? raw.slice(0, -1) : raw
-      const hit = regex.exec(text)
-      if (!hit) continue
-      if (matches.length >= options.limit) { truncated = true; break }
-      matches.push({ path: normalizeRelative(file), line, text: clipLine(text, () => hit.index, options.lineChars ?? DEFAULT_LINE_CHARS) })
-    }
+    if (performance.now() - started > TIME_LIMIT_MS) { slow = true; continue }
+    if (!isBinaryPath(file)) batch.push(file)
+    if (batch.length >= READ_AT_ONCE) await search()
   }
+  if (signal?.aborted) throw new Error("Search interrupted")
+  await search()
   const incomplete = slow ? timeNote() : large > 0 ? `${large} file${large === 1 ? " is" : "s are"} larger than ${FALLBACK_MAX_FILE_BYTES / 1024 / 1024} MB` : undefined
-  return { matches, truncated, ...skips, ...(incomplete ? { incomplete } : {}), engine: "fallback" }
+  return { matches, truncated, skipped: skipped.slice(0, MAX_NAMED), skippedCount: skipped.length, files, ...(incomplete ? { incomplete } : {}), engine: "fallback" }
+}
+
+/**
+ * The same expression for a whole text at once: where it doesn't match, no line does. undefined
+ * = that can't be said, because what must not stand next to a match may stand in the next line
+ */
+function overLines(regex: RegExp): RegExp | undefined {
+  return /\(\?<?!/.test(regex.source) ? undefined : new RegExp(regex.source, [...new Set(`${regex.flags}m`)].join(""))
 }
 
 const POSIX_CLASSES: Record<string, string> = {

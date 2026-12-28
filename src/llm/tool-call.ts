@@ -12,7 +12,8 @@
  * Knows nothing of the SDK, so the main loop can run a call it found in a text the same way.
  */
 import { createHash } from "node:crypto"
-import { z, type ZodError } from "zod"
+import type { ZodError } from "zod"
+import { inlineRefs, toolSchema } from "../tool/schema.ts"
 import type { ToolContext, ToolDef } from "../tool/types.ts"
 import { isRecord } from "../util/record.ts"
 
@@ -209,21 +210,16 @@ const ARGUMENT_ALIASES: Record<string, readonly string[]> = {
   content: ["contents", "text", "filetext", "code"],
 }
 
-const schemas = new WeakMap<ToolDef<any>, Schema | null>()
+const schemas = new WeakMap<ToolDef<any>, Schema>()
 
-export function schemaOf(def: ToolDef<any>): Schema | undefined {
-  if (isRecord(def.rawSchema)) return def.rawSchema
+export function schemaOf(def: ToolDef<any>): Schema {
   let schema = schemas.get(def)
-  if (schema === undefined) {
-    // A schema with a transform in it has no JSON form
-    try { schema = z.toJSONSchema(def.parameters, { io: "input" }) as Schema } catch { schema = null }
-    schemas.set(def, schema)
-  }
-  return schema ?? undefined
+  if (!schema) schemas.set(def, (schema = inlineRefs(isRecord(def.rawSchema) ? def.rawSchema : toolSchema(def.parameters))))
+  return schema
 }
 
-export function coerceArguments(input: Record<string, unknown>, schema: Schema | undefined): Record<string, unknown> {
-  const fixed = schema ? coerce(input, schema) : input
+export function coerceArguments(input: Record<string, unknown>, schema: Schema): Record<string, unknown> {
+  const fixed = coerce(input, schema)
   return isRecord(fixed) ? fixed : input
 }
 
@@ -313,8 +309,9 @@ export function explainBadCall(call: { tool: string; text: string }, tools: read
     return parsed.cut ? cutOffCall(name, call.text.length) : `${name}: the arguments are not valid JSON: ${parsed.problem}. Nothing ran; send the call again with the JSON corrected.`
   }
   const def = tools.find((one) => one.id === name)!
-  const checked = def.parameters.safeParse(coerceArguments(parsed.value, schemaOf(def)))
-  return `${name}: ${checked.success ? "the call could not be read. Nothing ran; send it again." : complaints(checked.error)}`
+  const given = coerceArguments(parsed.value, schemaOf(def))
+  const checked = def.parameters.safeParse(given)
+  return checked.success ? `${name}: the call could not be read. Nothing ran; send it again.` : invalidArguments(def, checked.error, given)
 }
 
 /** ⚠ Without the arguments: repeating a long broken call back to the model fills the window with it */
@@ -325,14 +322,33 @@ export function cutOffCall(tool: string, length: number): string {
   return `${tool}: this call was cut off after about ${length} characters, so it did NOT run and nothing changed. ${advice}`
 }
 
-function complaints(error: ZodError): string {
+/**
+ * What is wrong with the arguments, for the model.
+ *
+ * ★ The value is looked up in what was sent: zod leaves it out of its issues, and "missing"
+ *   about an argument that is there has the same call sent again.
+ */
+export function invalidArguments(def: ToolDef<any>, error: ZodError, input: unknown): string {
+  const { properties } = schemaOf(def), known = isRecord(properties) ? Object.keys(properties) : []
+  const others = isRecord(input) ? Object.keys(input).filter((key) => !known.includes(key)) : []
   const parts = error.issues.slice(0, 4).map((issue) => {
-    const where = issue.path.length > 0 ? issue.path.join(".") : "(root)"
-    return issue.code === "invalid_type" && issue.input === undefined
-      ? `${where} is required`
-      : `${where}: ${issue.message}`
+    const field = issue.path.join(".") || "arguments"
+    const value = issue.path.reduce<unknown>((at, key) => (at !== null && typeof at === "object" ? (at as Record<PropertyKey, unknown>)[key] : undefined), input)
+    if (value === undefined) return `${field} is missing${issue.path.length === 1 && others.length > 0 ? ` (you sent ${others.slice(0, 4).join(", ")})` : ""}`
+    if (issue.code === "invalid_type") return `${field} must be ${EXPECTED[issue.expected] ?? issue.expected}, not ${valueName(value)}`
+    if (issue.code === "invalid_value") return `${field} must be one of ${issue.values.map(String).join(", ")}, not ${valueName(value)}`
+    return `${field}: ${issue.message}`
   })
-  return `invalid arguments — ${parts.join("; ")}. Nothing ran; call it again with all required arguments.`
+  return `${def.id} did not run: ${parts.join("; ")}. Send the call again with that corrected.`
+}
+
+const EXPECTED: Record<string, string> = { string: "a string", number: "a number", int: "a whole number", boolean: "true or false", array: "a list", object: "an object", record: "an object" }
+
+function valueName(value: unknown): string {
+  if (Array.isArray(value)) return "a list"
+  if (isRecord(value)) return "an object"
+  const text = JSON.stringify(value) ?? String(value)
+  return text.length > 40 ? `${text.slice(0, 40)}…` : text
 }
 
 /**
@@ -348,7 +364,7 @@ export async function runTool(
   const given = def.rawSchema !== undefined && isRecord(input) ? coerceArguments(input, schemaOf(def)) : input
   let parsed = def.parameters.safeParse(given)
   if (!parsed.success && isRecord(input)) parsed = def.parameters.safeParse(coerceArguments(input, schemaOf(def)))
-  if (!parsed.success) throw new Error(`${def.id}: ${complaints(parsed.error)}`)
+  if (!parsed.success) throw new Error(invalidArguments(def, parsed.error, input))
 
   const ctx = makeContext()
   // The SDK still executes calls it had buffered when the step was given up. Nothing

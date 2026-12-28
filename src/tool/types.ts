@@ -253,8 +253,10 @@ export interface ToolContext {
    * it may hold secrets. For tools that go through many files, which skip such a file and name
    * it: one `.env` used to be enough to refuse a whole search. Not wired = only the built-in
    * list of secret names decides.
+   *
+   * @param real Where the file really is, if the tool knows: finding out takes longer than the rest
    */
-  mayRead?(path: string): boolean
+  mayRead?(path: string, real?: string): boolean
   /**
    * To be called with the absolute path right before a tool changes a file, so the change can
    * be undone (see session/checkpoint.ts). Not wired = nothing keeps copies on this path.
@@ -372,7 +374,8 @@ export interface ToolDef<Args = unknown> {
   keep?: "start" | "end"
   /**
    * Belongs into the tool list itself, also where the tools of its server only stand behind
-   * more_tools. An MCP server says so with `_meta: {"anthropic/alwaysLoad": true}`.
+   * more_tools; in a small window as long as there is room for it (tool/toolset.ts). An MCP
+   * server says so with `_meta: {"anthropic/alwaysLoad": true}`.
    */
   alwaysLoad?: boolean
   /**

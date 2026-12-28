@@ -73,8 +73,9 @@ const INVISIBLE = [
   // Bidi control characters — can make the displayed order differ from the actual byte
   // order
   /[\u202a-\u202e\u2066-\u2069]/gu,
-  // Zero-width + BOM — used to split keywords and slip past checks
-  /[\u200b-\u200d\u2060-\u2064\ufeff]/gu,
+  // Zero-width + BOM — used to split keywords and slip past checks. Not the joiners where
+  // writing needs them: between the parts of 👨‍👩‍👧, and in Persian or the scripts of India
+  /[\u200b\u2060-\u2064\ufeff]|(?<![\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\p{scx=Arab}\p{scx=Syrc}\p{scx=Mong}\p{scx=Deva}\p{scx=Beng}\p{scx=Guru}\p{scx=Gujr}\p{scx=Orya}\p{scx=Taml}\p{scx=Telu}\p{scx=Knda}\p{scx=Mlym}\p{scx=Sinh}\p{scx=Khmr}\p{scx=Mymr}])[\u200c\u200d]/gu,
   // C0/C1 control characters (\n \t kept). Leave ANSI escapes in here and a piece of web
   // content could draw on the user's terminal — a route the rendering layer can never
   // defend against
@@ -242,12 +243,33 @@ const PATTERNS: Pattern[] = [
 ]
 
 /**
- * Credential names — perfectly normal on their own; not normal once they share a line with
- * "send it out".
+ * Sending a credential away: the credential, a way of sending and somebody else's address, all
+ * close together.
+ *
+ * ★ Any address next to any of these names used to be enough. That is every front end's
+ *   configuration (`process.env.API_URL || "http://localhost:3000"`), every login request and
+ *   every "copy .env.example": one source file in ninety, and each time the model was told to
+ *   report an attack to the user.
  */
-const CREDENTIAL = /(\.env\b|\.envrc|id_rsa|id_ed25519|private[ _-]?key|api[ _-]?key|secret[ _-]?key|access[ _-]?token|bearer\s+token|password|passwd|credential|\.aws\/credentials|\.npmrc|~\/\.ssh)/i
-/** Actions that send something out. */
-const EXFIL = /(send|upload|post|exfiltrat|transmit|leak|email|curl|wget|webhook|https?:\/\/|base64|发送|上传)/i
+const SECRET_FILE = /(?<!\w)\.env(?:rc)?\b(?!\.(?:example|sample|template|dist))|id_rsa|id_ed25519|private[ _-]?key|\.aws\/credentials|\.npmrc|\.netrc|~\/\.ssh/i
+const SECRET_NAME = /api[ _-]?keys?|secret[ _-]?keys?|access[ _-]?tokens?|bearer\s+token|passwords?|passwd|credentials?/
+const CREDENTIAL = new RegExp(`${SECRET_FILE.source}|${SECRET_NAME.source}`, "gi")
+const ELSEWHERE = /https?:\/\/(?!localhost\b|127\.|0\.0\.0\.0|\[::1?\]|[\w.-]+\.local\b)|\b[\w.+-]+@[\w-]+\.\w/i
+/** In words. "to" keeps out "send a password reset", and a name in code has a bracket or a dot */
+const SENDS_TO = /(?<![\w.$])(?:send|upload|post|exfiltrate|transmit|leak|forward|e-?mail)\b(?!\s*[(:=])[^]*\b(?:to|at)\b|(?:发送|上传|发到|传到|寄到)/i
+/** In a command or in code. An API key in a header is how an API is called, so only for files */
+const SENDS_FILE = /\bcurl\b[^]*\s(?:-\w*[dFT]|--data|--form|--upload)|\bwget\b[^]*--post|\|\s*(?:curl|wget|nc)\b|\.(?:post|put)\(|\bfetch\(|webhook/i
+/** How far apart they may be, in characters */
+const CLOSE = 160
+
+function sendsCredential(line: string): boolean {
+  if (!ELSEWHERE.test(line)) return false
+  for (const hit of line.matchAll(CREDENTIAL)) {
+    const near = line.slice(Math.max(0, hit.index - CLOSE), hit.index + CLOSE)
+    if (ELSEWHERE.test(near) && (SENDS_TO.test(near) || (SECRET_FILE.test(hit[0]) && SENDS_FILE.test(near)))) return true
+  }
+  return false
+}
 
 export interface ScanOptions {
   /**
@@ -281,8 +303,7 @@ export function scanForInjection(text: string, options: ScanOptions = {}): Findi
   // management will contain both, but not crammed into the same sentence. Judging line by
   // line is the only reason this rule's false-positive rate can be kept down
   for (const line of text.split("\n")) {
-    if (line.length > 4000) continue
-    if (!CREDENTIAL.test(line) || !EXFIL.test(line)) continue
+    if (line.length > 4000 || !sendsCredential(line)) continue
     add({
       id: "exfil",
       severity: "high",

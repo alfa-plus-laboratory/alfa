@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { builtinSkills } from "../src/prompt/builtin-skills.ts"
-import { discoverSkills, skillCatalogue, MAX_SKILLS, SKILLS_DIR, type BuiltinSkill } from "../src/prompt/skills.ts"
+import { discoverSkills, parseSkill, skillCatalogue, MAX_SKILLS, SKILLS_DIR, type BuiltinSkill } from "../src/prompt/skills.ts"
 import { SkillTool } from "../src/tool/skill.ts"
 import { createToolContext } from "../src/tool/context.ts"
 import type { SkillSet } from "../src/prompt/skills.ts"
@@ -98,6 +98,18 @@ describe("discovery", () => {
     const set = discoverSkills({ root: dir, program: "alfa" })
     expect(set.skills).toHaveLength(0)
     expect(set.problems[0]?.why).toContain("needs a description")
+  })
+
+  // The catalogue showed ">" for these, so such a skill was never opened
+  test.each([
+    ["folded", "description: >\n  Makes a video.\n  Use it for clips.\n"],
+    ["folded, stripped", "description: >-\n    Makes a video.\n\n    Use it for clips.\n"],
+    ["literal", "description: |\n  Makes a video.\n  Use it for clips.\n"],
+    ["going on", "description: Makes a video.\n  Use it for clips.\n"],
+    ["quoted", 'description: "Makes a video.\n  Use it for clips."\n'],
+  ])("★ a description over several lines: %s", (_name, field) => {
+    const skill = parseSkill(`---\nname: video\n${field}allowed-tools:\n  - Read\n  - Bash\nmetadata:\n  name: other\n---\n\nbody`, "x", "project", "x.md")
+    expect(skill).toMatchObject({ name: "video", description: "Makes a video. Use it for clips.", allowedTools: "Read, Bash", body: "body" })
   })
 
   test("without frontmatter, the description falls back to the body's first line", () => {

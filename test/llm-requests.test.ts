@@ -444,7 +444,7 @@ describe("tool calls", () => {
   })
 
   test("★ what can't run comes back as one plain sentence, not as a dump of the validator", async () => {
-    expect(outcome(await reply([call("note", {}), finish("tool_calls")]))).toEqual(["note: invalid arguments — text is required. Nothing ran; call it again with all required arguments."])
+    expect(outcome(await reply([call("note", {}), finish("tool_calls")]))).toEqual(["note did not run: text is missing. Send the call again with that corrected."])
     expect(outcome(await reply([call("nothing", {}), finish("tool_calls")]))).toEqual(['There is no tool "nothing". The tools are: note. Nothing ran.'])
     expect(ran).toEqual([])
   })

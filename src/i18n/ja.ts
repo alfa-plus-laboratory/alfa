@@ -200,6 +200,8 @@ export const ja: Catalog = {
   // ─────────────────────────────────────────── Background jobs
   jobStarted: (id: string, command: string) => `${id} をバックグラウンドで開始 —— ${command}`,
   jobEnded: (id: string, how: string) => `${id} が終了 —— ${how}`,
+  jobStopped: (id: string) => `${id} を停止しました`,
+  modeKeepsRunning: (mode: string, names: string) => `実行中のまま：${names}。以後の操作は ${mode} に従います。`,
   jobExitKilled: (signal: string) => `${signal} で強制終了`,
   jobExitCode: (code: string) => `終了コード ${code}`,
   agentStarted: (id: string, task: string) => `${id} —— サブエージェントが着手:${task}`,

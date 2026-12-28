@@ -11,6 +11,7 @@
  */
 import { existsSync, readdirSync, readFileSync, type Dirent } from "node:fs"
 import { dirname, join } from "node:path"
+import { pauses } from "../util/pause.ts"
 
 /** What a tool installs or generates. Seldom written in .gitignore by a project without git */
 export const DEPENDENCY_DIRS = ["node_modules", ".venv", "__pycache__"]
@@ -20,13 +21,18 @@ export interface WalkOptions {
   ignored?: boolean
   /** Names from DEPENDENCY_DIRS to go into all the same */
   enter?: readonly string[]
+  /** Whether a folder can hold anything of interest; see PathGlob.into */
+  into?(folder: string): boolean
+  /** Told of everything .gitignore excluded. A folder is named once, without what is in it */
+  onIgnored?(path: string, folder: boolean): void
   signal?: AbortSignal
 }
 
 /** Paths relative to `cwd`, with `/`. Sorted by name, so two runs give the same order */
 export async function* walk(cwd: string, options: WalkOptions = {}): AsyncGenerator<string> {
   const skip = new Set([".git", ...DEPENDENCY_DIRS.filter((name) => !options.enter?.includes(name))])
-  let paused = performance.now()
+  // Reading folders is synchronous; without a break the screen and esc would wait
+  const pause = pauses()
   async function* folder(relative: string, rules: readonly IgnoreFile[]): AsyncGenerator<string> {
     let entries: Dirent[]
     try {
@@ -38,15 +44,12 @@ export async function* walk(cwd: string, options: WalkOptions = {}): AsyncGenera
     const active = own ? [...rules, own] : rules
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       if (options.signal?.aborted) return
-      // Reading folders is synchronous; without a break the screen and esc would wait
-      if (performance.now() - paused > 50) {
-        await new Promise((resolve) => setImmediate(resolve))
-        paused = performance.now()
-      }
-      const path = relative ? `${relative}/${entry.name}` : entry.name
-      if (entry.isDirectory()) {
-        if (!skip.has(entry.name) && !isIgnored(path, true, active)) yield* folder(path, active)
-      } else if (entry.isFile() && entry.name !== ".git" && !isIgnored(path, false, active)) yield path
+      if (pause.due()) await pause.take()
+      const path = relative ? `${relative}/${entry.name}` : entry.name, isFolder = entry.isDirectory()
+      if (isFolder ? skip.has(entry.name) || options.into?.(path) === false : !entry.isFile() || entry.name === ".git") continue
+      if (isIgnored(path, isFolder, active)) options.onIgnored?.(path, isFolder)
+      else if (isFolder) yield* folder(path, active)
+      else yield path
     }
   }
   yield* folder("", options.ignored ? [] : ancestors(cwd))
@@ -60,6 +63,14 @@ interface Rule {
   directoryOnly: boolean
 }
 
+/** The rules of one file, and all of them in two expressions: nearly every path is under none */
+export interface IgnoreRules {
+  list: Rule[]
+  /** For the last part of a path: the patterns that count at any depth */
+  name?: RegExp
+  path?: RegExp
+}
+
 export interface IgnoreFile {
   /**
    * How to get from a path relative to the walked folder to one relative to the folder of
@@ -67,7 +78,7 @@ export interface IgnoreFile {
    */
   cut: number
   prefix: string
-  rules: Rule[]
+  rules: IgnoreRules
 }
 
 function readIgnoreFile(dir: string, relative: string, prefix = "", name = ".gitignore"): IgnoreFile | undefined {
@@ -78,7 +89,7 @@ function readIgnoreFile(dir: string, relative: string, prefix = "", name = ".git
     return undefined
   }
   const rules = parseIgnore(text)
-  return rules.length > 0 ? { cut: relative ? relative.length + 1 : 0, prefix, rules } : undefined
+  return rules.list.length > 0 ? { cut: relative ? relative.length + 1 : 0, prefix, rules } : undefined
 }
 
 /** The files above `cwd` that apply to it: up to the repository's root, that one first */
@@ -101,20 +112,24 @@ function ancestors(cwd: string): IgnoreFile[] {
 
 /** The last matching rule decides, and a deeper file comes after the ones above it */
 export function isIgnored(path: string, directory: boolean, files: readonly IgnoreFile[]): boolean {
+  if (files.length === 0) return false
+  const name = path.slice(path.lastIndexOf("/") + 1)
   for (let i = files.length - 1; i >= 0; i--) {
-    const file = files[i]!, relative = file.prefix + path.slice(file.cut)
-    for (let at = file.rules.length - 1; at >= 0; at--) {
-      const rule = file.rules[at]!
+    const { cut, prefix, rules } = files[i]!, relative = prefix + path.slice(cut)
+    if (!rules.name?.test(name) && !rules.path?.test(relative)) continue
+    for (let at = rules.list.length - 1; at >= 0; at--) {
+      const rule = rules.list[at]!
       if ((!rule.directoryOnly || directory) && rule.pattern.test(relative)) return !rule.negated
     }
   }
   return false
 }
 
-export function parseIgnore(text: string): Rule[] {
-  return text.split(/\r?\n/).flatMap((raw): Rule[] => {
+export function parseIgnore(text: string): IgnoreRules {
+  const list: Rule[] = [], names: string[] = [], paths: string[] = []
+  for (const raw of text.split(/\r?\n/)) {
     let line = raw.replace(/(?<!\\) +$/, "")
-    if (line === "" || line.startsWith("#")) return []
+    if (line === "" || line.startsWith("#")) continue
     const negated = line.startsWith("!")
     if (negated) line = line.slice(1)
     const directoryOnly = line.endsWith("/")
@@ -122,13 +137,17 @@ export function parseIgnore(text: string): Rule[] {
     // With a slash inside it counts from the folder of the file, without one at any depth
     const anchored = line.includes("/")
     if (line.startsWith("/")) line = line.slice(1)
-    if (line === "") return []
+    if (line === "") continue
+    const source = globSource(line)
     try {
-      return [{ pattern: new RegExp(`^${anchored ? "" : "(?:.*/)?"}${globSource(line)}$`), negated, directoryOnly }]
+      list.push({ pattern: new RegExp(`^${anchored ? "" : "(?:.*/)?"}${source}$`), negated, directoryOnly })
     } catch {
-      return [] // git ignores a line it can't read, too
+      continue // git ignores a line it can't read, too
     }
-  })
+    ;(anchored ? paths : names).push(source)
+  }
+  const any = (sources: string[]) => (sources.length > 0 ? new RegExp(`^(?:${sources.join("|")})$`) : undefined)
+  return { list, name: any(names), path: any(paths) }
 }
 
 function globSource(glob: string): string {

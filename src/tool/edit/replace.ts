@@ -90,17 +90,22 @@ function list(lines: number[]): string {
 function missing(path: string, content: string, oldString: string): NoMatchError {
   const near = closest(content, oldString)
   if (!near) return new NoMatchError(`Nothing changed: oldString is not in ${path}, and nothing there looks like it. Read the file again; this may be the wrong file.`)
+  const at = near.from === near.to ? `line ${near.from}` : `lines ${near.from}-${near.to}`
+  // ★ The order to copy only where it can be no other place. For a missing getUserByName the
+  //   closest was getUserById, and a model that does as it is told replaces that one
+  const sure = near.differs !== "text"
   return new NoMatchError([
-    `Nothing changed: oldString is not in ${path}. The closest text is at ${near.from === near.to ? `line ${near.from}` : `lines ${near.from}-${near.to}`}:`,
+    `Nothing changed: oldString is not in ${path}. ${sure ? "The closest" : "Similar"} text is at ${at}:`,
     numbered(near.lines, near.from),
-    `Copy oldString from there exactly, without the numbers.${whiteSpaceNote(near)}`,
+    sure
+      ? `Copy oldString from there exactly, without the numbers.${whiteSpaceNote(near)}`
+      : "If that is the place you mean, copy oldString from there exactly, without the numbers. If not, look for the right one with grep; it may be in another file.",
   ].join("\n"))
 }
 
 function whiteSpaceNote(near: Closest): string {
-  if (near.differs === "text") return ""
   if (near.differs === "spacing") return " Only the white space differs."
-  return ` Only the indentation differs${near.tabs ? ` (${near.tabs})` : ""}.`
+  return near.differs === "indentation" ? ` Only the indentation differs${near.tabs ? ` (${near.tabs})` : ""}.` : ""
 }
 
 // ─────────────────────────────────────────────── white space

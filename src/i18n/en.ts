@@ -236,6 +236,8 @@ export const en = {
    */
   jobStarted: (id: string, command: string) => `${id} started in the background — ${command}`,
   jobEnded: (id: string, how: string) => `${id} finished — ${how}`,
+  jobStopped: (id: string) => `${id} stopped`,
+  modeKeepsRunning: (mode: string, names: string) => `Still running: ${names}. What they do next follows ${mode}.`,
   jobExitKilled: (signal: string) => `killed by ${signal}`,
   jobExitCode: (code: string) => `exit ${code}`,
   /**

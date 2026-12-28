@@ -59,6 +59,7 @@ import { discoverMemories } from "../prompt/memory.ts"
 import { MODE_NAMES, parseMode, WIRE_MODES, type ModeChoice } from "../permission/mode.ts"
 import { killAll as killAllJobs } from "../tool/bash/jobs.ts"
 import { ask } from "./ask.ts"
+import { hangupIgnored } from "../env/hangup.ts"
 import { PRODUCT, programName } from "../env/program.ts"
 import { findProjectDirsCommand, performUninstall, runningFromSource, uninstallScope } from "./uninstall.ts"
 import { findWorkspaceRoot, homePath } from "../fs/workspace.ts"
@@ -477,6 +478,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const forced = new Promise<void>((resolve) => { setTimeout(resolve, HANGUP_SHUTDOWN_MS).unref?.() })
       void Promise.race([driver.close(), forced]).finally(() => process.exit(code))
     }
+    if (!hangupIgnored()) process.on("SIGHUP", () => leave(129))
     process.on("SIGTERM", () => leave(143))
     process.on("SIGINT", () => leave(130))
     const code = await driver.run()
@@ -680,15 +682,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     await Promise.race([shutdown(), forced])
   }
   /**
-   * SIGTERM and SIGINT, in every mode. The default action ends only this process: a
-   * background job, a subagent's command and the MCP servers all stayed behind, adopted by
-   * init, with their ports still taken.
+   * SIGTERM, SIGINT and the closed terminal, in every mode. The default action ends only
+   * this process: a background job, a subagent's command and the MCP servers all stayed
+   * behind, adopted by init, with their ports still taken.
    *
    * ⚠ A listener replaces the default "terminate", so it must exit itself. 128 + signal is
-   *   what a shell reports for a killed process. SIGHUP is left alone: a handler would
-   *   undo `nohup`.
+   *   what a shell reports for a killed process.
    */
   const onSignal = (code: number): void => { beforeClose(); void shutdownSoon().finally(() => process.exit(code)) }
+  if (!oneShot || !hangupIgnored()) process.on("SIGHUP", () => onSignal(129))
   process.on("SIGTERM", () => onSignal(143))
   process.on("SIGINT", () => onSignal(130))
 

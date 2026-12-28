@@ -5,14 +5,16 @@
  *   installed. The two have to agree, or the agent behaves differently on another machine.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdirSync, symlinkSync, utimesSync } from "node:fs"
+import { mkdirSync, symlinkSync, unlinkSync, utimesSync } from "node:fs"
 import { join } from "node:path"
 import { contextLimits } from "../src/agent/limits.ts"
 import { __resetRipgrepCacheForTest, grep as search, grepFallback } from "../src/fs/ripgrep.ts"
 import { hasSecretName } from "../src/permission/auto/secrets.ts"
 import { PermissionGate } from "../src/permission/gate.ts"
 import type { PermissionRules } from "../src/permission/user-rules.ts"
+import { pathGlob } from "../src/fs/glob.ts"
 import { isIgnored, parseIgnore, walk } from "../src/fs/walk.ts"
+import { DEFAULTS } from "../src/permission/rules.ts"
 import { GlobTool } from "../src/tool/glob.ts"
 import { GrepTool } from "../src/tool/grep.ts"
 import { failure, workspace, type Workspace } from "./helpers/tool.ts"
@@ -34,6 +36,10 @@ beforeAll(() => {
     "a b/-x.ts": "TODO dash",
     "big.json": Array.from({ length: 150 }, (_, i) => `{"k":${i},"needle":"${"x".repeat(4_000)}","z":"needle2"}`).join("\n"),
     "bin.dat": "needle\u0000needle",
+    "gen/.gitignore": "*\n",
+    "gen/api.js": "export const TODO = 1\n",
+    "app/[id]/page.tsx": "export default TODO\n",
+    "src/view.tsx": "const TODO = <b/>\n",
   }
   for (const [path, content] of Object.entries(files)) space.write(path, content)
 })
@@ -63,7 +69,7 @@ for (const engine of ["ripgrep", "fallback"] as const) {
       expect(space.asked.map((one) => one.permission)).toEqual(["grep"])
       const lines = result.output.split("\n")
       expect(lines.pop()).toBe(SKIPPED)
-      expect(lines.filter((line) => line.endsWith(":")).toSorted()).toEqual([".github/ci.yml:", "a b/-x.ts:", "build/tool.ts:", "keep.log:", "src/app.ts:"])
+      expect(lines.filter((line) => line.endsWith(":")).toSorted()).toEqual([".github/ci.yml:", "a b/-x.ts:", "app/[id]/page.tsx:", "build/tool.ts:", "keep.log:", "src/app.ts:", "src/view.tsx:"])
       expect(result.output).not.toContain("synthetic")
       expect(result.output).toContain("src/app.ts:\n1: export const y = 1 // TODO\n")
     })
@@ -82,10 +88,10 @@ for (const engine of ["ripgrep", "fallback"] as const) {
     test("★ the user's rules about reading hold for a search, in both directions", async () => {
       const search = async (rules: PermissionRules, args: { pattern: string; path?: string }) => {
         const gate = new PermissionGate(async () => { throw new Error("asked") }, { root: space.root, rules: [rules] })
-        return (await GrepTool.execute(args, space.ctx({ ask: (input) => gate.ask(input), mayRead: (path) => gate.mayRead(path) }))).output
+        return (await GrepTool.execute(args, space.ctx({ ask: (input) => gate.ask(input), mayRead: (path, real) => gate.mayRead(path, real) }))).output
       }
       const closed = await search({ deny: ["Read(src/**)"] }, { pattern: "TODO" })
-      expect(closed).toContain("a rule closes them: .env, certs/server.pem, src/app.ts")
+      expect(closed).toContain("a rule closes them: .env, certs/server.pem, src/app.ts, src/view.tsx")
       expect(closed).not.toContain("export const y")
       expect(await failure(search({ deny: ["Read(src/**)"] }, { pattern: "TODO", path: "src" }))).toContain("is set to deny")
       expect(await failure(GlobTool.execute({ pattern: "*.ts", path: "src" }, space.ctx({ ask: (input) => new PermissionGate(async () => "once", { root: space.root, rules: [{ deny: ["Read(src/**)"] }] }).ask(input) })))).toContain("is set to deny")
@@ -120,6 +126,70 @@ for (const engine of ["ripgrep", "fallback"] as const) {
       expect(await grep({ pattern: "TODO", include: "src/**/*.ts" })).toStartWith("src/app.ts:\n1: ")
     })
 
+    // Each of these was answered with "No match", which a model takes as proof
+    test("★ include as models write it: lists, a bare ending, a leading !, a folder in brackets", async () => {
+      const files = async (include: string, path?: string) => (await grep({ pattern: "TODO", include, ...(path ? { path } : {}) })).split("\n").filter((line) => line.endsWith(":")).map((line) => line.slice(0, -1))
+      for (const include of ["*.ts,*.tsx", "*.ts *.tsx", "*.ts, *.tsx", ".ts,.tsx", "*.{ts,tsx}"]) {
+        expect([include, await files(include)]).toEqual([include, ["a b/-x.ts", "app/[id]/page.tsx", "build/tool.ts", "src/app.ts", "src/view.tsx"]])
+      }
+      expect(await files(".ts", "src")).toEqual(["src/app.ts"])
+      expect(await files("!*.ts", "src")).toEqual(["src/view.tsx"])
+      expect(await files("src/*,!*.ts")).toEqual(["src/view.tsx"])
+      expect(await files("src/")).toEqual(["src/app.ts", "src/view.tsx"])
+      expect(await files("app/[id]/*.tsx")).toEqual(["app/[id]/page.tsx"])
+      expect(await files("a b/*.ts")).toEqual(["a b/-x.ts"])
+    })
+
+    test("★ where no file was searched it doesn't say that there is no match", async () => {
+      expect(await grep({ pattern: "TODO", include: "*.rs" })).toStartWith("Nothing was searched: no file in the workspace fits include *.rs. It is a glob for the name or the path, such as *.ts or src/**/*.ts.")
+      expect(await grep({ pattern: "KEY", include: ".env" })).toStartWith("(not searched, because they may hold secrets or a rule closes them: .env; if you need one, call read on it)")
+    })
+
+    test.skipIf(process.platform === "win32")("a named pipe is refused instead of waited for", async () => {
+      const pipe = workspace("pipe")
+      try {
+        Bun.spawnSync(["mkfifo", join(pipe.root, "p")])
+        expect(await failure(GrepTool.execute({ pattern: "x", path: "p" }, pipe.ctx()))).toBe("p is not a regular file or a folder, so there is nothing to search.")
+      } finally { pipe.dispose() }
+    })
+
+    test("★ files that .gitignore excludes are searched when there are no others", async () => {
+      expect(await grep({ pattern: "TODO", path: "gen", include: "*.js" })).toBe("gen/api.js:\n1: export const TODO = 1\n(.gitignore excludes these files; there were no others to search)")
+      expect(await grep({ pattern: "zebra", path: "gen" })).toEndWith("(.gitignore excludes these files; there were no others to search)")
+    })
+
+    test("★ a pattern over several lines is refused with a line to search for", async () => {
+      expect(await failure(grep({ pattern: "foo\\(\\) \\{\\n  return" }))).toBe("Nothing was searched: a pattern matches within one line, and this one has a line break. Search for one of its lines, such as foo\\(\\) \\{, and read the file from there.")
+      expect(await failure(grep({ pattern: "a(b\nreturn x" }))).toContain("such as return x, and")
+      expect(await grep({ pattern: "y = 1[^\\n]*TODO\n", path: "src/app.ts" })).toBe("src/app.ts:\n1: export const y = 1 // TODO")
+      expect(await grep({ pattern: "C:\\\\new", path: "src/app.ts" })).toStartWith("No match")
+    })
+
+    // All of the listing came at once, and three seconds passed before esc was heard
+    test("★ the screen gets its turn while many files are looked at", async () => {
+      for (let i = 0; i < 200; i++) space.write(`crowd/f${i}.txt`, "")
+      let ticks = 0, seen = 0, first = 0
+      const timer = setInterval(() => { ticks++ }, 1)
+      try {
+        await search({ cwd: join(space.root, "crowd"), pattern: "x", limit: 10, skip: () => {
+          first ||= ticks + 1
+          for (const end = performance.now() + 0.5; performance.now() < end;) { /* a slow look at one file */ }
+          return ++seen < 0
+        } })
+      } finally { clearInterval(timer) }
+      expect(seen).toBe(200)
+      expect(ticks - first).toBeGreaterThan(2)
+    })
+
+    test("each file comes with where it really is, so that nobody has to ask the disk again", async () => {
+      const asked: Array<[string, string | undefined]> = [], link = join(space.root, "crowd-link")
+      space.write("crowded/one.txt", "")
+      symlinkSync(join(space.root, "crowded"), link)
+      await grep({ pattern: "x", path: "crowd-link" }, { mayRead: (path: string, real?: string) => { asked.push([path, real]); return true } })
+      expect(asked).toEqual([[join(link, "one.txt"), join(space.root, "crowded/one.txt")]])
+      unlinkSync(link)
+    })
+
     // 100 matches in a minified file were 300,000 characters
     test("★ long lines are cut around the match, and the whole result fits the window", async () => {
       const result = await GrepTool.execute({ pattern: "needle2" }, space.ctx(small))
@@ -138,7 +208,7 @@ for (const engine of ["ripgrep", "fallback"] as const) {
 }
 
 test.skipIf(!Bun.which("rg"))("★ both engines return the same matches", async () => {
-  for (const pattern of ["TODO", "(?i)todo", "\\bfoo\\b", "^\\s+T", "[^a-z]{3}", "中.", "\\d+\"?,\"needle", "TODO|foo$"]) {
+  for (const pattern of ["TODO", "(?i)todo", "\\bfoo\\b", "^\\s+T", "[^a-z]{3}", "中.", "\\d+\"?,\"needle", "TODO|foo$", "foo(?!\\s)", "^foo$", "(?<!x)TODO\\s?$"]) {
     const options = { cwd: space.root, pattern, limit: 1_000, lineChars: 80 }
     const [one, other] = [await search(options), await grepFallback(options)]
     expect(one.engine).toBe("ripgrep")
@@ -163,6 +233,11 @@ describe("glob", () => {
     expect(await glob("node_modules/**/*.js")).toBe("node_modules/x/i.js")
   })
 
+  test("★ a folder in brackets, and a list", async () => {
+    expect(await glob("app/[id]/*.tsx")).toBe("app/[id]/page.tsx")
+    expect((await glob("src/*.ts,src/*.tsx")).split("\n").toSorted()).toEqual(["src/app.ts", "src/view.tsx"])
+  })
+
   test("none, and more than fit", async () => {
     expect(await glob("z.ts")).toBe("No file matches z.ts under the workspace. A name in any folder needs **/ in front.")
     expect(await glob("**/none.*")).toBe("No file matches **/none.* under the workspace.")
@@ -174,6 +249,23 @@ describe("glob", () => {
     expect(await glob("../../etc/host*")).toStartWith("No file matches")
     expect((await glob(`${space.root}/src/a*.ts`))).toBe("src/app.ts")
   })
+})
+
+test("★ pathGlob goes only into folders that can hold a match", () => {
+  const cases: Array<[string, string[], string[]]> = [
+    ["pkg3/src/**/*.ts", ["pkg3", "pkg3/src", "pkg3/src/a/b"], ["pkg4", "pkg3/lib"]],
+    ["*.ts", [], ["src"]],
+    ["a/*/c.ts", ["a", "a/x"], ["b", "a/x/y"]],
+    ["{a/b,c}/d.ts", ["a", "c"], []],
+    ["src/**", ["src", "src/x"], ["lib"]],
+    ["app/[id]/*", ["app", "app/[id]"], ["app/x"]],
+    ["**/*.py", ["any/where"], []],
+    ["a/*.ts,b/*.ts", ["a", "b"], ["c"]],
+  ]
+  for (const [pattern, yes, no] of cases) {
+    const { into } = pathGlob(pattern)
+    expect([pattern, yes.filter(into), no.filter(into)]).toEqual([pattern, yes, []])
+  }
 })
 
 describe("walk", () => {
@@ -220,5 +312,6 @@ describe("walk", () => {
 
 test("hasSecretName: the names read asks about, in any case, and account files", () => {
   for (const path of [".env", "a/.env.local", ".ENV", "certs/server.pem", "id_rsa", "config/credentials.json", "/home/someone/.ssh/config", "/home/someone/.aws/credentials"]) expect([path, hasSecretName(path)]).toEqual([path, true])
+  for (const { pattern } of DEFAULTS.filter((rule) => rule.permission === "read" && rule.action === "ask")) expect([pattern, hasSecretName(`x/${pattern.replaceAll("*", "q")}`)]).toEqual([pattern, true])
   for (const path of ["src/env.ts", ".env.example", "README.md", "src/keyboard.ts"]) expect([path, hasSecretName(path)]).toEqual([path, false])
 })

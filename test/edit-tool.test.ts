@@ -1,6 +1,6 @@
 /** edit, write and apply_patch as the model calls them: what lands on disk, and what it is told. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { appendFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { ApplyPatchTool } from "../src/tool/apply-patch.ts"
 import { EditTool } from "../src/tool/edit.ts"
@@ -114,6 +114,23 @@ describe("write needs the whole file seen", () => {
     await write("a.txt", "one\n")
     expect((await write("a.txt", "two\n")).output).toBe("Wrote a.txt, 1 line.")
     expect((await write("a.txt", "two\n")).output).toBe("No changes: a.txt already has this exact content.")
+  })
+})
+
+describe("a file that is not UTF-8", () => {
+  // write used to take the replacement characters the model had read and store them
+  test.each([
+    ["Latin-1", Buffer.from("# Café Müller\nx = 1\n", "latin1")],
+    ["GBK", Buffer.concat([Buffer.from("# "), Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), Buffer.from("\nx = 1\n")])],
+  ])("★ %s: read says so, and nothing writes over it", async (_name, bytes) => {
+    space.write("old.py", bytes)
+    const seen = (await read("old.py")).output
+    expect(seen).toEndWith("2: x = 1\n(end of file, 2 lines)\n(not UTF-8: some characters could not be shown, and edit and write refuse this file)")
+    const text = seen.split("\n")[0]!.slice(3)
+    expect(await failure(write("old.py", `${text}\nx = 2\n`))).toStartWith("Nothing changed: old.py is not valid UTF-8")
+    expect(await failure(edit("old.py", "x = 1", "x = 2"))).toStartWith("Nothing changed: old.py is not valid UTF-8")
+    expect(readFileSync(join(space.root, "old.py"))).toEqual(bytes)
+    expect(space.asked.filter((one) => one.permission === "edit")).toEqual([])
   })
 })
 

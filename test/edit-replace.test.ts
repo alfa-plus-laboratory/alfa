@@ -4,7 +4,6 @@ import {
   bomJoin,
   bomSplit,
   convertToLineEnding,
-  decodeWithBom,
   decodeWithBomStrict,
   detectLineEnding,
   keepLineEndings,
@@ -145,7 +144,17 @@ describe("★ similar text is shown, never changed", () => {
   test("a line the model left out isn't deleted", () => {
     const body = ["function save(u) {", "  validate(u)", "  normalize(u)", "  hash(u)", "  open()", "  write(u)", "  close()", "  audit(u)", "  refund(u.unpaid)", "  return true", "}"]
     const wanted = body.filter((line) => !/audit|refund/.test(line)).join("\n")
-    expect(() => replace(text(...body), wanted, wanted.replace("write", "await write"), { path: "b.ts" })).toThrow(/closest text is at lines 1-11:\n1: function save[^]*8:   audit\(u\)\n9:   refund/)
+    expect(() => replace(text(...body), wanted, wanted.replace("write", "await write"), { path: "b.ts" })).toThrow(/Similar text is at lines 1-11:\n1: function save[^]*8:   audit\(u\)\n9:   refund/)
+  })
+
+  test("★ another function is shown, but there is no order to copy from it", () => {
+    const content = text("export function getUserById(id: string) {", "  return users.find((user) => user.id === id)", "}")
+    const wanted = "export function getUserByName(name: string) {\n  return users.find((user) => user.name === name)\n}"
+    expect(() => replace(content, wanted, "x", { path: "f.ts" })).toThrow(
+      "Nothing changed: oldString is not in f.ts. Similar text is at lines 1-3:\n1: export function getUserById(id: string) {\n2:   return users.find((user) => user.id === id)\n3: }\nIf that is the place you mean, copy oldString from there exactly, without the numbers. If not, look for the right one with grep; it may be in another file.",
+    )
+    // Quotes and a semicolon make no other place
+    expect(() => replace("const name = \"alfa\"\n", "const name = 'alfa';", "x")).toThrow("The closest text is at line 1:\n1: const name = \"alfa\"\nCopy oldString from there exactly, without the numbers.")
   })
 
   test("another condition isn't taken for the same", () => {
@@ -216,7 +225,7 @@ describe("line endings and BOM", () => {
     expect(bomJoin("﻿x", "﻿")).toBe("﻿x")
   })
 
-  // ⚠ This guards the fact that "edit writes the whole file back". Lenient decoding turns
+  // ⚠ This guards the fact that "edit and write put the whole file back". Lenient decoding turns
   //    invalid bytes into U+FFFD, and on write-back those original bytes are gone for
   //    good — and the line destroyed is usually one edit never touched, while the
   //    approval diff is computed from the decoded text, so it's invisible on the
@@ -228,9 +237,6 @@ describe("line endings and BOM", () => {
       0x63, 0x6f, 0x6e, 0x73, 0x74, 0x20, 0x61, 0x20, 0x3d, 0x20, 0x31, 0x0a,
     ])
     expect(() => decodeWithBomStrict(latin1, "legacy.ts")).toThrow(/not valid UTF-8/)
-    // the lenient one stays lenient — write only uses it for the diff preview and never
-    // writes back what it couldn't read
-    expect(decodeWithBom(latin1).text).toContain("\uFFFD")
   })
 
   test("strict decoding leaves normal files alone and still recognizes the BOM", () => {

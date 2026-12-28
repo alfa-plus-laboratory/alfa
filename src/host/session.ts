@@ -500,6 +500,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         ...(options.tools ?? []).flatMap((tool) => serverOf(tool.id) ?? []),
       ])],
       mcpDeferred: toolset.deferredServers,
+      mcpPartlyDeferred: toolset.partlyDeferredServers,
       ...(role === "main" && agentflow !== false ? { agentflow: flowOf(target.info, agentflow) } : {}),
       ...(options.appendSystemPrompt ? { append: options.appendSystemPrompt } : {}),
     }).parts
@@ -702,11 +703,11 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       notice({ tone: "info", mark: "▸", text: line })
       return
     }
-    const how = exitLabel(event.job.exit, event.job.signal)
-    const line = t.jobEnded(event.job.id, how)
+    const line = event.stopped ? t.jobStopped(event.job.id) : t.jobEnded(event.job.id, exitLabel(event.job.exit, event.job.signal))
     // A non-zero exit is drawn in red: a background build failing and it finishing are
     // two entirely different things
-    const bad = event.job.exit !== 0 && event.job.exit !== undefined
+    const bad = !event.stopped && event.job.exit !== 0 && event.job.exit !== undefined
+    if (event.tell && !closing) tellJobEnded(event.job, event.tell)
     notice(bad ? { tone: "bad", mark: "✗", text: line } : { tone: "good", mark: "·", text: line, quiet: true })
   })
 
@@ -864,7 +865,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         history: () => store.listAll(sessionID),
         // The same object as the catalogue in system; see the star above
         skills: () => visibleSkills(),
-        mayRead: (path) => gate.mayRead(path),
+        mayRead: (path, real) => gate.mayRead(path, real),
         // The tool the model uses to look at its own context (see tool/context-window.ts).
         // Computed live — it's asked **in the middle** of a turn, and that turn has already
         // stuffed quite a lot into the window.
@@ -1462,6 +1463,20 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   }
 
   /**
+   * A command in the background has ended by itself. Like a report it wakes an idle session:
+   * "run the tests in the background and tell me when they are done" got the answer "started"
+   * and then nothing, for good. What a finished command had only left behind waits for the
+   * next request; nobody asked about that.
+   */
+  const tellJobEnded = (job: JobSnapshot, when: "now" | "later"): void => {
+    const how = job.signal ? `was ended by ${job.signal}` : job.exit === undefined ? "has ended" : `has ended with exit code ${job.exit ?? "?"}`
+    const text = note(`Background command "${job.id}" ${how}. It was: ${job.command}\n${job.pending > 0 ? `Its output is not read yet: ${callHint("job")}, action output, id ${job.id}.` : "It printed nothing you have not read."}${when === "now" ? " Go on with what waited for it, or tell the user how it went." : ""}`)
+    if (when === "later") { pendingNotes.push({ text, sessionID: session.id }); return }
+    injectSynthetic(text)
+    if (!runner.isBusy(session.id)) wake()
+  }
+
+  /**
    * When the main agent is idle, wake it up to digest the report that just came in.
    *
    * ── Why not "wait there" ──
@@ -1752,7 +1767,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     compact: (history, request = {}) => {
       const controller = new AbortController()
       compaction = controller
-      // In a turn its own signal stops it too: quitting or switching mode cancels the turn
+      // In a turn its own signal stops it too: quitting or switching the sandbox cancels the turn
       // without going through interrupt(), and the turn waits for this to come back
       const signal = request.signal ? AbortSignal.any([controller.signal, request.signal]) : controller.signal
       return compactor(history, { ...request, signal }).finally(() => {
@@ -1816,19 +1831,15 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     gate,
     setPermissions: (rules) => gate.setHostRules(rules),
     setMode: async (mode, options = {}) => {
-      // What runs now was started with the host's environment and without a question
-      if (runsFreely(gate.permissionMode) && !runsFreely(mode)) {
-        compaction?.abort(); manualCheck?.abort()
-        await runner.cancelAll()
-        await subagents.killAll()
-        await killAllJobs()
-        await runner.drain()
-        if (runner.hasPending() || manualCheck || subagents.list().some(job => job.status !== "exited") || listJobs().some(job => job.status === "running")) throw new Error(uiText(
-          "Tasks are still stopping; permission mode was not changed. Retry after they finish.",
-          "任务仍在停止中，权限模式尚未更改。请稍后重试。",
-          "タスクを停止中のため、権限モードは変更されませんでした。停止後に再試行してください。",
-        ))
-      }
+      // ★ Nothing that runs is ended. Shift-tab passes four modes on the way to the fifth, and
+      //   each time it left auto it took the turn and the user's dev server along. The gate
+      //   goes by the new mode from the next call on, also for one it is just thinking about
+      const stricter = mode === "plan" || (runsFreely(gate.permissionMode) && !runsFreely(mode))
+      const going = [
+        ...(turnSignal ? [uiText("this turn", "当前这一轮", "このターン")] : []),
+        ...[...subagents.list(), ...listJobs()].filter((job) => job.status === "running").map((job) => job.id),
+      ]
+      if (stricter && going.length > 0) notice({ tone: "info", mark: "·", text: t.modeKeepsRunning(mode, going.join(", ")) })
       // A plan is about one task; the next session is a new one. And one word typed today must
       // not leave the next session, in another folder, without a single question
       if (mode !== "plan" && mode !== "bypass") save(() => rememberPermission(mode))

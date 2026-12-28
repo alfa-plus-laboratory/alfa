@@ -8,8 +8,8 @@
 import { z } from "zod"
 import { statSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
-import { authorizePath, within } from "../fs/guard.ts"
-import { escapePattern, grep, skippedFolders } from "../fs/ripgrep.ts"
+import { authorizePath, canonicalPath, within } from "../fs/guard.ts"
+import { escapePattern, grep, skippedFolders, toRegExp, type GrepResult } from "../fs/ripgrep.ts"
 import { hasSecretName } from "../permission/auto/secrets.ts"
 import { workspacePattern } from "../permission/pattern.ts"
 import { resultTokens } from "./fit.ts"
@@ -48,29 +48,31 @@ export const GrepTool: ToolDef<Args> = {
   compactFrom: 32_000,
 
   async execute(args, ctx) {
-    if (!args.pattern) throw new Error("pattern is required")
+    const pattern = (args.pattern ?? "").replace(/^[\r\n]+|[\r\n]+$/g, "")
+    if (!pattern) throw new Error("pattern is required")
+    refuseLineBreaks(pattern)
     const target = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
-    await ctx.ask({ permission: "grep", patterns: [args.pattern], metadata: { path: target } })
+    await ctx.ask({ permission: "grep", patterns: [pattern], metadata: { path: target } })
 
-    let folder = target, file: string | undefined
-    try {
-      if (!statSync(target).isDirectory()) [folder, file] = [dirname(target), basename(target)]
-    } catch {
-      throw new Error(`File not found: ${args.path ?? ctx.cwd}\nThere is no such folder or file to search. Look for it with glob.`)
-    }
+    const stat = statSync(target, { throwIfNoEntry: false })
+    if (!stat) throw new Error(`File not found: ${args.path ?? ctx.cwd}\nThere is no such folder or file to search. Look for it with glob.`)
+    if (!stat.isDirectory() && !stat.isFile()) throw new Error(`${args.path} is not a regular file or a folder, so there is nothing to search.`)
+    const [folder, file] = stat.isDirectory() ? [target] : [dirname(target), basename(target)]
 
     const limits = limitsOf(ctx)
     const show = (path: string) => displayed(join(folder, path), ctx)
+    // Links are not followed on the way, so where the folder is says where its files are
+    const real = file ? undefined : canonicalPath(folder)
     const skip = (path: string) => {
       const absolute = join(folder, path)
-      return ctx.mayRead ? !ctx.mayRead(absolute) : hasSecretName(file ? workspacePattern(absolute, ctx.root) : path)
+      return ctx.mayRead ? !ctx.mayRead(absolute, real && join(real, path)) : hasSecretName(file ? workspacePattern(absolute, ctx.root) : path)
     }
-    const result = file && skip(file)
-      ? { matches: [], truncated: false, skipped: [file], skippedCount: 1, engine: "ripgrep" as const }
+    const result: GrepResult = file && skip(file)
+      ? { matches: [], truncated: false, skipped: [file], skippedCount: 1, files: 0, engine: "ripgrep" }
       : await grep({
           cwd: folder,
           ...(file ? { file } : {}),
-          pattern: args.pattern,
+          pattern,
           ...(args.include ? { include: args.include } : {}),
           limit: limits.grep.matches,
           lineChars: limits.grep.lineChars,
@@ -93,9 +95,13 @@ export const GrepTool: ToolDef<Args> = {
     const truncated = result.truncated || shown < result.matches.length
 
     const notes: string[] = []
-    if (shown === 0 && !(file && result.skippedCount > 0)) {
-      notes.push(`No match for ${args.pattern} in ${args.path ?? "the workspace"}${args.include ? `, in files ${args.include}` : ""}. ${nothingFound(args.pattern)}`)
+    const where = args.path ?? "the workspace"
+    if (shown === 0 && result.files > 0) notes.push(`No match for ${pattern} in ${where}${args.include ? `, in files ${args.include}` : ""}. ${nothingFound(pattern)}`)
+    // ★ Not "no match": it would be taken as proof that the text isn't there
+    else if (shown === 0 && result.skippedCount === 0) {
+      notes.push(`Nothing was searched: ${args.include ? `no file in ${where} fits include ${args.include}. It is a glob for the name or the path, such as *.ts or src/**/*.ts.` : `there is no file in ${where}.`}`)
     }
+    if (result.excluded) notes.push("(.gitignore excludes these files; there were no others to search)")
     if (truncated) notes.push(`(first ${shown} matches, there are more: narrow the pattern, path or include)`)
     if (result.skippedCount > 0) {
       const more = result.skippedCount - result.skipped.length
@@ -107,7 +113,7 @@ export const GrepTool: ToolDef<Args> = {
 
     return {
       output: [...out, ...notes].join("\n"),
-      title: args.pattern,
+      title: pattern,
       metadata: {
         truncated,
         matches: shown,
@@ -117,6 +123,18 @@ export const GrepTool: ToolDef<Args> = {
       },
     }
   },
+}
+
+/** Each line is searched by itself, so such a pattern finds nothing, whatever is there */
+function refuseLineBreaks(pattern: string): void {
+  // In brackets it only says what else may not follow: `foo[^\n]*bar`
+  const parts = pattern.replace(/\\[^n]|\[\^?\]?(?:\\.|[^\]\\])*\]|(\\n|\n)/gs, (hit, lineBreak) => (lineBreak ? "\0" : hit)).split("\0")
+  if (parts.length === 1) return
+  const usable = parts.map((part) => part.trim()).filter((part) => {
+    try { return part !== "" && toRegExp(part) } catch { return false }
+  })
+  const longest = usable.toSorted((a, b) => b.length - a.length)[0]
+  throw new Error(`Nothing was searched: a pattern matches within one line, and this one has a line break. Search for one of its lines${longest ? `, such as ${longest}` : ""}, and read the file from there.`)
 }
 
 /** The first of these that applies is the most likely reason */
