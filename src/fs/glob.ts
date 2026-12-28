@@ -17,7 +17,7 @@ export interface PathGlob {
 export function pathGlob(text: string, options: { anyDepth?: boolean } = {}): PathGlob {
   const wanted: string[] = [], unwanted: string[] = []
   for (const part of split(text)) {
-    const not = part.startsWith("!"), pattern = part.slice(not ? 1 : 0).replaceAll("\\", "/").replace(/^\.\//, "")
+    const not = part.startsWith("!"), pattern = part.slice(not ? 1 : 0).replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/$/, "/**")
     if (pattern) (not ? unwanted : wanted).push(pattern, ...(/^\.\w+$/.test(pattern) ? [`*${pattern}`] : []))
   }
   const place = (pattern: string) => (options.anyDepth && !pattern.includes("/") ? `**/${pattern}` : pattern)

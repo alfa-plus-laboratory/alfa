@@ -135,6 +135,7 @@ for (const engine of ["ripgrep", "fallback"] as const) {
       expect(await files(".ts", "src")).toEqual(["src/app.ts"])
       expect(await files("!*.ts", "src")).toEqual(["src/view.tsx"])
       expect(await files("src/*,!*.ts")).toEqual(["src/view.tsx"])
+      expect(await files("src/")).toEqual(["src/app.ts", "src/view.tsx"])
       expect(await files("app/[id]/*.tsx")).toEqual(["app/[id]/page.tsx"])
       expect(await files("a b/*.ts")).toEqual(["a b/-x.ts"])
     })

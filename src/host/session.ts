@@ -1761,7 +1761,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     compact: (history, request = {}) => {
       const controller = new AbortController()
       compaction = controller
-      // In a turn its own signal stops it too: quitting or switching mode cancels the turn
+      // In a turn its own signal stops it too: quitting or switching the sandbox cancels the turn
       // without going through interrupt(), and the turn waits for this to come back
       const signal = request.signal ? AbortSignal.any([controller.signal, request.signal]) : controller.signal
       return compactor(history, { ...request, signal }).finally(() => {
