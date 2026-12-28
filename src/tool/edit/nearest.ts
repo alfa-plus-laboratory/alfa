@@ -11,7 +11,8 @@ export interface Closest {
   from: number
   to: number
   lines: string[]
-  differs: "indentation" | "spacing" | "text"
+  /** "text" = in its words, so it may well be another place that only looks like it */
+  differs: "indentation" | "spacing" | "punctuation" | "text"
   /** Which side uses tabs, if that is the difference */
   tabs?: string
 }
@@ -36,7 +37,8 @@ export function closest(content: string, wanted: string): Closest | undefined {
     to = from + MAX_SHOWN - 1
   }
   const equal = (same: (line: string) => string) => whole.length === search.length && whole.every((line, i) => same(line) === same(search[i]!))
-  const differs = equal((line) => line.trim()) ? "indentation" : equal(squeeze) ? "spacing" : "text"
+  const words = (some: string[]) => some.join("\n").match(/[\p{L}\p{N}_]+/gu)?.join(" ")
+  const differs = equal((line) => line.trim()) ? "indentation" : equal(squeeze) ? "spacing" : words(whole) === words(search) ? "punctuation" : "text"
   const tabs = differs === "indentation" ? tabNote(whole, search) : undefined
   return { from: from + 1, to: to + 1, lines: lines.slice(from, to + 1).map((line) => (line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)}…` : line)), differs, ...(tabs ? { tabs } : {}) }
 }

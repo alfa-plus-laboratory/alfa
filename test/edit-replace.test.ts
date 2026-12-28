@@ -144,7 +144,17 @@ describe("★ similar text is shown, never changed", () => {
   test("a line the model left out isn't deleted", () => {
     const body = ["function save(u) {", "  validate(u)", "  normalize(u)", "  hash(u)", "  open()", "  write(u)", "  close()", "  audit(u)", "  refund(u.unpaid)", "  return true", "}"]
     const wanted = body.filter((line) => !/audit|refund/.test(line)).join("\n")
-    expect(() => replace(text(...body), wanted, wanted.replace("write", "await write"), { path: "b.ts" })).toThrow(/closest text is at lines 1-11:\n1: function save[^]*8:   audit\(u\)\n9:   refund/)
+    expect(() => replace(text(...body), wanted, wanted.replace("write", "await write"), { path: "b.ts" })).toThrow(/Similar text is at lines 1-11:\n1: function save[^]*8:   audit\(u\)\n9:   refund/)
+  })
+
+  test("★ another function is shown, but there is no order to copy from it", () => {
+    const content = text("export function getUserById(id: string) {", "  return users.find((user) => user.id === id)", "}")
+    const wanted = "export function getUserByName(name: string) {\n  return users.find((user) => user.name === name)\n}"
+    expect(() => replace(content, wanted, "x", { path: "f.ts" })).toThrow(
+      "Nothing changed: oldString is not in f.ts. Similar text is at lines 1-3:\n1: export function getUserById(id: string) {\n2:   return users.find((user) => user.id === id)\n3: }\nIf that is the place you mean, copy oldString from there exactly, without the numbers. If not, look for the right one with grep; it may be in another file.",
+    )
+    // Quotes and a semicolon make no other place
+    expect(() => replace("const name = \"alfa\"\n", "const name = 'alfa';", "x")).toThrow("The closest text is at line 1:\n1: const name = \"alfa\"\nCopy oldString from there exactly, without the numbers.")
   })
 
   test("another condition isn't taken for the same", () => {
