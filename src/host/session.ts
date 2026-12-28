@@ -574,9 +574,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     const set = discoverMemories(root, sessionID, profileOf(model.info) === "compact" ? contextLimits(model.info.limit).instructionBytes : undefined)
     return set.memos.length === 0 ? undefined : { text: renderMemories(set), notes: set.memos.length }
   }
-  /** Taken as the session begins (prompt/git.ts). In the smallest windows without the log */
+  /** Taken as the session begins (prompt/git.ts), in a trusted folder. In the smallest windows without the log */
   const repositorySnapshot = (): string | undefined =>
-    gitContextBlock(root, { commits: profileOf(model.info) === "full" || model.info.limit.context >= 64_000 })
+    !mayInstruct(trust) ? undefined : gitContextBlock(root, { commits: profileOf(model.info) === "full" || model.info.limit.context >= 64_000 })
 
   // ── What holds in this session, and telling the model when it changes ──
 
