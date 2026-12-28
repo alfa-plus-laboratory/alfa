@@ -178,7 +178,7 @@ describe("what runs, asks and is refused", () => {
   })
 
   test("acceptEdits: every edit in the workspace but the protected ones", async () => {
-    expect(await table((gate) => gate.setMode("acceptEdits"))).toEqual({ ...loose, ci: "run" })
+    expect(await table((gate) => gate.setMode("acceptEdits"))).toEqual(loose)
   })
 
   test("plan: nothing that changes something runs, and nobody is asked about it", async () => {
