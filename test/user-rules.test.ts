@@ -74,6 +74,7 @@ describe("files", () => {
   test("★ a link is what it points to", async () => {
     expect(await outcome({ deny: ["Read(secrets/**)"] }, file("read", "innocent/key.txt"), "bypass")).toBe("deny")
     // An allow for the name of the link doesn't open what is behind it
+    expect(await outcome({ deny: ["Read(innocent)"] }, file("read", "innocent/key.txt"), "bypass")).toBe("deny")
     expect(await outcome({ allow: ["Edit(innocent/**)"], ask: ["Edit"] }, file("edit", "innocent/key.txt"), "bypass")).toBe("ask")
     expect(await outcome({ allow: ["Edit(.git/**)"] }, file("edit", ".git/config"))).toBe("run")
   })

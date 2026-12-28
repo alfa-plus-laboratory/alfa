@@ -127,8 +127,8 @@ describe("always scope narrowing", () => {
     expect(narrowAlways("edit", "package.json")).toBe("package.json")
   })
 
-  test("read stays *", () => {
-    expect(narrowAlways("read", "/w/a.ts")).toBe("*")
+  test("★ nor is it for all of them when the name says nothing: a link to a secret file has such a one", () => {
+    expect(narrowAlways("read", "/w/a.ts")).toBe("/w/a.ts")
   })
 })
 

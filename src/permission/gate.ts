@@ -324,15 +324,21 @@ export class PermissionGate {
   private byDefault(input: AskInput): boolean {
     const { permission } = input
     if (permission === "bash") return this.shellByDefault(input)
-    return input.patterns.every((pattern) => {
+    return input.patterns.every((pattern, at) => {
       if (permission === "edit") {
         // A yes to `src/*` was given for other files than `src/.env`
-        if (isProtectedPath(pattern, this.root) || isSecretPath(pattern, this.root)) return this.listApproved().some((rule) => rule.permission === "edit" && rule.pattern === pattern)
-        return this.mode === "acceptEdits" || this.isApproved(permission, pattern)
+        if (this.isDelicate(permission, pattern)) return this.listApproved().some((rule) => rule.permission === "edit" && rule.pattern === pattern)
+        // The second is the name of a link, see filePatterns()
+        return this.mode === "acceptEdits" || at > 0 || this.isApproved(permission, pattern)
       }
       if (this.isApproved(permission, pattern)) return true
       return permission === "read" ? !isSecretPath(pattern, this.root) : evaluate(permission, pattern, DEFAULTS) === "allow"
     })
+  }
+
+  /** By its name the file has secrets in it, or other programs trust it */
+  private isDelicate(permission: string, pattern: string): boolean {
+    return (permission === "edit" && isProtectedPath(pattern, this.root)) || ((permission === "edit" || permission === "read") && isSecretPath(pattern, this.root))
   }
 
   private shellByDefault(input: AskInput): boolean {
@@ -365,7 +371,9 @@ export class PermissionGate {
    *   that didn't happen
    */
   private lasting(input: AskInput): string[] | undefined {
-    if (input.permission !== "bash") return [...new Set(input.patterns.map((pattern) => narrowAlways(input.permission, pattern)))]
+    const { permission, patterns } = input
+    // Next to `.env`, a link, stands the harmless name that it leads to, and that isn't what was asked about
+    if (permission !== "bash") return [...new Set(patterns.flatMap((pattern, at) => (this.isDelicate(permission, pattern) ? [pattern] : at > 0 || permission === "read" ? [] : [narrowAlways(permission, pattern)])))]
     const view = this.view(input), left = view ? this.undecided(view) : []
     if (!view?.posix || view.scan.forceAsk || left.length === 0 || left.some((each) => each.away) || this.touchesGuarded(view)) return undefined
     return alwaysRules(view, left)
@@ -563,9 +571,6 @@ function pausedAndRejected(permission: string, target: string): string {
  */
 export function narrowAlways(permission: string, pattern: string): string {
   switch (permission) {
-    case "read":
-      // Only secrets are asked about, and a yes to one isn't a yes to all of them
-      return hasSecretName(pattern) ? pattern : "*"
     case "edit":
     case "write":
       if (hasSecretName(pattern) || isProtectedPath(pattern, "/") || dirname(pattern) === ".") return pattern
@@ -573,6 +578,8 @@ export function narrowAlways(permission: string, pattern: string): string {
     case "webfetch":
       // With the whole URL the next page asks again. What the user nodded to is this site
       return webOrigin(pattern)
+    // Only secrets are asked about, and a yes to one isn't a yes to all of them
+    case "read":
     case "mcp":
     case "extension":
       return pattern

@@ -53,7 +53,7 @@ export function describeOperation(input: AskInput, root: string): ClassifierStat
   if (typeof file === "string") {
     details["insideWorkspace"] = within(file, root)
     // The classifier needs to know a key file is being written, not the key
-    if (details["diff"] !== undefined && isSecretPath(file, root)) details["diff"] = "(omitted: secret file)"
+    if (details["diff"] !== undefined && input.patterns.some((path) => isSecretPath(path, root))) details["diff"] = "(omitted: secret file)"
   }
   const targets = input.patterns.slice(0, MAX_TARGETS).map((target) => clip(target, 500))
   if (input.patterns.length > MAX_TARGETS) targets.push(`… ${input.patterns.length - MAX_TARGETS} more`)

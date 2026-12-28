@@ -13,7 +13,7 @@ import { ensureDir } from "../fs/dir.ts"
 import { assertFresh, assertUnchanged, noteEdited, noteRead } from "../fs/freshness.ts"
 import { authorizePath } from "../fs/guard.ts"
 import { withFileLock } from "../fs/mutex.ts"
-import { workspacePattern } from "../permission/pattern.ts"
+import { filePatterns } from "../permission/pattern.ts"
 import { describeChange, renderDiffPreview } from "./edit/diff.ts"
 import {
   bomJoin,
@@ -105,7 +105,7 @@ export const EditTool: ToolDef<Args> = {
         permission: "edit",
         // Relative path — an absolute path makes rules like "*.env" silently stop working,
         // see permission/pattern.ts
-        patterns: [workspacePattern(path, ctx.root)],
+        patterns: filePatterns(path, args.filePath, ctx),
         metadata: {
           filePath: path,
           diff: patch,

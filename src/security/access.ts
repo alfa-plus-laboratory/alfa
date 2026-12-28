@@ -42,7 +42,7 @@ export interface OutsideReads {
   remember(): void
 }
 
-/** The user's rules and plan mode; see PermissionGate.checkFile. Throws to refuse */
+/** The user's rules and plan mode; see PermissionGate.checkFile. The path as named: a rule may be about a link. Throws to refuse */
 export type FilePolicy = (path: string, mode: "read" | "write", owner?: string) => "allow" | undefined
 
 export interface Grant { path: string; mode: "read" | "write"; directory: boolean; persistent: boolean }
@@ -147,9 +147,9 @@ export class AccessManager {
     return this.unrestricted && (this.outsideAllowed || this.outside?.allowed() === true)
   }
   async authorize(target: string, cwd: string, mode: Grant["mode"], signal?: AbortSignal, owner?: string): Promise<string> {
-    const path = canonicalPath(resolve(cwd, target))
+    const named = resolve(cwd, target), path = canonicalPath(named)
     if (signal?.aborted) throw new PermissionDeniedError(`path.${mode}`, path, "Cancelled")
-    const ruled = this.policy?.(path, mode, owner)
+    const ruled = this.policy?.(named, mode, owner)
     if (this.unrestricted) {
       if (mode === "read" && ruled !== "allow" && !this.readable(path)) await this.outsideRead(path, signal, owner)
       return path

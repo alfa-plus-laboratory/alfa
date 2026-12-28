@@ -12,7 +12,7 @@
  */
 import { z } from "zod"
 import { statSync } from "node:fs"
-import { isAbsolute, join, relative } from "node:path"
+import { isAbsolute, join, relative, resolve } from "node:path"
 import { authorizePath } from "../fs/guard.ts"
 import { pathGlob } from "../fs/glob.ts"
 import { DEPENDENCY_DIRS, walk } from "../fs/walk.ts"
@@ -46,7 +46,7 @@ export const GlobTool: ToolDef<Args> = {
 
   async execute(args, ctx) {
     if (!args.pattern) throw new Error("pattern is required")
-    const folder = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
+    const named = resolve(ctx.cwd, args.path ?? ""), folder = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
     await ctx.ask({ permission: "glob", patterns: [args.pattern], metadata: { path: folder } })
 
     let isFolder = false
@@ -62,7 +62,7 @@ export const GlobTool: ToolDef<Args> = {
     let unnamed = 0
     const take = (path: string) => {
       if (!glob.match(path)) return
-      const rule = ctx.closedBy?.(join(folder, path))
+      const rule = ctx.closedBy?.(join(named, path))
       if (rule !== undefined) { closed.add(rule); unnamed++; return }
       try { found.push({ path, mtime: statSync(join(folder, path)).mtimeMs }) } catch { /* gone in the meantime */ }
     }

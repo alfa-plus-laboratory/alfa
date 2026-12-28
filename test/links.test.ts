@@ -3,14 +3,24 @@
  * file it names, so every check has to be about that file, whichever tool writes.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { assertInsideWorkspace, canonicalPath } from "../src/fs/guard.ts"
-import type { PromptRequest } from "../src/permission/gate.ts"
+import { noteRead } from "../src/fs/freshness.ts"
+import { PermissionGate, type PromptRequest } from "../src/permission/gate.ts"
+import { runsFreely, type PermissionMode } from "../src/permission/mode.ts"
+import { describeOperation } from "../src/permission/auto/evidence.ts"
+import type { PermissionRules } from "../src/permission/user-rules.ts"
 import { MEMORY_DIR } from "../src/prompt/memory.ts"
 import { ApplyPatchTool } from "../src/tool/apply-patch.ts"
 import { createToolContext } from "../src/tool/context.ts"
+import { AccessManager } from "../src/security/access.ts"
+import { EditTool } from "../src/tool/edit.ts"
+import { GlobTool } from "../src/tool/glob.ts"
+import { GrepTool } from "../src/tool/grep.ts"
+import { ReadTool } from "../src/tool/read.ts"
+import { WriteTool } from "../src/tool/write.ts"
 import { stubServer, type StubReply, type StubServer } from "./helpers/cli.ts"
 import { hostBench, type HostBench } from "./helpers/host.ts"
 
@@ -33,6 +43,48 @@ test("★ a path is where a write to it would land, through links with nothing b
     expect(() => assertInsideWorkspace("file", { cwd: root, root })).toThrow("outside the workspace")
     expect(assertInsideWorkspace("inside", { cwd: root, root })).toBeTruthy()
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("★ a link counts under its own name too, for the user's rules and as a file that may hold secrets", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "alfa-links-"))), files = { "config/dev": "KEY=1\n", "AGENTS.md": "one\n", "conf/x.txt": "KEY=2\n" }
+  const put = () => { for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); noteRead("s", join(root, path)) } }
+  const calls = {
+    read: (filePath: string, ctx: Ctx) => ReadTool.execute({ filePath }, ctx), grep: (path: string, ctx: Ctx) => GrepTool.execute({ pattern: "KEY", path }, ctx), glob: (path: string, ctx: Ctx) => GlobTool.execute({ pattern: "*", path }, ctx),
+    edit: (filePath: string, ctx: Ctx) => EditTool.execute({ filePath, oldString: readFileSync(join(root, filePath), "utf8"), newString: "new\n" }, ctx), write: (filePath: string, ctx: Ctx) => WriteTool.execute({ filePath, content: "new\n" }, ctx),
+    patch: (path: string, ctx: Ctx) => ApplyPatchTool.execute({ callId: "c", operation: { type: "delete_file", path } }, ctx),
+  }
+  type Ctx = ReturnType<typeof createToolContext>
+  const tries = async (mode: PermissionMode, rules: PermissionRules, tool: keyof typeof calls, path: string) => {
+    put()
+    const asked: PromptRequest[] = [], gate: PermissionGate = new PermissionGate(async (request) => { asked.push(request); return "always" }, { root, rules: [rules], auto: async () => ({ allow: true }) })
+    gate.setMode(mode)
+    const access = new AccessManager(root, gate.put, undefined, () => runsFreely(mode), undefined, gate.checkFile.bind(gate), { bypass: () => mode === "bypass" })
+    const ctx = createToolContext({ cwd: root, root, access, sessionID: "s", ask: (input) => gate.ask(input), mayRead: gate.mayRead, closedBy: gate.closedBy, onProgress() {}, onMetadata() {} }, { messageID: "m", callID: "c", abortSignal: new AbortController().signal })
+    const said = await calls[tool](path, ctx).then((result) => result.output, (error: Error) => error.message)
+    return { end: said.includes("is set to deny") ? "deny" : asked.length > 0 ? "ask" : /not (?:searched|named)/.test(said) ? "left out" : "run", stored: gate.listApproved().map((rule) => rule.pattern), said }
+  }
+  try {
+    symlinkSync("config/dev", join(root, ".env")); symlinkSync("AGENTS.md", join(root, "CLAUDE.md")); symlinkSync("conf", join(root, "closed"))
+    for (const [mode, rules, tools, path, end] of [
+      ["bypass", { deny: ["Read(.env)"] }, ["read", "grep"], ".env", "deny"], ["bypass", { deny: ["Edit(.env)"] }, ["edit", "write", "patch"], ".env", "deny"], ["bypass", { deny: ["Edit(config/**)"] }, ["edit", "write", "patch"], ".env", "deny"],
+      ["acceptEdits", { ask: ["Edit(CLAUDE.md)"] }, ["edit", "write", "patch"], "CLAUDE.md", "ask"], ["bypass", { ask: ["Read(CLAUDE.md)"] }, ["read"], "CLAUDE.md", "ask"],
+      ["default", {}, ["read"], ".env", "ask"], ["default", {}, ["grep"], ".env", "left out"], ["acceptEdits", {}, ["edit", "write", "patch"], ".env", "ask"], ["default", { allow: ["Read(.env)"] }, ["read"], ".env", "ask"],
+      ["bypass", { deny: ["Read(closed/x.txt)"] }, ["grep", "glob"], "closed", "left out"], ["bypass", { deny: ["Read(**/closed/x.*)"] }, ["grep", "glob"], "closed", "left out"],
+      // What neither name says anything about
+      ["default", {}, ["read", "grep"], "CLAUDE.md", "run"], ["acceptEdits", { deny: ["Edit(.env)"] }, ["edit", "write", "patch"], "CLAUDE.md", "run"], ["default", {}, ["grep", "glob"], "closed", "run"],
+    ] as const) for (const tool of tools) expect([mode, rules, tool, path, (await tries(mode, rules as PermissionRules, tool, path))]).toMatchObject([mode, rules, tool, path, { end }])
+    expect((await tries("default", {}, "grep", ".env")).said).toContain("closes them: .env; if you need one")
+    expect(describeOperation({ permission: "edit", patterns: ["config/dev", ".env"], metadata: { filePath: join(root, "config/dev"), diff: "+KEY=1" } }, root).details["diff"]).toBe("(omitted: secret file)")
+    // A yes for good is for what was asked about, and not for the folder it leads to or every file
+    expect((await tries("default", {}, "read", ".env")).stored).toEqual([".env"])
+    expect((await tries("default", {}, "edit", "CLAUDE.md")).stored).toEqual(["AGENTS.md"])
+    // And one for the folder it leads to is enough for a link whose name says nothing
+    const gate = new PermissionGate(async () => "reject", { root })
+    gate.restoreApproved([{ permission: "edit", pattern: "conf/*", action: "allow" }])
+    await gate.ask({ permission: "edit", patterns: ["conf/x.txt", "closed/x.txt"] })
+    expect((await tries("acceptEdits", {}, "edit", ".env")).stored).toEqual(["config/*", ".env"])
+    expect((await tries("bypass", { deny: ["Read(.env)"] }, "read", ".env")).said).toContain('read on ".env" is set to deny')
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 let server: StubServer, bench: HostBench, calls: Array<{ name: string; args: object }>

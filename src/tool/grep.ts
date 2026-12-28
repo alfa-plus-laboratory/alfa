@@ -51,7 +51,7 @@ export const GrepTool: ToolDef<Args> = {
     const pattern = (args.pattern ?? "").replace(/^[\r\n]+|[\r\n]+$/g, "")
     if (!pattern) throw new Error("pattern is required")
     refuseLineBreaks(pattern)
-    const target = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
+    const named = resolve(ctx.cwd, args.path ?? ""), target = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
     await ctx.ask({ permission: "grep", patterns: [pattern], metadata: { path: target } })
 
     const stat = statSync(target, { throwIfNoEntry: false })
@@ -60,13 +60,11 @@ export const GrepTool: ToolDef<Args> = {
     const [folder, file] = stat.isDirectory() ? [target] : [dirname(target), basename(target)]
 
     const limits = limitsOf(ctx)
-    const show = (path: string) => displayed(join(folder, path), ctx)
+    // As the model named it: a link may be closed under its own name, and then so is what is below it
+    const at = (path: string) => (file ? named : join(named, path)), show = (path: string) => displayed(at(path), ctx)
     // Links are not followed on the way, so where the folder is says where its files are
-    const real = file ? undefined : canonicalPath(folder)
-    const skip = (path: string) => {
-      const absolute = join(folder, path)
-      return ctx.mayRead ? !ctx.mayRead(absolute, real && join(real, path)) : hasSecretName(file ? workspacePattern(absolute, ctx.root) : path)
-    }
+    const real = canonicalPath(target)
+    const skip = (path: string) => (ctx.mayRead ? !ctx.mayRead(at(path), file ? real : join(real, path)) : hasSecretName(file ? workspacePattern(named, ctx.root) : path))
     const result: GrepResult = file && skip(file)
       ? { matches: [], truncated: false, skipped: [file], skippedCount: 1, files: 0, engine: "ripgrep" }
       : await grep({

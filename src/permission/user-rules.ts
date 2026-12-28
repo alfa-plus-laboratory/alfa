@@ -212,7 +212,8 @@ export class UserRules {
     const permission = mode === "write" ? "edit" : "read", about = this.rules.filter((rule) => rule.permission === permission)
     if (about.length === 0) return undefined
     const place = real ?? canonicalPath(path), rule = about.find((each) => this.covers(each, path, place))
-    return rule && { action: rule.action, rule, permission, target: path }
+    // Of a link's two names the one that the rule is about
+    return rule && { action: rule.action, rule, permission, target: this.covers(rule, path, path) ? path : place }
   }
 
   /**
@@ -223,8 +224,7 @@ export class UserRules {
     if (this.rules.length === 0) return undefined
     if (view) return this.shell(view, editing)
     if (input.permission === "read" || input.permission === "edit") {
-      const file = input.metadata?.["filePath"], paths = typeof file === "string" ? [file] : input.patterns.map((pattern) => resolve(this.root, pattern))
-      return strongest(paths.map((path) => this.file(path, input.permission === "edit" ? "write" : "read")))
+      return strongest(input.patterns.map((pattern) => this.file(resolve(this.root, pattern), input.permission === "edit" ? "write" : "read")))
     }
     const own = strongest(input.patterns.map((target) => {
       const rule = this.rules.find((each) => samePermission(each, input.permission) && matches(each, target))
