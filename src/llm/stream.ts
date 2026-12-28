@@ -27,7 +27,7 @@ import { reportUsage } from "./usage.ts"
 import { streamText, wrapLanguageModel, type LanguageModelMiddleware, type ModelMessage, type TextStreamPart, type ToolSet } from "ai"
 import { contextLimits } from "../agent/limits.ts"
 import { adaptTools } from "./adapt-tools.ts"
-import { adjust } from "./adjust.ts"
+import { adjust, type Sent } from "./adjust.ts"
 import { LLMError } from "./errors.ts"
 import { estimatePrompt } from "./estimate.ts"
 import { forgetWindow, learn, serverFacts } from "./probe.ts"
@@ -130,7 +130,7 @@ const MIN_OUTPUT = 1_024
 
 interface Attempt extends StreamHandle {
   toolsStarted(): boolean
-  target: { baseURL?: string; modelID: string }
+  target: Sent
 }
 
 function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number | undefined): Attempt {
@@ -143,7 +143,8 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
   // ⚠ Not where the window is only a guess: past it the replies would get shorter for nothing
   const estimate = estimatePrompt(request)
   const guessed = before.limitSource === "default" && (!before.local || estimate > before.limit.context)
-  const room = guessed ? Infinity : before.limit.context - Math.ceil(estimate * (facts?.tokenRatio ?? 1)) - ESTIMATE_MARGIN
+  const promptTokens = Math.ceil(estimate * (facts?.tokenRatio ?? 1)) + ESTIMATE_MARGIN
+  const room = guessed ? Infinity : before.limit.context - promptTokens
   const maxOutput = Math.min(corrected ?? Math.max(MIN_OUTPUT, room), contextLimits(before.limit).maxOutput, request.maxOutputTokens ?? Infinity)
 
   const noToolCalls = request.activeTools?.length === 0 && request.tools.length > 0
@@ -286,7 +287,7 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
   return {
     info: resolved.info, toolsStarted: () => toolsStarted,
     events: request.restartable && resolved.replayReasoning === "text" ? closeThinking(measured()) : measured(),
-    target: { modelID: request.model.modelID, ...(baseURL !== undefined ? { baseURL } : {}) },
+    target: { modelID: request.model.modelID, maxOutput, promptTokens, ...(baseURL !== undefined ? { baseURL } : {}) },
   }
 }
 

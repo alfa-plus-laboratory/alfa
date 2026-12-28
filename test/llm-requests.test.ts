@@ -140,8 +140,13 @@ describe("overflow", () => {
       ["Trying to keep the first 9000 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough... greater than the context length", undefined, undefined],
       ["prompt too long; exceeded max context length by 812 tokens", undefined, undefined],
       ["invalid params, context window exceeds limit", undefined, undefined],
-      ["Invalid request: Your request exceeded model token limit: 262144", undefined, undefined],
-      ["Range of input length should be [1, 98304]", undefined, undefined],
+      ["Invalid request: Your request exceeded model token limit: 262144", undefined, 262_144],
+      ["Range of input length should be [1, 98304]", undefined, 98_304],
+      ["This endpoint's maximum context length is 32768 tokens. However, you requested about 36123 tokens (18123 of text input, 2000 of tool input, 16000 in the output). Please reduce the length of either one.", 20_123, 32_768],
+      ["The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).", 1_200_000, 1_048_576],
+      ["Input is too long for requested model.", undefined, undefined],
+      ["This model's maximum prompt length is 131072 but the request contains 140000 tokens.", 140_000, 131_072],
+      ["Input tokens exceed the configured limit of 272000 tokens. Your messages resulted in 290000 tokens. Please reduce the length of the messages.", 290_000, 272_000],
       ["the input length exceeds the context length", undefined, undefined],
     ]
     for (const [message, promptTokens, contextTokens] of cases) {
@@ -149,6 +154,25 @@ describe("overflow", () => {
       expect([message, error.name]).toEqual([message, "ContextOverflowError"])
       expect([message, overflowSizes(message)]).toEqual([message, { ...(promptTokens ? { promptTokens } : {}), ...(contextTokens ? { contextTokens } : {}) }])
     }
+  })
+
+  test("★ the prompt fits and the reply asked for doesn't: asked for less, also where the server names only its window", async () => {
+    const wordings = [
+      (prompt: number, output: number) => `This endpoint's maximum context length is 32768 tokens. However, you requested about ${prompt + output} tokens (${prompt} of text input, ${output} in the output). Please reduce the length of either one.`,
+      () => "This model's maximum context length is 32768 tokens.",
+    ]
+    for (const wording of wordings) {
+      const { url, bodies } = serve({ chat: (body) => 20_000 + body.max_tokens > 32_768 ? refuse(400, wording(20_000, body.max_tokens)) : [text("ok"), finish()] })
+      const events = await drain(stream(registryFor({ url }, { local: false }), ask({ system: ["word ".repeat(14_000)] })))
+      expect(textOf(events)).toBe("ok")
+      expect(bodies).toHaveLength(2)
+      expect(bodies[0].max_tokens).toBe(16_000)
+      expect(bodies[1].max_tokens).toBe(6_144)
+    }
+    // Refused all the same, it is the prompt, and nobody asks a third time
+    const { url, bodies } = serve({ chat: () => refuse(400, "This model's maximum context length is 32768 tokens.") })
+    expect(await failure(stream(registryFor({ url }, { local: false }), ask({ system: ["word ".repeat(14_000)] })))).toBeInstanceOf(Error)
+    expect(bodies).toHaveLength(2)
   })
 
   test("★ too many tokens per minute is a rate limit: waiting helps, folding the history doesn't", () => {
