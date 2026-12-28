@@ -300,6 +300,9 @@ Another alfa session on this computer can send this one a message. If that sessi
 than this one, in a lower mode, in `plan` or with `dontAsk`, alfa shows you the message and
 does nothing because of it until you write.
 
+`plan` runs no tool of an MCP server or an extension, also where a rule allows it: alfa can't tell
+what such a tool changes.
+
 Protected files are those that other programs run or trust: `.git`, CI workflows,
 `.alfa`, `.husky`, shell start files and similar. Reading a file that may hold secrets
 asks too.
@@ -325,8 +328,13 @@ is plain in every part:
 A line that would show a file which may hold secrets, or one that a `Read` rule is about, is not
 plain, also where it only searches the folder or git prints a patch of the file. Names, sizes
 and times, as from `ls`, `stat` and `find`, are plain. In `.git`, `node_modules` and
-`site-packages` a search from above looks for files of your rules, not for secrets. A file
+`site-packages` a search from above looks only for rules that name a place in there, such as
+`Read(node_modules/x/**)`, not for secrets and not for `Read(.env)` or `Read(**/*.pem)`. A file
 outside the workspace is asked about by itself, as with the file tools.
+
+Next to a command that isn't plain but approved, as in `npm test && git status`, the plain ones
+still run by themselves. Behind it wildcards, searches and patches from git ask, because it may
+have changed the files, and so does git where the repository has submodules or names a program.
 
 Everything else goes the way of the mode: loops, conditions, variables, `$(…)`, comments,
 `xargs`, `awk`, `find -exec`, an option nobody has listed. That is most often harmless, and
@@ -369,23 +377,25 @@ border against that is the sandbox and the rights of your account.
 - Covered are commands joined by `&&`, `||`, `;`, `|` or a new line, those in loops,
   conditions, groups and `$(…)`, and the text behind `sh -c`, `bash -c`, `zsh -c` and `eval`.
   Where alfa can't follow the syntax, it goes on with the next command of the line.
-- `sudo`, `env`, `nohup`, `nice`, `timeout`, `time`, `stdbuf`, `command`, `exec`, `xargs` with
-  their options and variables set in front (`CI=1 …`) are skipped. Quotes, extra blanks and the
-  folder of the program make no difference: `/usr/bin/git` is `git`.
+- For a deny or an ask `sudo`, `env`, `nohup`, `nice`, `timeout`, `time`, `stdbuf`, `command`,
+  `exec`, `xargs` with their options and variables set in front (`CI=1 …`) are skipped. Quotes,
+  extra blanks and the folder of the program make no difference: `/usr/bin/git` is `git`.
 - `*` stands for anything. `Bash(git push)` in a deny or ask is `Bash(git push *)`, and
   `Bash(npm run deploy:*)` is `npm run deploy` and whatever begins with it behind a blank or a
-  colon. An allow is what it says: `Bash(npm test)` is no yes to `npm test -- x`.
+  colon. An allow is what it says: `Bash(npm test)` is no yes to `npm test -- x` or
+  `sudo npm test`. Only `timeout 60` and settings such as `CI=1` may stand in front.
 - Another way to say it is another command: `git -C x push`, `npx vercel`, `find -exec rm`. To
   keep a program from being used, deny all of it: `Bash(docker *)`.
 - Where a variable or `$(…)` stands in place of the program's name, as in `$TOOL push`, alfa
   asks if you have a deny or ask rule about commands, and refuses it where nobody can answer.
   Elsewhere in a line they change nothing.
 - An allow is for the command alone. Every other command in the line has to be allowed or
-  only look, and a file it writes with `>` is an edit. It doesn't count in a loop, a condition
-  or a group.
+  only look, a file it writes with `>` is an edit, and a file outside the workspace that another
+  command shows is asked about. It doesn't count in a loop, a condition or a group.
 
 **Files.** `Read` and `Edit` hold in full for alfa's own tools, for `@`, and for the
-instructions, skills and notes that alfa loads by itself; a link counts as the file it leads to.
+instructions, skills and notes that alfa loads by itself; a link counts under its own name and as
+the file it leads to, for an allow only as that file.
 `grep` and `glob` leave out the files of a deny or ask and say so. In a shell line they cover
 
 - redirections: `< x`, `> x`, `>> x`;
@@ -412,7 +422,7 @@ or a bracket that belongs to a name. Rules in a `.alfa/config.json` of the proje
 because alfa has no settings of a project, and the start says so.
 
 `confirm` offers no "session" and no "always", because it asks again even for what a rule
-allows.
+allows. Only an SSH host can be allowed for the session.
 
 In `auto` nothing is said about what passed. A call that is blocked shows with its reason;
 alfa reads the same reason and tries something safer, or asks you.
