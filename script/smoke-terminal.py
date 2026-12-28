@@ -20,12 +20,12 @@ checker.chmod(0o755)
 class Handler(http.server.BaseHTTPRequestHandler):
     started_agents=False
     discovery_enabled=False
-    discoveries=0
+    asked=[]
     requests=[]
     def log_message(self, *args): pass
     def do_GET(self):
+        Handler.asked.append(self.path.split('?')[0])
         if self.path.endswith('/models') and Handler.discovery_enabled:
-            Handler.discoveries+=1
             self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers()
             self.wfile.write(json.dumps({'data':[{'id':'new-a'},{'id':'new-b'}]}).encode())
         else:
@@ -149,7 +149,7 @@ try:
     send('/detail\r');wait_for('callID')
     # Discover multiple models without re-entering a provider or switching this session.
     Handler.discovery_enabled=True
-    requests_before=len(Handler.requests)
+    requests_before=len(Handler.requests);asked_before=len(Handler.asked)
     send('/settings\r');wait_for('Settings')
     send('model\r');wait_for('Choose a model')
     send('add-model\r');wait_for('Add models from provider')
@@ -162,7 +162,11 @@ try:
     saved_models=json.loads((config/'config.json').read_text())
     assert {'mock','new-a','new-b'} <= set(saved_models['providers']['mock']['models'])
     assert saved_models['model']=='mock/mock'
-    assert len(Handler.requests)==requests_before and Handler.discoveries==1
+    # Saving a model asks for its window: /props and /v1/models, a moment later. The list is /v1/models alone
+    settled=-1
+    while settled!=len(Handler.asked):settled=len(Handler.asked);time.sleep(0.3)
+    asked=Handler.asked[asked_before:]
+    assert len(Handler.requests)==requests_before and asked.count('/v1/models')-asked.count('/props')==1, asked
     send('\x1b');time.sleep(0.2)
     send('hello\r');wait_for('接続成功')
     assert Handler.requests[-1]['model']=='mock', 'save-only must not switch the active model'
