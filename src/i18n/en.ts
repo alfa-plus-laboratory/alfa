@@ -88,7 +88,7 @@ export const en = {
   imageNotImage: (name: string) => `${name} is not a PNG, JPEG, GIF or WebP image — not attached`,
   imageTooLarge: (name: string, size: string) => `${name} is ${size}, over the 3.75 MB image limit — not attached`,
   imageTooMany: (limit: number) => `only the first ${limit} images were attached`,
-  imageTextOnly: (spec: string) => `${spec} is set to "images": false — it gets a note instead of the image`,
+  imageTextOnly: (spec: string) => `${spec} takes no images, so it gets a note instead of the image`,
   imageRejectedHint: (spec: string) => `this conversation has images — if ${spec} can't take them, set "images": false for it in config.json and they'll be sent as a note`,
   clipboardReading: "reading the clipboard…",
   clipboardNoImage: "no image on the clipboard",

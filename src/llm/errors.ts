@@ -72,7 +72,10 @@ const OVERFLOW: RegExp[] = [
   /exceeds? the (maximum |available )?context/i,
   /(greater|longer) than the (model's )?(context|maximum model) length/i, // LM Studio, SGLang
   /context (window|length|size) exceeds?( the)? limit/i,
-  /exceeds the maximum allowed length/i, // SGLang
+  /exceeds the maximum allowed (input )?length/i, // SGLang, Poolside behind OpenRouter
+  /prompt exceeds max length/i, // z.ai
+  /context ?window ?exceeded/i, // LiteLLM, before it asks anybody
+  /prompt token count of [\d,]+ exceeds the limit/i, // GitHub Copilot
   /exceeded model token limit/i, // Kimi
   /input length and `?max_tokens`? exceed/i,
   /range of input length should be/i, // DashScope
@@ -93,6 +96,8 @@ const SIZES: Array<{ at: RegExp; prompt?: number | [number, number]; context?: n
   { at: /requested about (\d+) tokens \([^)]*?(\d+) in the output/i, prompt: [1, 2] }, // OpenRouter
   { at: /input token count \(?(\d+)\)? exceeds [^(]*\(?(\d+)/i, prompt: 1, context: 2 }, // Gemini
   { at: /maximum prompt length is (\d+) but the request contains (\d+)/i, prompt: 2, context: 1 }, // xAI
+  { at: /input length (\d+) exceeds the maximum allowed input length of (\d+)/i, prompt: 1, context: 2 }, // Poolside
+  { at: /prompt token count of (\d+) exceeds the limit of (\d+)/i, prompt: 1, context: 2 }, // GitHub Copilot
   { at: /configured limit of (\d+) tokens/i, context: 1 }, // OpenAI
   { at: /exceeded model token limit: (\d+)/i, context: 1 }, // Kimi
   { at: /range of input length should be \[\d+, *(\d+)\]/i, context: 1 }, // DashScope
@@ -138,6 +143,8 @@ const TEMPLATE_REFUSES: RegExp[] = [
   /no user query found/i,
   /not supported by the chat template/i,
 ]
+/** llama.cpp without --mmproj says it with a 500, Ollama too. The image stays in the history, so waiting is no help */
+export const IMAGE_REFUSED = /image input is not supported|missing data required for image input/i
 /** Sampling can turn out differently, so this one is worth a second try and no more */
 const UNPARSABLE = /does not match the expected .*format/i
 /** The account is empty. A 429 like any other by its number */
@@ -173,7 +180,7 @@ export function classify(error: unknown): FailureClass {
   if (chain(error).some((link) => link instanceof ContextOverflowError)) return "never"
   const text = messageOf(error), status = statusOf(error), kind = errorKind(error)
   if (kind === "model_loading") return "loading"
-  if (kind === "billing_error" || TEMPLATE_REFUSES.some((one) => one.test(text))) return "never"
+  if (kind === "billing_error" || IMAGE_REFUSED.test(text) || TEMPLATE_REFUSES.some((one) => one.test(text))) return "never"
   if (status === undefined && TLS.test(text)) return "never"
   if (UNPARSABLE.test(text)) return "once-more"
   if (kind === "timeout" && chain(error).some((link) => link instanceof StalledError)) return "stalled"

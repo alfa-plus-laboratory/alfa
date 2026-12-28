@@ -6,7 +6,7 @@
  * doesn't solve it either: the same request with one thing changed goes through.
  */
 import { isRecord } from "../util/record.ts"
-import { explain, messageOf, statusOf, toError } from "./errors.ts"
+import { explain, IMAGE_REFUSED, messageOf, statusOf, toError } from "./errors.ts"
 import { effortRank, learn, serverFacts } from "./probe.ts"
 import { OPTIONAL_FIELDS } from "./tuning.ts"
 import { ContextOverflowError } from "./types.ts"
@@ -47,6 +47,14 @@ export function adjust(failure: unknown, sent: Sent): { maxOutput?: number; with
   const status = statusOf(error), text = messageOf(error), body = requestBody(error)
   if (!body || (status !== 400 && status !== 422 && status !== 500)) return undefined
   const facts = serverFacts(baseURL, modelID)
+
+  // Started again without its vision part. The model gets a note in place of each image, unless
+  // the configuration insists
+  if (IMAGE_REFUSED.test(text)) {
+    if (facts?.vision === false) return undefined
+    learn(baseURL, modelID, { vision: false })
+    return {}
+  }
 
   const effort = body["reasoning_effort"]
   if (typeof effort === "string" && /reasoning[ _.]?effort/i.test(text)) {

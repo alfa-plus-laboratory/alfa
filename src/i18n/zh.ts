@@ -74,7 +74,7 @@ export const zh: Catalog = {
   imageNotImage: (name: string) => `${name} 不是 PNG、JPEG、GIF 或 WebP 图片，未附加`,
   imageTooLarge: (name: string, size: string) => `${name} 大小为 ${size}，超过 3.75 MB 的图片上限，未附加`,
   imageTooMany: (limit: number) => `只附加了前 ${limit} 张图片`,
-  imageTextOnly: (spec: string) => `${spec} 设置了 "images": false，将改为发送一行说明，而不是图片`,
+  imageTextOnly: (spec: string) => `${spec} 不接受图片，将改为发送一行说明`,
   imageRejectedHint: (spec: string) => `这段对话里有图片；如果 ${spec} 不支持图片，在 config.json 里给它设 "images": false，图片会改为发送一行说明`,
   clipboardReading: "正在读取剪贴板…",
   clipboardNoImage: "剪贴板里没有图片",

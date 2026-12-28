@@ -5,7 +5,8 @@ import { AnswerStream } from "../src/cli/answer-stream.ts"
 import { setColorEnabled } from "../src/cli/theme.ts"
 import type { TextPart, ToolPart } from "../src/session/schema.ts"
 import { registerSecret } from "../src/util/redact.ts"
-import { stubServer, workspace, type StubReply } from "./helpers/cli.ts"
+import { stubServer, workspace } from "./helpers/cli.ts"
+import { broken, call, finish, modelServer, text, type Chunk } from "./helpers/model-server.ts"
 
 const LONG = "A sentence of the answer, one of many. ".repeat(20)
 
@@ -114,16 +115,15 @@ describe("in a terminal", () => {
   })
 })
 
-/** A reply in many pieces, a line every few milliseconds. @param end after how many lines, and how */
-function lines(end: { at: number; broken?: boolean } = { at: Infinity }, sent: (line: number) => void = () => {}): Response {
+/** A reply in many pieces, a line every few milliseconds */
+function lines(end = Infinity, sent: (line: number) => void = () => {}): Response {
   const encoder = new TextEncoder()
   let line = 0
   const piece = (choice: object) => encoder.encode(`data: ${JSON.stringify({ id: "s", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: {}, finish_reason: null, ...choice }] })}\n\n`)
   return new Response(new ReadableStream({
     async pull(controller) {
       await Bun.sleep(2)
-      if (line >= end.at) {
-        if (end.broken) return controller.error(new Error("gone"))
+      if (line >= end) {
         controller.enqueue(piece({ finish_reason: "stop" }))
         return controller.close()
       }
@@ -135,14 +135,14 @@ function lines(end: { at: number; broken?: boolean } = { at: Infinity }, sent: (
 
 test("★ in a pipe a script gets the final answer alone, whatever long text came before it", async () => {
   const remark = "I will look at every file of the project first. ".repeat(60)
-  const cases: Record<string, (turn: number) => StubReply | Response> = {
-    "a connection that broke off": (turn) => turn === 0 ? lines({ at: 60, broken: true }) : { text: "FINAL ANSWER" },
-    "a tool call behind it": (turn) => turn === 0 ? { text: remark, tools: [{ name: "glob", args: { pattern: "*" } }] } : { text: "FINAL ANSWER" },
-    "a call written as text": (turn) => turn === 0 ? { text: `${remark}<tool_call>\n{"name":"glob","arguments":{"pattern":"*"}}\n</tool_call>` } : { text: "FINAL ANSWER" },
+  const cases: Record<string, () => Response | Chunk[]> = {
+    "a connection that broke off": () => broken([text(remark)]),
+    "a tool call behind it": () => [text(remark), call("glob", { pattern: "*" }), finish("tool_calls")],
+    "a call written as text": () => [text(`${remark}<tool_call>\n{"name":"glob","arguments":{"pattern":"*"}}\n</tool_call>`), finish()],
   }
-  await Promise.all(Object.entries(cases).map(async ([name, reply]) => {
+  await Promise.all(Object.entries(cases).map(async ([name, first]) => {
     let turn = 0
-    const server = stubServer((body) => body.tools?.length ? reply(turn++) : { text: "title" }), space = workspace(server)
+    const server = modelServer({ chat: (body) => body.tools?.length && turn++ === 0 ? first() : [text(body.tools?.length ? "FINAL ANSWER" : "title"), finish()] }), space = workspace(server)
     try {
       const { exit, stdout } = await space.run(["-p", "go"])
       expect({ name, exit, stdout, requests: turn }).toEqual({ name, exit: 0, stdout: "FINAL ANSWER\n", requests: 2 })
@@ -173,7 +173,7 @@ test("★ stopped in the middle of its answer, a run keeps what it wrote and say
 }, 30_000)
 
 test("a reader that is gone when the answer comes shows in the exit code", async () => {
-  const server = stubServer(() => lines({ at: 200 })), space = workspace(server)
+  const server = stubServer(() => lines(200)), space = workspace(server)
   try {
     const child = space.spawn(["-p", "go"])
     await (child.stdout as ReadableStream<Uint8Array>).cancel()

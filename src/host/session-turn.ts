@@ -67,8 +67,8 @@ export function createTurns({ options, settings, models, view, store, emitter, s
       notice({ tone: "warn", mark: "⌁", text: line })
     }
     // Kept even so: switching to a model that takes images later makes them visible, and
-    // this one gets a note saying an image was there (see toModelMessages). Only shown
-    // when the user set false themselves — the default is yes
+    // this one gets a note saying an image was there (see toModelMessages). False comes from
+    // the configuration or from the server itself — the default is yes
     if (images.length > 0 && models.current.info.images === false) {
       const line = t.imageTextOnly(models.current.spec)
       notice({ tone: "warn", mark: "⌁", text: line })

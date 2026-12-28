@@ -70,7 +70,7 @@ export const ja: Catalog = {
   imageNotImage: (name: string) => `${name} は PNG・JPEG・GIF・WebP 画像ではないため添付しませんでした`,
   imageTooLarge: (name: string, size: string) => `${name} は ${size} で、画像の上限 3.75 MB を超えるため添付しませんでした`,
   imageTooMany: (limit: number) => `最初の ${limit} 枚だけ添付しました`,
-  imageTextOnly: (spec: string) => `${spec} は "images": false に設定されています —— 画像の代わりに一行の注記を送ります`,
+  imageTextOnly: (spec: string) => `${spec} は画像を受け付けないため、代わりに一行の注記を送ります`,
   imageRejectedHint: (spec: string) => `この会話には画像があります —— ${spec} が画像に対応していない場合は、config.json で "images": false を設定すると注記として送られます`,
   clipboardReading: "クリップボードを読み取り中…",
   clipboardNoImage: "クリップボードに画像がありません",

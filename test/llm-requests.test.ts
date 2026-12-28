@@ -71,6 +71,27 @@ describe("a refusal that says what to change", () => {
     expect(bodies.at(-1).top_k).toBe(3)
   })
 
+  // The image stays in the history, so every later message met the same refusal: seven tries
+  // with growing pauses, two minutes, and the turn failed
+  test("★ a server that lost its eyes: a note takes the image's place, at once and from then on", async () => {
+    const sees = (body: any): boolean => JSON.stringify(body.messages).includes("image_url")
+    const images = { messages: [{ role: "user" as const, content: [{ type: "text" as const, text: "look" }, { type: "file" as const, mediaType: "image/png", data: "data:image/png;base64,iVBORw0KGgo=" }] }] }
+    for (const said of ["image input is not supported - hint: if this is unexpected, you may need to provide the mmproj", "this model is missing data required for image input"]) {
+      const { url, bodies } = serve({ chat: (body) => (sees(body) ? refuse(500, said) : [text("ok"), finish()]) })
+      const registry = registryFor({ url })
+      expect(textOf(await drain(streamWithRetry(registry, ask(images), fast)))).toBe("ok")
+      expect(bodies.map(sees)).toEqual([true, false])
+      expect(JSON.stringify(bodies[1].messages)).toContain("does not accept images")
+      await drain(streamWithRetry(registry, ask(images), fast))
+      expect(bodies.map(sees)).toEqual([true, false, false])
+      // The user says it takes them. Then they have to see the error, but not after two minutes
+      const set = serve({ chat: () => refuse(500, said) })
+      const error = await failure(streamWithRetry(registryFor({ url: set.url }, { images: true }), ask(images), fast))
+      expect([error.message, classify(error)]).toEqual([expect.stringContaining(said.slice(0, 20)), "never"])
+      expect(set.bodies.length).toBeLessThanOrEqual(2)
+    }
+  })
+
   test("max_tokens under its new name", async () => {
     const { url, bodies } = serve({ chat: (body) => ("max_tokens" in body ? refuse(400, "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.") : [text("ok"), finish()]) })
     expect(textOf(await drain(stream(registryFor({ url }, { local: false }), ask())))).toBe("ok")
@@ -148,6 +169,10 @@ describe("overflow", () => {
       ["This model's maximum prompt length is 131072 but the request contains 140000 tokens.", 140_000, 131_072],
       ["Input tokens exceed the configured limit of 272000 tokens. Your messages resulted in 290000 tokens. Please reduce the length of the messages.", 290_000, 272_000],
       ["the input length exceeds the context length", undefined, undefined],
+      ["Prompt exceeds max length", undefined, undefined],
+      ["litellm.ContextWindowExceededError: litellm.BadRequestError: Context Window exceeded for given call. No context window fallback group found", undefined, undefined],
+      ["Input length 140000 exceeds the maximum allowed input length of 131072 tokens.", 140_000, 131_072],
+      ["prompt token count of 130000 exceeds the limit of 128000", 130_000, 128_000],
     ]
     for (const [message, promptTokens, contextTokens] of cases) {
       const error = explain(Object.assign(new Error(message), { statusCode: 400 }))
