@@ -272,18 +272,20 @@ function readProjectFile(path: string): { servers: Record<string, McpServerConfi
 
 /**
  * One line saying what the definition starts or calls. It is what the user reads before
- * approving a server, so everything that decides what will run is named. Values of headers
- * and variables stay out: one may hold a token in plain text.
+ * approving a server, so everything that decides what will run is there: `NODE_OPTIONS` alone
+ * says nothing, its value names the script. Only what may be a key in plain text stays out.
  */
 function shownAs(config: McpServerConfig): string {
   const named = (values: Record<string, string> = {}) => Object.entries(values).map(([name, value]) => {
+    // A key's name, but the value is a program or a place
+    if (!SECRET_NAME.test(name) || /askpass|path$|file$/i.test(name)) return `${name}=${value}`
     const variables = value.match(PLACEHOLDER)
     return variables ? `${name}: ${variables.join(" ")}` : name
   })
   const [what, more] = config.url === undefined
     ? [[config.command ?? "", ...(config.args ?? [])].join(" "), [...(config.cwd ? [`in ${config.cwd}`] : []), ...named(config.env)]]
     : [config.url, named(config.headers)]
-  return what + (more.length > 0 ? ` (${more.join(", ")})` : "")
+  return (what + (more.length > 0 ? ` (${more.join(", ")})` : "")).replace(/(:\/\/)[^/\s@]*@/g, "$1…@")
 }
 
 const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every((one) => typeof one === "string")
