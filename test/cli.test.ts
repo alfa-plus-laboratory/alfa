@@ -24,7 +24,7 @@ import { displayWidth, stripAnsi } from "../src/cli/width.ts"
 import type { ToolPart } from "../src/session/schema.ts"
 import type { UIEvent } from "../src/agent/events.ts"
 import { terminalText } from "../src/cli/terminal-text.ts"
-import { isLiveCommand } from "../src/cli/main.ts"
+import { isLiveCommand } from "../src/cli/slash.ts"
 import { agentflowChange } from "../src/prompt/agentflow.ts"
 
 setColorEnabled(false) // assertions compare plain text

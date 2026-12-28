@@ -1328,7 +1328,7 @@ away on its own**. So these are handled on the spot, and are **neither echoed no
 (queued, they would run a second time after the turn ends). So are the lookups — `/jobs`,
 `/agents`, `/detail`, and `/view`, which only replies — and `/access` and `/ssh`, the
 exception to "only a `let`": when they revoke access they interrupt the running work on
-purpose (`LIVE_COMMANDS` in `cli/main.ts`).
+purpose (`LIVE_COMMANDS` in `cli/slash.ts`).
 
 `/model` isn't in this list: the model is fixed at the start of the turn (the runner takes
 it as input), and swapping it midway would have the rest of the turn's steps carry on with
@@ -3093,7 +3093,8 @@ piece you're in:
 
 | File | Responsibility |
 |---|---|
-| `cli/main.ts` | Entry point: flags, onboarding, the terminal's view of a session (`HostView`), slash commands. The modal queue (`modal`) lives here |
+| `cli/main.ts` | Entry point: flags, onboarding, the terminal's view of a session (`HostView`). The modal queue (`modal`) lives here |
+| `cli/slash.ts` | What the slash commands do, and which of them run during a turn |
 | `host/types.ts` | What a front end and a session say to each other: `HostOptions`, `HostView`, `HostSession`, `TurnOutcome` |
 | `host/session.ts` | `openSession`: wires the parts together, the same for `-p`, terminal, pipe and a host program. Draws nothing |
 | `host/queue.ts` | When the next turn starts, and what is steered into the running one |
