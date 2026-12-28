@@ -7,7 +7,8 @@
  */
 import { afterEach, describe, expect, test } from "bun:test"
 import { helpText } from "../src/cli/slash.ts"
-import { displayWidth, stripAnsi } from "../src/cli/width.ts"
+import { commandLines } from "../src/cli/render.ts"
+import { stripAnsi } from "../src/cli/width.ts"
 import { setInterfaceLanguage } from "../src/i18n/index.ts"
 import { apply, BARE_LABEL, commands, complete, lookup, setModelChoices } from "../src/cli/commands.ts"
 
@@ -22,7 +23,8 @@ describe("command table", () => {
         const rows = stripAnsi(helpText(columns)).split("\n")
         for (const command of commands()) expect(rows.some((row) => row.startsWith(`  ${command.name} `)), command.name).toBe(true)
         for (const key of ["shift-tab", "esc", "ctrl-c"]) expect(rows.some((row) => row.startsWith(`  ${key} `)), key).toBe(true)
-        for (const row of rows) expect(displayWidth(row)).toBeLessThan(columns)
+        // Hung under the command, no row is broken a second time
+        expect(commandLines(rows.join("\n"), columns, true)).toHaveLength(rows.length)
       }
       const hints = commands().flatMap((command) => [command.hint, command.bareHint ?? "", ...(command.args ?? []).map((arg) => arg.hint)]).filter(Boolean)
       if (language !== "en") for (const hint of hints) expect(hint).toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/)

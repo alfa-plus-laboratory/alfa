@@ -50,7 +50,7 @@ import { replay } from "./replay.ts"
 import { rewindCommand } from "./rewind.ts"
 import { relativeTime } from "./sessions.ts"
 import { Activity } from "./activity.ts"
-import { displayWidth, padToWidth, wrapToWidth } from "./width.ts"
+import { displayWidth, padToWidth, wrapHanging } from "./width.ts"
 import { terminalText } from "./terminal-text.ts"
 import { theme } from "./theme.ts"
 
@@ -791,10 +791,14 @@ async function modelCommand(arg: string, deps: InteractiveDeps): Promise<void> {
 
 /** From the command table itself, so that a new command can't be missing here */
 export function helpText(columns: number): string {
-  const rows: Array<[string, string]> = [...t.helpKeys, ["", ""], ...commands().map((one): [string, string] => [one.name, one.hint])]
+  return twoColumns([...t.helpKeys, ["", ""], ...commands().map((one): [string, string] => [one.name, one.hint])], columns)
+}
+
+/** Five columns are the elbow and the indent that commandLines puts in front */
+function twoColumns(rows: Array<[string, string]>, columns: number): string {
   const name = Math.max(...rows.map(([key]) => displayWidth(key))) + 2
   return rows.map(([key, text]) => {
-    const [first = "", ...rest] = wrapToWidth(text, Math.max(8, columns - name - 3))
+    const [first = "", ...rest] = wrapHanging(text, Math.max(8, columns - name - 5))
     return ["  " + padToWidth(key, name) + theme.dim(first), ...rest.map((line) => " ".repeat(name + 2) + theme.dim(line))].join("\n").trimEnd()
   }).join("\n")
 }
@@ -815,11 +819,9 @@ async function permissionCommand(arg: string, deps: InteractiveDeps): Promise<vo
   }
   if (arg.length === 0) {
     const current = deps.gate.permissionMode
-    const lines = [theme.dim("  ") + t.currentMode(theme.bold(current), modeInfo(current).hint)]
-    for (const mode of MODES) {
-      const marker = mode === current ? theme.green("  ● ") : "    "
-      lines.push(marker + theme.bold(mode.padEnd(12)) + theme.dim(modeInfo(mode).hint))
-    }
+    // The list marks it, unless it is one that the list leaves out
+    const lines = MODES.includes(current) ? [] : [theme.dim("  ") + t.currentMode(theme.bold(current), modeInfo(current).hint)]
+    lines.push(twoColumns(MODES.map((mode): [string, string] => [(mode === current ? theme.green("● ") : "  ") + theme.bold(mode), modeInfo(mode).hint]), process.stdout.columns ?? 80))
     lines.push(...rememberedLines(deps))
     lines.push(theme.dim(`  ${t.modeHowTo}`))
     deps.reply(lines.join("\n"))
