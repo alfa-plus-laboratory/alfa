@@ -35,6 +35,7 @@ import type { McpState } from "../mcp/manager.ts"
 import type { PromptRequest } from "../permission/gate.ts"
 import { fromWireMode, wireMode } from "../permission/mode.ts"
 import type { Ruleset } from "../permission/rules.ts"
+import { checkRules } from "../permission/user-rules.ts"
 import { match } from "../permission/wildcard.ts"
 import type { AssistantMessage, ToolPart } from "../session/schema.ts"
 import { Store } from "../session/store.ts"
@@ -522,10 +523,13 @@ export class Driver {
       if (this.host) setEffort(this.host, level ?? undefined)
       else session.effort = level ?? null
     }
-    const permissions = asRecord(settings["permissions"])
-    if (["ask", "allow", "deny"].some((key) => Array.isArray(permissions[key]))) {
-      const rules = (key: string) => (Array.isArray(permissions[key]) ? permissions[key] : []).filter((one): one is string => typeof one === "string")
-      ;(await this.open()).setPermissions({ allow: rules("allow"), ask: rules("ask"), deny: rules("deny") })
+    // What else a host has beside the three lists is its own business
+    const given = settings["permissions"] ?? {}
+    const lists = typeof given !== "object" || Array.isArray(given) ? given : Object.fromEntries(Object.entries(given).filter(([key, value]) => ["ask", "allow", "deny"].includes(key) && value != null))
+    if (Object.keys(lists).length > 0) {
+      const rules = checkRules(lists)
+      if (typeof rules === "string") throw new Error(`permissions: ${rules}`)
+      ;(await this.open()).setPermissions(rules)
     }
     if (problems.length > 0) warn(problems.join(" "))
     return problems.length > 0 ? { warnings: problems } : {}

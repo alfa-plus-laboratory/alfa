@@ -60,6 +60,9 @@ test("the rules of a host hold even where nothing is asked, and a rule that can'
   const d = drive(bench, ["--permission-mode", "bypassPermissions"])
   expect((await d.control({ subtype: "apply_flag_settings", settings: { permissions: { ask: ["Bash(mkdir guarded)"], deny: ["Edit(secret/**)"] } } }))["subtype"]).toBe("success")
   expect((await d.control({ subtype: "apply_flag_settings", settings: { permissions: { deny: ["Edit("] } } }))["subtype"]).toBe("error")
+  // A list in another form was a success, and nothing applied
+  for (const permissions of [{ deny: "Bash(touch *)" }, { deny: { a: 1 } }, { deny: ["Bash(touch *)", 5] }, ["Bash(touch *)"], "Bash(touch *)"]) expect([permissions, (await d.control({ subtype: "apply_flag_settings", settings: { permissions } }))["subtype"]]).toEqual([permissions, "error"])
+  expect((await d.control({ subtype: "apply_flag_settings", settings: { permissions: { defaultMode: "plan", allow: null } } }))["subtype"]).toBe("success")
   d.user("go")
   const request = await d.wait(asks)
   expect(request["request"]).toMatchObject({ tool_name: "Bash", input: { command: "mkdir guarded" } })
