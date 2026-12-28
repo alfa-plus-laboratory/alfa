@@ -155,7 +155,7 @@ describe("discover", () => {
 describe("configure", () => {
   const read = (path: string): Wire => JSON.parse(readFileSync(path, "utf8")) as Wire
 
-  test("stores what was chosen, the key apart, and leaves the rest alone: the window of a server of one's own is no choice", async () => {
+  test("stores what was chosen, the key apart, and leaves the rest alone: what a server of one's own says is no choice", async () => {
     const server = serve(llamaCpp(32_768), KEY)
     const bench = home({ language: { interface: "ja" }, providers: { other: { type: "openai-chat", baseURL: "http://localhost:1/v1", models: { m: {} } } } })
     const { data } = await bench.op("configure", { provider: { id: "desk", type: "openai-chat", base_url: server.url, api_key: KEY }, model: "small", max_output: 4_096 })
@@ -163,9 +163,9 @@ describe("configure", () => {
     const config = read(bench.config)
     expect(config).toMatchObject({
       language: { interface: "ja" }, model: "desk/small",
-      providers: { other: { models: { m: {} } }, desk: { type: "openai-chat", baseURL: `${server.url}/v1`, models: { small: { limit: { output: 4_096 }, images: true } } } },
+      providers: { other: { models: { m: {} } }, desk: { type: "openai-chat", baseURL: `${server.url}/v1`, models: {} } },
     })
-    expect(config["providers"].desk.models.small.limit).not.toHaveProperty("context")
+    expect(config["providers"].desk.models).toEqual({ small: { limit: { output: 4_096 } } })
     expect(JSON.stringify(config)).not.toContain(KEY)
     expect(read(bench.auth)).toMatchObject({ desk: { apiKey: KEY } })
     expect((await bench.op("probe")).data).toMatchObject({ configured: true, key_set: true, error: "" })
@@ -201,11 +201,40 @@ describe("configure", () => {
     expect(existsSync(bench.config)).toBe(false)
   })
 
-  test("more than the server has is cut down, and what can't work is refused with nothing written", async () => {
+  test("★ whether a server takes images is asked at every start, and stored only if somebody chose it", async () => {
+    const seeing = serve(llamaCpp(32_768)), blind = serve(llamaCpp(32_768, { modalities: { vision: false } })), bench = home()
+    const provider = { id: "desk", base_url: `${seeing.url}/v1`, no_key: true }
+    const vision = async (): Promise<unknown> => (await bench.op("probe")).data.vision
+    const move = (from: string, to: string) => writeFileSync(bench.config, readFileSync(bench.config, "utf8").replace(from, to))
+    await bench.op("configure", { provider, model: "small" })
+    expect(await vision()).toBe(true)
+    move(seeing.url, blind.url)
+    expect(await vision()).toBe(false)
+    move(blind.url, seeing.url)
+    await bench.op("configure", { provider, model: "small", vision: false })
+    expect([read(bench.config)["providers"].desk.models.small, await vision()]).toEqual([{ images: false }, false])
+    // One with a key is no exception: what it says today isn't the caller's word
+    const far = serve(plain([{ id: "eyes", max_model_len: 65_536, architecture: { input_modalities: ["text", "image"] } }]), KEY)
+    expect((await bench.op("configure", { provider: { id: "far", base_url: `${far.url}/v1`, api_key: KEY }, model: "eyes" })).ok).toBe(true)
+    expect(read(bench.config)["providers"].far.models.eyes).not.toHaveProperty("images")
+  })
+
+  test("★ a window larger than the server's: the server's counts, today's and tomorrow's, and the caller is told", async () => {
+    const server = serve(llamaCpp(32_768)), larger = serve(llamaCpp(65_536)), bench = home()
+    const { data } = await bench.op("configure", { provider: { id: "desk", base_url: `${server.url}/v1`, no_key: true }, model: "small", context: 200_000, max_output: 4_096 })
+    expect(data.warning).toMatch(/^window: .*32768 tokens, so that is what counts/)
+    expect(read(bench.config)["providers"].desk.models.small).toEqual({ limit: { output: 4_096 } })
+    expect((await bench.op("probe")).data).toMatchObject({ context: 32_768, context_source: "server" })
+    writeFileSync(bench.config, readFileSync(bench.config, "utf8").replace(server.url, larger.url))
+    expect((await bench.op("probe")).data).toMatchObject({ context: 65_536, context_source: "server" })
+    // A smaller one is a choice, and stays
+    await bench.op("configure", { provider: { id: "desk", base_url: `${server.url}/v1`, no_key: true }, model: "small", context: 20_000 })
+    expect((await bench.op("probe")).data).toMatchObject({ context: 20_000, context_source: "config" })
+  })
+
+  test("what can't work is refused with nothing written", async () => {
     const server = serve(llamaCpp(32_768)), tiny = serve(llamaCpp(4_096)), bench = home()
     const provider = { id: "desk", base_url: `${server.url}/v1`, no_key: true }
-    expect((await bench.op("configure", { provider, model: "small", context: 200_000 })).data).toMatchObject({ warning: expect.stringMatching(/^window: .*32768/) })
-    expect(read(bench.config)["providers"].desk.models.small.limit.context).toBe(32_768)
     expect((await bench.op("configure", { provider, model: "large", context: 32_768 })).data).toMatchObject({ warning: "model_not_found: large" })
     const before = readFileSync(bench.config, "utf8")
     const code = async (args: Wire) => (/^\w+/.exec((await bench.op("configure", { provider, model: "small", ...args }))["error"]) ?? [])[0]

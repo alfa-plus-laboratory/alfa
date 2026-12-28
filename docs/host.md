@@ -81,4 +81,4 @@ Arguments as JSON on stdin, one line `{"ok":true,"data":…}` or `{"ok":false,"e
 
 A key can go in and never comes out: `key_set` says whether there is one. `discover` never sends a stored key, and `configure` forgets it when the address changes.
 
-`context` is a choice of the user. Without it nothing is stored: alfa asks a server of the user's own at every start, and `probe` then says `"context_source":"server"`. If the server can't be asked, `configure` answers with the reason (`unreachable`, `auth_failed`, …); `need_context` means that it answered and doesn't know.
+`context` and `vision` are choices of the user. Without them nothing is stored: alfa asks a server of the user's own at every start, and `probe` then says `"context_source":"server"`. A `context` above what the server runs with isn't stored either: `warning` then begins with `window:` and names the server's. If the server can't be asked, `configure` answers with the reason (`unreachable`, `auth_failed`, …); `need_context` means that it answered and doesn't know.

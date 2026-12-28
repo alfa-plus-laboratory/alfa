@@ -205,11 +205,13 @@ async function configure(args: Args): Promise<unknown> {
     throw new OpError("need_context", "the server doesn't say how large the window is")
   }
   if (context === undefined && served?.context && served.context < MIN_CONTEXT) throw new OpError("bad_context", `the server runs with ${served.context} tokens, and at least ${MIN_CONTEXT} are needed`)
-  if (context !== undefined && served?.context && context > served.context) warning = `window: ${uiText(`the server runs with ${served.context} tokens`, `服务器实际只有 ${served.context} tokens`, `サーバーは ${served.context} トークンで動いています`)}`
+  const excess = context !== undefined && !!served?.context && context > served.context
+  if (excess) warning = `window: ${uiText(`the server runs with ${served.context} tokens, so that is what counts`, `服务器实际只有 ${served.context} tokens，以此为准`, `サーバーは ${served.context} トークンで動いているため、その値を使います`)}`
 
-  // alfa asks a server of the user's own at every start. Its window of today, written down, would
-  // look like the user's choice, and hold when the server is started with a larger one
-  const asked = context === undefined && isLocalEndpoint({ type, baseURL: typed, ...(useKey ? {} : { noKey: true }), ...(raw["local"] === true ? { local: true } : {}) })
+  // ★ alfa asks a server of the user's own at every start. What it says today, written down,
+  //   would look like the user's choice, and hold when the server is started with a larger
+  //   window or with its vision part. A number above the server's is no choice either
+  const asked = (context === undefined || excess) && isLocalEndpoint({ type, baseURL: typed, ...(useKey ? {} : { noKey: true }), ...(raw["local"] === true ? { local: true } : {}) })
   const room = Math.min(context ?? Infinity, served?.context ?? Infinity)
   const limit: ModelLimit = asked || room === Infinity ? {} : { context: room, output: DEFAULT_OUTPUT }
   if (output !== undefined) limit.output = output
@@ -218,7 +220,7 @@ async function configure(args: Args): Promise<unknown> {
   const entry: ModelConfig = {
     ...modelBefore,
     ...(limit.output !== undefined ? { limit } : {}),
-    ...(typeof args["vision"] === "boolean" ? { images: args["vision"] } : typeof served?.vision === "boolean" ? { images: served.vision } : {}),
+    ...(typeof args["vision"] === "boolean" ? { images: args["vision"] } : {}),
   }
   const { noKey: _noKey, disabled: _off, models: listed, local: _local, ...kept } = (sameAddress && before ? before : {}) as Partial<ProviderConfig>
   const provider: ProviderConfig = {
