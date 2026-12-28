@@ -19,7 +19,7 @@
  */
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, resolve, sep } from "node:path"
+import { join, relative, resolve, sep } from "node:path"
 import { canonicalPath, within } from "../../fs/guard.ts"
 import { configDir, dataDir } from "../../util/xdg.ts"
 import { DEFAULTS } from "../rules.ts"
@@ -74,7 +74,17 @@ export function isSecretPath(path: string, base: string, real?: string): boolean
   //   ~/.ssh/id_ed25519 is only caught on the resolved side. And both cases: on macOS
   //   and Windows `.ENV` opens `.env`, while the patterns are written in lower case. On
   //   a case-sensitive system the folded check only errs toward review
-  return [...new Set([absolute, real ?? canonicalPath(absolute)])].some((candidate) => hasSecretName(candidate) || ownFile(candidate))
+  return [...new Set([absolute, real ?? canonicalPath(absolute)])].some((candidate) => ownFile(candidate) ||
+    (hasSecretName(candidate) && (ACCOUNT_SECRETS.test(candidate) || hasSecretName(belowBase(candidate, base)))))
+}
+
+/**
+ * Whoever works in `~/code/secret-santa` has a project of that name: without this, every text
+ * file in it was a secret, its AGENTS.md too. A folder called just `secrets` is one.
+ */
+function belowBase(path: string, base: string): string {
+  const home = [resolve(base), canonicalPath(base)].find((each) => within(path, each))
+  return home === undefined || /(?:^|\/)\.?(?:secrets?|credentials?)(?:\/|$)/i.test(home) ? path : path.slice(home.length)
 }
 
 /**
@@ -82,7 +92,10 @@ export function isSecretPath(path: string, base: string, real?: string): boolean
  * lead to something the read tool would ask about.
  */
 export function leadsAway(path: string, root: string): boolean {
-  return !within(canonicalPath(path), canonicalPath(root)) || isSecretPath(path, root)
+  const real = canonicalPath(path), home = canonicalPath(root)
+  if (!within(real, home)) return true
+  // Without a link it is the file it says it is, and a skill may be called secret-scan
+  return real !== join(home, relative(root, path)) && isSecretPath(real, home)
 }
 
 /** alfa's keys and sessions; the saved tool output is there to be read back */

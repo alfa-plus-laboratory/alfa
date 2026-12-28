@@ -430,7 +430,7 @@ class Place {
     for (const folder of folders) for (const path of this.places(folder)) {
       if (isSecretPath(folder, this.root) || isSecretPath(path, this.root)) return false
       if (!within(canonicalPath(path), this.home)) return false
-      const found = secretsBelow(path)
+      const found = secretsBelow(path, this.root)
       if (found === undefined || (links && linksOutside(path, this.home))) return false
       for (const secret of view.opens(found, path)) {
         this.secrets.add(relative(this.home, secret))
@@ -687,9 +687,9 @@ const WALK_KEPT_MS = 5_000
 let walked: { dir: string; at: number; files: string[] | undefined; links: Set<string> } | undefined
 
 /** Files below that may hold secrets. undefined = too many files to look at */
-export function secretsBelow(dir: string): string[] | undefined {
+export function secretsBelow(dir: string, root: string): string[] | undefined {
   // Only links are followed: that costs a look at the disk each, and there can be thousands of files
-  return filesBelow(dir)?.filter((path) => (walked?.links.has(path) ? isSecretPath(path, dir) : hasSecretName(path)))
+  return filesBelow(dir)?.filter((path) => (walked?.links.has(path) ? isSecretPath(path, root) : hasSecretName(path) && isSecretPath(path, root, path)))
 }
 
 /** Every file below, other people's packages left out. undefined = too many */
