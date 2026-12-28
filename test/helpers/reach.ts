@@ -9,7 +9,7 @@
  */
 const MODULES: Record<string, RegExp | undefined> = {
   // The names that only read. Whatever Node adds later counts until somebody has looked at it
-  fs: /^(?:(?:readFile|readdir|stat|lstat|realpath|readlink|exists|access)(?:Sync)?|readSync|closeSync|createReadStream)$/,
+  fs: /^(?:(?:readFile|readdir|stat|lstat|realpath|readlink|exists|access)(?:Sync)?|constants|readSync|closeSync|createReadStream)$/,
   os: /^/, path: /^/, url: /^/, util: /^/, crypto: /^/, buffer: /^/, zlib: /^/, tty: /^/, async_hooks: /^/, "stream/promises": /^/,
 }
 const PACKAGES = /^(?:ai|@ai-sdk\/(?:anthropic|openai|openai-compatible|provider|provider-utils)|zod|diff|picocolors)(?:\/|$)/

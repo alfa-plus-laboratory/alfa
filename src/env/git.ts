@@ -9,7 +9,7 @@
  *   overridden, and in the repository's own config every setting has to be one that is known to
  *   start nothing. What isn't known makes it a repository that git isn't quiet in.
  */
-import { lstatSync, readFileSync } from "node:fs"
+import { lstatSync, readdirSync, readFileSync } from "node:fs"
 import { join, parse, sep } from "node:path"
 import { canonicalPath, within } from "../fs/guard.ts"
 import { installed } from "./installed.ts"
@@ -19,6 +19,8 @@ const SWITCHED_OFF = {
   "core.fsmonitor": "false",
   "core.hooksPath": "/dev/null",
   "log.showSignature": "false",
+  // `git diff` writes the index when a file only has a new time, and GIT_OPTIONAL_LOCKS doesn't stop it
+  "diff.autoRefreshIndex": "false",
   // Not a folder with HEAD, objects and a config that somebody committed (git 2.38)
   "safe.bareRepository": "explicit",
   // Git runs git in a submodule, with that one's own config
@@ -58,7 +60,9 @@ export function lookingGitEnv(root: string): Record<string, string> {
 const STARTS_NOTHING = new RegExp(`^(?:${[
   "core\\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|eol|safecrlf|sparsecheckout|sparsecheckoutcone|untrackedcache|commitgraph|longpaths|quotepath|abbrev|hookspath)",
   "extensions\\.\\w+", "(?:user|author|committer)\\.\\w+", "(?:pull|push|fetch|init|gc|rebase|rerere|advice)\\.\\w+", "commit\\.gpgsign", "tag\\.gpgsign",
-  "remote\\..*\\.(?:url|pushurl|fetch|push|mirror|prune|tagopt|promisor|partialclonefilter|gh-resolved)", "branch\\..*", "submodule\\..*\\.(?:url|active)", "submodule\\.active", "lfs\\..*", "https?\\..*",
+  "remote\\..*\\.(?:url|pushurl|fetch|push|mirror|prune|tagopt|promisor|partialclonefilter|gh-resolved)",
+  // Of one branch. `branch.sort` can be the signature, and then git asks gpg for it
+  "branch\\..*\\..*", "branch\\.autosetup(?:merge|rebase)", "submodule\\..*\\.(?:url|active)", "submodule\\.active", "lfs\\..*", "https?\\..*",
 ].join("|")})$`, "s")
 
 /**
@@ -71,6 +75,8 @@ export function onlyLooks(dir: string, root: string): boolean {
   const [git, top] = looked as [string, string]
   // A link, a file that names another folder, `core.worktree`: all of them lead somewhere else
   if (git !== join(top, ".git") || !within(canonicalPath(root), top)) return false
+  // Whoever reads an index in two parts gives the shared one a new time
+  if (readdirSync(git).some((name) => name.startsWith("sharedindex."))) return false
   const settings = look(["config", "--list", "-z", "--show-scope"], dir, root)?.split("\0").slice(0, -1) ?? []
   let overridden = false
   for (let at = 0; at < settings.length; at += 2) {

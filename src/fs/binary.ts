@@ -40,35 +40,37 @@ export function isBinaryPath(path: string): boolean {
   return BINARY_EXTENSIONS.has(extname(path).toLowerCase())
 }
 
-/** ⚠ Only for a regular file: opening a named pipe waits for its other end, for ever */
-export function isBinaryFile(path: string): boolean {
-  if (isBinaryPath(path)) return true
-
+/** ⚠ Only for a regular file: opening a named pipe waits for its other end, for ever. undefined = it can't be read */
+export function firstBytes(path: string, count: number): Uint8Array | undefined {
   let fd: number
   try {
     fd = openSync(path, "r")
   } catch {
-    return false
+    return undefined
   }
-
   try {
-    const buf = Buffer.alloc(SAMPLE_BYTES)
-    const read = readSync(fd, buf, 0, SAMPLE_BYTES, 0)
-    if (read === 0) return false
-
-    let nonPrintable = 0
-    for (let i = 0; i < read; i++) {
-      const byte = buf[i]!
-      if (byte === 0) return true // a NUL is an instant veto
-      // Allow \t \n \r and printable ASCII; >=0x80 is taken as UTF-8 multibyte and
-      // not counted
-      const printable = byte === 9 || byte === 10 || byte === 13 || (byte >= 32 && byte < 127) || byte >= 128
-      if (!printable) nonPrintable++
-    }
-    return nonPrintable / read > NONPRINTABLE_RATIO
+    const bytes = Buffer.alloc(count)
+    return bytes.subarray(0, readSync(fd, bytes, 0, count, 0))
   } catch {
-    return false
+    return undefined
   } finally {
     closeSync(fd)
   }
+}
+
+/** ⚠ As firstBytes: only for a regular file */
+export function isBinaryFile(path: string): boolean {
+  if (isBinaryPath(path)) return true
+  const sample = firstBytes(path, SAMPLE_BYTES)
+  if (!sample || sample.length === 0) return false
+
+  let nonPrintable = 0
+  for (const byte of sample) {
+    if (byte === 0) return true // a NUL is an instant veto
+    // Allow \t \n \r and printable ASCII; >=0x80 is taken as UTF-8 multibyte and
+    // not counted
+    const printable = byte === 9 || byte === 10 || byte === 13 || (byte >= 32 && byte < 127) || byte >= 128
+    if (!printable) nonPrintable++
+  }
+  return nonPrintable / sample.length > NONPRINTABLE_RATIO
 }

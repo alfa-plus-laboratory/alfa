@@ -15,15 +15,16 @@
  * line runs as it was written, with nothing in its environment that is worth showing and
  * nothing that makes one of these programs start another (plainEnv, lookingGitEnv).
  */
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, join, relative, resolve } from "node:path"
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path"
 import { onlyLooks } from "../env/git.ts"
+import { isPlaceholder } from "../env/installed.ts"
+import { firstBytes } from "../fs/binary.ts"
 import { canonicalPath, within } from "../fs/guard.ts"
-import { findWorkspaceRoot } from "../fs/workspace.ts"
 import { isProtectedPath } from "./auto/protected.ts"
 import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
-import { expand, filesBelow, follow, isFolder, leavesOut, MANY, ofTheSystem } from "./files.ts"
+import { expand, filesBelow, follow, isDevice, isFolder, leavesOut, MANY, ofTheSystem } from "./files.ts"
 import { FIND_WITH_VALUE, FIND_WORDS, GIT_LOOKING, LOOKING, PINS_VERSION, readOptions, VERSION_OF, type Known, type ReadOptions } from "./options.ts"
 
 /** `edits` = nothing but looking, and making, copying or moving files in the workspace */
@@ -239,17 +240,22 @@ class Judge {
     return dir
   }
 
-  /** A folder of the project in PATH makes any name a program of the project */
-  private installed(name: string): void {
-    for (const each of (process.env["PATH"] ?? "").split(process.platform === "win32" ? ";" : ":")) {
-      const dir = canonicalPath(resolve(this.dir, each)), there = existsSync(join(dir, name))
-      if (within(dir, this.home) && (there || this.changed.some((path) => within(path, dir)))) no(`${name} may be a file of this project`)
-      if (there) return
+  /**
+   * A folder of the project in PATH makes any name a program of the project, and so does a link
+   * to one of its files. @returns the file that the shell takes: the first that it may run
+   */
+  private installed(name: string): string | undefined {
+    for (const each of (process.env["PATH"] ?? "").split(delimiter)) for (const own of process.platform === "win32" ? [name, `${name}.exe`] : [name]) {
+      const dir = canonicalPath(resolve(this.dir, each)), file = join(dir, own), there = existsSync(file)
+      if (within(dir, this.home) ? there || this.changed.some((path) => within(path, dir)) : within(canonicalPath(file), this.home)) no(`${name} may be a file of this project`)
+      if (there && mayRun(file)) return file
     }
+    return undefined
   }
 
   private look(name: string, known: Known, args: Word[]): void {
     const read = this.options(name, known, args), operands = read.operands.map((at) => args[at]!)
+    if (known.starts) this.installed(known.starts)
     const has = (...names: string[]) => names.some((each) => read.options.has(each))
     if (known.operands === "none" && operands.length > 0) no(`${name} gets more than options`)
     if (name === "date" && operands.some((word) => !word.text.startsWith("+"))) no("date may set the clock")
@@ -259,7 +265,12 @@ class Judge {
       if (name === "jq" && !JQ_PATH.test(operands[0]?.text ?? "")) no("of jq only a path such as `.scripts.test` is plain")
     }
     if (args.some((word) => word.glob && !files.includes(word))) no("a wildcard stands where no file is expected")
-    if (known.operands === "names" || has("files")) return files.forEach((word) => { this.names(word) })
+    if (known.operands === "names" || has("files")) {
+      for (const path of files.flatMap((word) => this.names(word))) if (known.opens) this.opens(path)
+      return
+    }
+    // These two read an option wherever it stands, on every platform
+    if (name !== "rg" && name !== "jq") for (const at of read.late) this.show(args[at]!)
     if (name === "rg" || has("r", "recursive") && name.endsWith("grep")) return this.search(name, files, read)
     for (const word of files) this.show(word)
     // Given a folder, diff shows the files in it without being told to
@@ -275,7 +286,7 @@ class Judge {
   private names(word: Word): string[] {
     if (!word.glob) return word.text === "-" ? [] : [follow(this.dir, word.text)]
     if (this.changed.length > 0) no("a wildcard stands behind a change in the same line")
-    const names = expand(word.text, this.dir) ?? no(`${word.text} is too many files`)
+    const names = expand(word.text, this.dir) ?? no(`${word.text} is too many files, or some whose names are no text`)
     if ([word.text, ...names].some((each) => /^[-(!),+]/.test(each))) no(`${word.text} finds a name that looks like an option`)
     return [word.text, ...names].map((each) => follow(this.dir, each))
   }
@@ -284,9 +295,13 @@ class Judge {
     for (const path of this.names(word)) {
       const real = canonicalPath(path)
       if (isSecretPath(path, this.root, real)) no(`it would show ${relative(this.home, path)}, which may hold a secret`)
-      if ([path, real].some((each) => /^\/dev\/(?!null$|stdin$)/.test(each))) no(`${path} is a device`)
+      this.opens(path, real)
       if (!within(real, this.home) && !ofTheSystem(real)) this.outside.add(real)
     }
+  }
+
+  private opens(path: string, real?: string): void {
+    if (isDevice(path, real)) no(`${path} is a device or a pipe`)
   }
 
   /** A search goes through everything below; naming only the folder hid the secrets in it */
@@ -296,7 +311,8 @@ class Judge {
     for (const path of folders.length > 0 ? folders.flatMap((word) => this.names(word)) : [this.dir]) {
       if (isSecretPath(path, this.root)) no(`it would show ${relative(this.home, path)}, which may hold a secret`)
       if (!within(canonicalPath(path), this.home)) no("it searches outside the workspace")
-      const below = filesBelow(path) ?? no("it searches too many files")
+      this.opens(path)
+      const below = filesBelow(path) ?? no("it searches too many files, or some whose names are no text")
       // Only links are followed: that costs a look at the disk each, and there can be thousands of files
       for (const file of below.files) {
         if ((below.links.has(file) ? isSecretPath(file, this.root) : hasSecretName(file) && isSecretPath(file, this.root, file)) && !skips(file, path)) this.secrets.add(relative(this.home, file))
@@ -317,11 +333,14 @@ class Judge {
   private version(name: string, args: string[]): void {
     if (args.length !== 1 || !VERSION_OF[name]!.test(args[0]!)) no(`${name} runs a program`)
     if (this.changed.length > 0) no(`it asks ${name} behind a change in the same line`)
-    // The workspace may be a folder of a repository, whose files count as well
-    for (let at = canonicalPath(this.dir), top = findWorkspaceRoot(this.home); ; at = dirname(at)) {
+    // Which files of the project it goes by, and what it starts or fetches then, differs from one manager to the next
+    const file = this.installed(name)
+    if (file && (isShim(file, name) || isPlaceholder(file))) no(`a version manager decides which ${name} runs`)
+    // They look up to the top of the disk
+    for (let at = canonicalPath(this.dir); ; at = dirname(at)) {
       const pins = readdirSync(at).find((each) => PINS_VERSION.test(each) || (each === "package.json" && /"volta"/.test(readFileSync(join(at, each), "utf8"))))
       if (pins) no(`${pins} says which ${name} runs`)
-      if (at === top || !within(dirname(at), top)) return
+      if (at === dirname(at)) return
     }
   }
 
@@ -338,8 +357,10 @@ class Judge {
     if (known.operands === "none" && operands.length > 0 && !read.options.has("list")) no(`git ${sub} may change something`)
     if (words.some((word) => word.glob && !operands.includes(word))) no("a wildcard stands where no file is expected")
     for (const word of operands) this.names(word)
-    // These formats ask a program for the signature
-    if (words.some((word) => /%G|%\(signature/.test(word.text))) no("it checks signatures")
+    // It no longer looks into files that only have a new time, see SWITCHED_OFF in env/git.ts
+    if (sub === "diff" && ["name-only", "name-status", "quiet", "exit-code"].some((each) => read.options.has(each)) && !["cached", "staged"].some((each) => read.options.has(each)) && !operands.some(({ text }) => text.includes(".."))) {
+      no("this git diff would also name files that only have a new time. `git status --short` and `git diff --stat` tell what has changed")
+    }
     if (known.operands === "files") for (const { text } of operands) {
       // Git looks for files by itself, and compares two files outside of the repository
       if (/[*?[\\]|^[:!]|^\/|(?:^|[/:])\.\.(?:\/|$)/.test(text)) no(`${text} is not a plain name for git`)
@@ -374,10 +395,13 @@ class Judge {
     if (!below || below.files.length > MANY || below.links.size > 0) return no(`${name} gets a folder with links or too many files in it`)
     // Whether `into` is a folder may change until it runs, so both places have to be fine
     for (const path of [from, ...below.files]) {
+      // Such as node_modules, which nobody has looked into
+      if (path !== from && isFolder(path)) no(`${name} gets ${relative(this.home, path)}, a folder of other people's files`)
       if (!within(canonicalPath(path), this.home)) no(`${name} reaches outside the workspace`)
       if (isSecretPath(path, this.root)) no(`${relative(this.home, path)} may hold a secret`)
       if (name === "mv") this.writes(path)
-      if (canonicalPath(into) !== this.home) this.writes(join(into, relative(from, path)))
+      // `cp -r x/. .` puts what is in x next to x
+      if (path !== from || canonicalPath(into) !== this.home) this.writes(join(into, relative(from, path)))
       this.writes(join(into, basename(from), relative(from, path)))
     }
   }
@@ -390,4 +414,14 @@ class Judge {
     if (isSecretPath(path, this.root, real)) no(`${relative(this.home, real)} may hold a secret`)
     this.changed.push(real)
   }
+}
+
+function mayRun(file: string): boolean {
+  try { accessSync(file, constants.X_OK); return statSync(file).isFile() } catch { return false }
+}
+
+/** Is it a version manager that answers to this name? As a script, as a link to itself, in a folder for that, or, rustup, as another name of the same file */
+function isShim(file: string, name: string): boolean {
+  const real = canonicalPath(file), start = firstBytes(real, 2)
+  return !basename(real).startsWith(name.replace(/3$/, "")) || /[\\/]shims[\\/]/.test(`${file}\n${real}`) || existsSync(join(dirname(real), "rustup")) || !start || Buffer.from(start).toString() === "#!"
 }

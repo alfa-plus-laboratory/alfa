@@ -230,7 +230,7 @@ describe.skipIf(process.platform === "win32")("a program of the project, with a 
       expect([log, entries.length > 0, entries.filter((entry) => UNWANTED.test(entry))]).toEqual([log, true, []])
     }
   })
-  test.failing("a line that only looks doesn't run it through a link from outside", async () => { expect((await ran(linked)).length).toBe(0) })
+  test("★ a line that only looks doesn't run it through a link from outside", async () => { expect((await ran(linked)).length).toBe(0) })
 })
 
 describe.skipIf(process.platform === "win32")("a check after edits that only looks", () => {

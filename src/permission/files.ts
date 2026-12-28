@@ -30,20 +30,39 @@ export function isFolder(path: string): boolean {
   try { return statSync(path).isDirectory() } catch { return false }
 }
 
-/** For one name, without a slash in it. ⚠ From a bracket on everything matches: classes like `[[:alpha:]]` differ between programs, and too many files is the safe mistake */
-export function nameMatcher(glob: string): RegExp {
-  const at = glob.indexOf("["), known = at < 0 ? glob : glob.slice(0, at)
-  return new RegExp(`^${known.replaceAll(/[.+^${}()|\]\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".")}${at < 0 ? "" : ".*"}$`, "su")
+/** A device, a pipe or a socket: whoever reads it may wait for ever, take something away from it, or be connected */
+export function isDevice(path: string, real = canonicalPath(path)): boolean {
+  // The command's own input, wherever that leads for alfa
+  if (path === "/dev/null" || path === "/dev/stdin") return false
+  if ([path, real].some((each) => within(each, "/dev") && each !== "/dev" && each !== "/dev/null")) return true
+  const stat = statSync(path, { throwIfNoEntry: false })
+  return stat !== undefined && !stat.isFile() && !stat.isDirectory()
 }
 
-/** The names the shell puts in place of a pattern. undefined = too many */
+/**
+ * For one name, without a slash in it. ⚠ From a bracket on everything matches: classes like
+ * `[[:alpha:]]` differ between programs, and too many files is the safe mistake. The same for a
+ * name that isn't ASCII: how many `?` an `é` takes depends on the locale, one or two. There only
+ * the ends of the pattern count.
+ */
+export function nameMatcher(glob: string): { test(name: string): boolean } {
+  const at = glob.indexOf("["), known = at < 0 ? glob : glob.slice(0, at)
+  const usual = new RegExp(`^${known.replaceAll(/[.+^${}()|\]\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".")}${at < 0 ? "" : ".*"}$`, "su")
+  const ends = known.split(/[*?]/), wild = ends.length > 1 || at >= 0
+  return { test: (name) => usual.test(name) || (wild && /[^\0-\x7f]/.test(name) && name.startsWith(ends[0]!) && name.endsWith(at < 0 ? ends.at(-1)! : "")) }
+}
+
+/** Stands for bytes that are no text. Such a name leads nowhere from here, so nothing can be said about its file */
+const NO_TEXT = "\ufffd"
+
+/** The names the shell puts in place of a pattern. undefined = too many, or some that are no text */
 export function expand(pattern: string, dir: string): string[] | undefined {
   let found = [isAbsolute(pattern) ? "/" : ""]
   for (const part of pattern.split("/").filter(Boolean)) {
     if (!/[*?[]/.test(part)) { found = found.map((front) => `${front}${part}/`); continue }
     const name = nameMatcher(part)
     found = found.flatMap((front) => entries(resolve(dir, front)).map((each) => each.name).filter((each) => name.test(each) && (!each.startsWith(".") || /^[.[]/.test(part))).map((each) => `${front}${each}/`))
-    if (found.length > MANY) return undefined
+    if (found.length > MANY || found.some((each) => each.includes(NO_TEXT))) return undefined
   }
   return found.map((each) => each.replace(/(.)\/$/, "$1"))
 }
@@ -64,7 +83,7 @@ const WALK_LIMIT = 30_000
 const WALK_KEPT_MS = 5_000
 let walked: { dir: string; at: number; below: Below | undefined } | undefined
 
-/** What is below a folder; for a file the file itself. undefined = too many */
+/** What is below a folder; for a file the file itself. undefined = too many, or names that are no text */
 export function filesBelow(dir: string): Below | undefined {
   if (walked?.dir !== dir || performance.now() - walked.at > WALK_KEPT_MS) walked = { dir, below: walk(dir), at: performance.now() }
   return walked.below
@@ -78,7 +97,7 @@ function walk(dir: string): Below | undefined {
     const at = queue.pop()!
     // Not there or not ours to read: the command won't get further either
     for (const entry of entries(at)) {
-      if (++seen > WALK_LIMIT) return undefined
+      if (++seen > WALK_LIMIT || entry.name.includes(NO_TEXT)) return undefined
       const path = join(at, entry.name)
       if (entry.isDirectory() && !THIRD_PARTY.has(entry.name)) { queue.push(path); continue }
       below.files.push(path)
@@ -88,9 +107,9 @@ function walk(dir: string): Below | undefined {
   return below
 }
 
-/** What `rg -t` stands for. Another type may well be one that `.env` belongs to */
+/** What `rg -t` stands for. Another type may well be one that `.env` belongs to. Not java: it has *.properties in it */
 const TYPES: Record<string, string[]> = {
-  ts: ["*.ts", "*.tsx", "*.cts", "*.mts"], js: ["*.js", "*.jsx", "*.cjs", "*.mjs", "*.vue"], py: ["*.py", "*.pyi"], go: ["*.go"], rust: ["*.rs"], java: ["*.java"], css: ["*.css", "*.scss"],
+  ts: ["*.ts", "*.tsx", "*.cts", "*.mts"], js: ["*.js", "*.jsx", "*.cjs", "*.mjs", "*.vue"], py: ["*.py", "*.pyi"], go: ["*.go"], rust: ["*.rs"], css: ["*.css", "*.scss"],
 }
 
 /**
