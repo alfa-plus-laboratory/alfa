@@ -328,6 +328,19 @@ describe("config file", () => {
     expect(loadConfig(path).permission).toBe("default")
   })
 
+  test("★ saving something else doesn't turn that default into acceptEdits behind its author's back", () => {
+    const path = join(dir, "config.json"), saved = () => JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+    writeFileSync(path, JSON.stringify({ permission: "default" }))
+    saveConfig({ ...loadConfig(path), model: "a/b" }, path)
+    expect(saved()).toEqual({ permission: "default", model: "a/b" })
+    // The start in the terminal is what renews it, and says so
+    expect(renewPermissionMode(path)).toBe(true)
+    // Another choice is written down as one
+    writeFileSync(path, JSON.stringify({ permission: "default" }))
+    saveConfig({ ...loadConfig(path), permission: "confirm" }, path)
+    expect(saved()).toEqual({ permission: "confirm", permissionModes: 2 })
+  })
+
   test("the update leaves other modes alone, and a default written by hand after it", () => {
     const path = join(dir, "config.json")
     writeFileSync(path, JSON.stringify({ permission: "confirm" }))

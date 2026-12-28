@@ -727,7 +727,11 @@ function parseLimit(value: unknown, where: string): ModelLimit {
 }
 
 export function saveConfig(config: Config, path = configPath()): void {
-  saveJSON({ ...config, permissionModes: MODES_AS_OF }, path)
+  // ★ `alfa host configure` saves a model, and nobody reads what it says. Written with the mark
+  //   the "default" of a hand-written file would be `acceptEdits` for good, without the line that
+  //   tells its author about it. Only a start in the terminal does that, see renewPermissionMode
+  if (config.permission === "acceptEdits" && hasOldDefault(path)) saveJSON({ ...config, permission: "default" }, path)
+  else saveJSON({ ...config, permissionModes: MODES_AS_OF }, path)
 }
 
 function saveJSON(value: unknown, path: string): void {
