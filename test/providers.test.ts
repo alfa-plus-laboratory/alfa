@@ -5,6 +5,7 @@
 import { test, expect } from "bun:test"
 import { resolveProviders, buildRegistry } from "../src/llm/setup.ts"
 import { configureProvider } from "../src/cli/providers.ts"
+import { InputCancelled } from "../src/cli/secret-input.ts"
 import { loadConfig } from "../src/config/config.ts"
 import { loadAuth } from "../src/config/auth.ts"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -87,7 +88,27 @@ test("a local server is picked by its name, llama.cpp included, and comes with i
     ask: async () => "", say: (text) => { used += text },
   }).catch(() => {})
   expect(offered.slice(0, 4)).toEqual(["llama.cpp http://127.0.0.1:8080/v1", "Ollama http://127.0.0.1:11434/v1", "LM Studio http://127.0.0.1:1234/v1", "vLLM http://127.0.0.1:8000/v1"])
-  expect(used).toContain("openai-chat\nhttp://127.0.0.1:8080/v1")
+  expect(used).toContain("Chat Completions (OpenAI-compatible)\nhttp://127.0.0.1:8080/v1")
+})
+
+test("Esc in the middle goes back to the choice of a provider, as the screen says, and Ctrl-C leaves", async () => {
+  const lists: string[] = [], said: string[] = []
+  // local, another address, then Esc at its name; the second time Ctrl-C there
+  const steps = ["local", "other", "local", "other"], leave = [new InputCancelled(true), new InputCancelled()]
+  await expect(configureProvider({
+    choose: async (label) => { lists.push(label); return steps.shift()! },
+    ask: async () => { throw leave.shift()! }, say: (text) => { said.push(text) },
+  }, undefined, { startup: true })).rejects.toBeInstanceOf(InputCancelled)
+  expect(lists).toEqual(["Provider", "Which server?", "Provider", "Which server?"])
+})
+
+test("a local server at another address isn't asked for its protocol", async () => {
+  const labels: string[] = [], choices = ["local", "other"]
+  await configureProvider({
+    choose: async (label) => { labels.push(label); if (!choices.length) throw new Error("stop"); return choices.shift()! },
+    ask: async (label) => { labels.push(label); return label.startsWith("API address") ? "http://10.0.0.5:9000/v1" : "" }, say() {},
+  }).catch(() => {})
+  expect(labels).toEqual(["Provider", "Which server?", "Connection name [local]", "API address, such as http://127.0.0.1:8080/v1", "Does this server need a key?"])
 })
 
 test("the window offered for a server of one's own is the one it runs with", async () => {

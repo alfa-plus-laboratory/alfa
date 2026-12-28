@@ -11,7 +11,7 @@ import type { Keyboard } from "./keyboard.ts"
 import type { LiveRegion } from "./live.ts"
 import { InputCancelled } from "./secret-input.ts"
 import { theme } from "./theme.ts"
-import { displayWidth, padToWidth, truncateToWidth, wrapToWidth } from "./width.ts"
+import { displayWidth, joinToWidth, padToWidth, truncateToWidth, wrapHanging } from "./width.ts"
 import { uiText } from "../i18n/index.ts"
 export interface Choice { value: string; label: string; description?: string; current?: string }
 export interface ChooseOptions { receipt?: boolean; cancelHint?: string }
@@ -42,7 +42,7 @@ export function terminalForm(keyboard: Keyboard, region: LiveRegion): Form {
     say: text => region.write(text + "\n"),
     section: (step, total, title, hint) => {
       region.clear()
-      region.write(`\n${theme.cyan("─".repeat(Math.max(1, Math.min(54, region.width - 1))))}\n${theme.dim(`alfa  /  ${uiText("SETUP", "配置向导", "セットアップ")}  ${step}/${total}`)}\n${theme.bold(title)}\n${hint ? theme.dim(hint) + "\n" : ""}\n`)
+      region.write(`\n${theme.cyan("─".repeat(Math.max(1, Math.min(54, region.width - 1))))}\n${theme.dim(`alfa  /  ${uiText("SETUP", "配置向导", "セットアップ")}  ${step}/${total}`)}\n${theme.bold(title)}\n${hint ? theme.dim(wrapHanging(hint, region.width - 1).join("\n")) + "\n" : ""}\n`)
     },
     ask: (label, secret = false) => new Promise((resolve, reject) => {
       const editor = new Editor([])
@@ -51,21 +51,21 @@ export function terminalForm(keyboard: Keyboard, region: LiveRegion): Form {
         const box = renderBox({ text: editor.text, cursor: editor.cursor, width: region.width, maxRows: Math.max(1, Math.min(5, region.rows - 4)), framed: region.rows >= 9, style: { border: theme.border, marker: theme.accent, placeholder: theme.muted } })
         region.set(box.lines, box.cursor)
       }
-      const finish = (text?: string) => {
+      const finish = (text?: string, back = false) => {
         release(); region.clear(); paint = () => {}
-        if (text === undefined) { reject(new InputCancelled()); return }
-        region.write(theme.green("✓ ") + (secret ? uiText("Credential input received", "凭据输入已接收", "認証情報を受け取りました") : text || uiText("Default", "使用默认值", "デフォルト")) + "\n\n")
+        if (text === undefined) { reject(new InputCancelled(back)); return }
+        region.write(theme.green("✓ ") + (secret ? uiText("key received", "已收到密钥", "キーを受け取りました") : text || uiText("default", "默认值", "既定値")) + "\n\n")
         resolve(text)
       }
       const release = keyboard.push(key => {
-        if (key.name === "escape" || key.ctrl && ["c", "d"].includes(key.name)) { finish(); return }
+        if (key.name === "escape" || key.ctrl && ["c", "d"].includes(key.name)) { finish(undefined, key.name === "escape"); return }
         const action = editor.handle(key, Math.max(1, region.width - 2))
         if (action?.type === "submit") finish(action.text)
         else if (key.name === "enter" && !editor.text) finish("")
         else if (["escape", "interrupt", "eof"].includes(action?.type ?? "")) finish()
         else paint()
       })
-      region.write(theme.bold(label) + "\n")
+      region.write(wrapHanging(label, region.width - 1).map(theme.bold).join("\n") + "\n")
       paint()
     }),
     choose: (label, choices, initial, options) => new Promise((resolve, reject) => {
@@ -77,9 +77,14 @@ export function terminalForm(keyboard: Keyboard, region: LiveRegion): Form {
       paint = () => {
         const items = matches()
         selected = Math.max(0, Math.min(selected, items.length - 1))
-        const count = Math.max(1, Math.min(10, region.rows - 9)), start = Math.max(0, selected - count + 1)
+        const [title = "", ...about] = label.split("\n").flatMap(line => wrapHanging(line, region.width - 3))
+        const hints = joinToWidth([
+          uiText("↑↓ select", "↑↓ 选择", "↑↓ 選択"), uiText("Enter open", "Enter 确认", "Enter 決定"), uiText("type to search", "输入搜索", "入力で検索"),
+          options?.cancelHint ?? uiText("Esc back", "Esc 返回", "Esc 戻る"),
+        ], region.width - 3)
+        const count = Math.max(1, Math.min(10, region.rows - 7 - about.length - hints.length)), start = Math.max(0, selected - count + 1)
         const labelWidth = Math.min(Math.max(8, Math.floor(region.width * 0.45)), Math.max(...choices.map(c => displayWidth(c.label))))
-        const lines = [theme.border("─".repeat(region.width)), theme.bold("  " + label), ""]
+        const lines = [theme.border("─".repeat(region.width)), theme.bold("  " + title), ...about.map(line => theme.muted("  " + line)), ""]
         for (const [i, c] of items.slice(start, start + count).entries()) {
           const active = i + start === selected
           const body = c.current === undefined ? c.label : padToWidth(truncateToWidth(c.label, labelWidth), labelWidth) + "  " + c.current
@@ -89,15 +94,14 @@ export function terminalForm(keyboard: Keyboard, region: LiveRegion): Form {
         if (!items.length) lines.push(uiText("No match · Backspace to edit", "无匹配 · 退格修改", "一致なし · Backspace で編集"))
         const item = items[selected]
         lines.push("")
-        if (item?.description && region.rows >= 12) lines.push(...wrapToWidth(item.description, Math.max(1, region.width - 2)).slice(0, 2).map(line => theme.muted("  " + line)))
+        if (item?.description && region.rows >= 12) lines.push(...wrapHanging(item.description, Math.max(1, region.width - 3)).slice(0, 2).map(line => theme.muted("  " + line)))
         lines.push(theme.muted(`  ${items.length ? selected + 1 : 0}/${items.length}` + (search ? `  / ${search}` : "")))
-        const cancelHint = options?.cancelHint ?? uiText("Esc back", "Esc 返回", "Esc 戻る")
-        lines.push(theme.muted(`${uiText("  ↑↓ select · Enter open · type to search", "  ↑↓ 选择 · Enter 确认 · 输入搜索", "  ↑↓ 選択 · Enter 決定 · 入力で検索")} · ${cancelHint}`))
+        lines.push(...hints.map(line => theme.muted("  " + line)))
         region.set(lines.map(line => truncateToWidth(line, region.width)))
       }
 
       const release = keyboard.push(key => {
-        if (key.name === "escape" || key.ctrl && ["c", "d"].includes(key.name)) { release(); region.clear(); paint = () => {}; reject(new InputCancelled()); return }
+        if (key.name === "escape" || key.ctrl && ["c", "d"].includes(key.name)) { release(); region.clear(); paint = () => {}; reject(new InputCancelled(key.name === "escape")); return }
         const items = matches()
         if (key.name === "up") selected = Math.max(0, selected - 1)
         else if (key.name === "down") selected = Math.min(items.length - 1, selected + 1)

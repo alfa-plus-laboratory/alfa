@@ -368,7 +368,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
     const result = await onboard("no-model")
     if (!result.spec) {
-      if (!result.hinted) process.stdout.write(manualSetupHint())
+      if (!result.hinted) process.stdout.write(manualSetupHint(true))
       return result.cancelled ? 0 : 1
     }
     // Onboarding just wrote a provider and key to disk, so both must be reloaded — the
@@ -408,7 +408,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           registry = buildRegistry({ config, auth: loadAuth() })
           model = modelNamed(registry, spec)
         } else {
-          if (!result.hinted) process.stdout.write(manualSetupHint())
+          if (!result.hinted) process.stdout.write(manualSetupHint(true))
           return result.cancelled ? 0 : 1
         }
       } else {

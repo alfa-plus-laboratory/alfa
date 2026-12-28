@@ -29,8 +29,14 @@ export async function onboard(_reason: "no-model" | "no-credentials"): Promise<O
     return { hinted: true }
   } finally { region.close(); release?.(); keyboard.close() }
 }
-export function manualSetupHint(): string {
+/** @param cancelled the guided way was open and the user left it */
+export function manualSetupHint(cancelled = false): string {
   const login = `${programName()} auth login --provider <name> --type openai-chat --base-url <url> --model <id> [--no-key]`
+  if (cancelled) return uiText(
+    `Nothing was saved. Start ${programName()} again to set up a model, or run:\n  ${login}\n`,
+    `没有保存任何设置。再次启动 ${programName()} 可重新设置，或运行：\n  ${login}\n`,
+    `何も保存していません。${programName()} をもう一度起動するか、次を実行してください：\n  ${login}\n`,
+  )
   return uiText(
     `Start ${programName()} in a terminal to be guided through it, or run:\n  ${login}\n`,
     `在终端中启动 ${programName()} 可按步骤设置，或运行：\n  ${login}\n`,
