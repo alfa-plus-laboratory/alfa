@@ -315,7 +315,9 @@ is plain in every part:
   version of node, bun, deno, python, rustc and cargo unless a version manager answers for
   them, and `cd` into a folder of the workspace as the first step;
 - `git status`, `log`, `diff`, `show`, `blame`, `ls-files`, `rev-parse` and `branch` with
-  options that only look.
+  options that only look, formats and sort orders of everyday fields included. `git diff
+  --name-only`, `--name-status` and `--quiet` only between two commits (`main...HEAD`) or with
+  `--cached`: for the files on the disk git would have to write its index first.
 
 Everything else goes the way of the mode: loops, conditions, variables, `$(…)`, comments,
 `xargs`, `awk`, `find -exec`, an option nobody has listed. That is most often harmless, and
