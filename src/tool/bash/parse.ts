@@ -8,10 +8,13 @@
  * ★ Two promises, and test/shell-parse.test.ts holds them against a real bash:
  *   · complete = every command the text can start is in `commands`, nested ones included;
  *   · a literal word has exactly the text the program gets as its argument.
- * Where the grammar isn't followed (`((…))`, quotes inside `${…}`, coproc), complete is
- * false. ⚠ Guessing there instead would break the first promise without any error.
+ * Where the grammar isn't followed (quotes inside `${…}`, `$[…]`, coproc), complete is false.
+ * ⚠ Guessing there instead would break the first promise without any error. Reading goes on
+ * behind the next sign between commands, for the rules of the user alone: everything behind
+ * such a place was hidden from them, and a deny was void for the rest of the line.
  *
- * dash agrees with bash in the part read here. zsh, the login shell of macOS, runs the user's
+ * dash agrees with bash in the part read here, except that `((x))` is two groups for it. So
+ * a command without words stands for that, which no approval covers. zsh, the login shell of macOS, runs the user's
  * commands there, so the promises hold for it too (env/shell.ts gives them to no other shell).
  * Where the two part, neither reading is taken: glob qualifiers and `=(…)` stop the reader by
  * their parenthesis, `if true { rm x }` by the brace among the arguments, `>! file` by the
@@ -56,21 +59,21 @@ export interface ShellCommand {
   nested: boolean
   /** Reads what the command in front of it writes */
   piped?: true
+  /** The `(…)` or `$(…)` it runs in: a `cd` in there is over with it. Without one it is the line itself */
+  shell?: Subshell
 }
 
-/** `for name in words`. It holds for the commands from the one with this number on */
-export interface Loop { name: string; words: Word[]; from: number }
+export interface Subshell { outer?: Subshell }
 
 export type Form =
-  | "substitution" | "process-substitution" | "heredoc" | "pipe" | "background" | "group" | "function"
+  | "substitution" | "process-substitution" | "heredoc" | "background" | "group" | "function"
   | "control" | "arithmetic" | "ansi-quote"
 
-/** Why reading stopped */
+/** What the first unreadable place is */
 export type Stop = "quote" | "escape" | "parenthesis" | "syntax"
 
 export interface Parsed {
   commands: ShellCommand[]
-  loops: Loop[]
   forms: Set<Form>
   complete: boolean
   stop?: Stop
@@ -93,18 +96,27 @@ const MAX_DEPTH = 40
 /** Written across a joined line these still mean what they mean, and keyword() would miss them */
 const JOINABLE = /^(?:if|then|elif|else|fi|while|until|do|done|for|select|case|esac|function|time|coproc|[{}!]|\[\[)$/
 
+/** After which word each of these may stand, and what it makes of the block. Without `now` it ends there */
+const BLOCKS: Record<string, { after: readonly string[]; now?: string }> = {
+  then: { after: ["if"], now: "then" }, elif: { after: ["then"], now: "if" }, else: { after: ["then"], now: "else" }, do: { after: ["loop"], now: "do" },
+  fi: { after: ["then", "else"] }, done: { after: ["do"] }, "}": { after: ["{"] },
+}
+
 interface Heredoc { delimiter: string; quoted: boolean; stripTabs: boolean }
 
 export function parseShell(text: string): Parsed {
-  const parsed: Parsed = { commands: [], loops: [], forms: new Set(), complete: true }
+  const parsed: Parsed = { commands: [], forms: new Set(), complete: true }
   const reader = new Reader(text, parsed, 0, 0)
-  try {
-    reader.list("end")
-  } catch (error) {
-    if (!(error instanceof Unreadable)) throw error
-    parsed.complete = false
-    parsed.stop = error.why
-  }
+  do {
+    try {
+      reader.list("end")
+      return parsed
+    } catch (error) {
+      if (!(error instanceof Unreadable)) throw error
+      parsed.complete = false
+      parsed.stop ??= error.why
+    }
+  } while (reader.goOn())
   return parsed
 }
 
@@ -115,7 +127,27 @@ class Reader {
   private innerDoc = false
 
   /** @param nested How many `$(…)`, backquotes or `<(…)` this text sits in */
-  constructor(private readonly src: string, private readonly out: Parsed, private nested: number, private depth: number) {}
+  constructor(private readonly src: string, private readonly out: Parsed, private nested: number, private depth: number, private shell?: Subshell) {}
+
+  private resumed = 0
+  /** Behind something unreadable, from the next place where a command may begin. False = there is none */
+  goOn(): boolean {
+    // At the start of a line it was a here-document above
+    const from = this.src[this.at - 1] === "\n" && this.at > this.resumed ? 0 : this.src.slice(this.at).search(/[;&|)\n]/)
+    if (from < 0) return false
+    // The new line itself is still to be read: here-documents begin there
+    this.at += from + (/[;&|)]/.test(this.src[this.at + from] ?? "") ? 1 : 0)
+    Object.assign(this, { resumed: this.at, nested: 0, depth: 0, shell: undefined })
+    return true
+  }
+
+  /** Reads what runs in a shell of its own */
+  private inShell(read: () => void): void {
+    const { shell } = this
+    this.shell = shell ? { outer: shell } : {}
+    read()
+    this.shell = shell
+  }
 
   /** Commands up to `)` or the end of the text; `case` branches end at `;;` or `esac` */
   list(until: "end" | "paren" | "case"): "end" | "paren" | "branch" | "esac" {
@@ -158,7 +190,6 @@ class Reader {
       if (ch === "|") {
         const two = this.src[this.at + 1]
         piped = two !== "|"
-        if (piped) this.out.forms.add("pipe")
         this.at += two === "|" || two === "&" ? 2 : 1
         afterBlock = false
         continue
@@ -171,15 +202,19 @@ class Reader {
       if (afterBlock && !CLOSERS.has(this.keyword() ?? "")) {
         const from = this.at, redirect = this.redirect()
         if (!redirect) throw new Unreadable("syntax")
-        this.out.commands.push({ raw: this.src.slice(from, this.at), assignments: [], words: [], redirects: [redirect], nested: this.nested > 0 })
+        this.withoutWords(from, [redirect])
         continue
       }
       if (ch === "(") {
-        // `((` is arithmetic for bash unless that reading fails, which can't be decided here
-        if (this.src[this.at + 1] === "(") throw new Unreadable("syntax")
-        this.at++
-        this.out.forms.add("group")
-        this.list("paren")
+        const from = this.at
+        if (this.src[from + 1] === "(") {
+          this.arithmetic(2)
+          this.withoutWords(from, [])
+        } else {
+          this.at++
+          this.out.forms.add("group")
+          this.inShell(() => this.list("paren"))
+        }
         afterBlock = true
         piped = false
         continue
@@ -211,20 +246,24 @@ class Reader {
           if (this.src[this.at] === "(") this.emptyParens()
           this.out.forms.add("function")
           break
-        case "then": if (top() !== "if") throw new Unreadable("syntax"); blocks[blocks.length - 1] = "then"; break
-        case "elif": if (top() !== "then") throw new Unreadable("syntax"); blocks[blocks.length - 1] = "if"; break
-        case "else": if (top() !== "then") throw new Unreadable("syntax"); blocks[blocks.length - 1] = "else"; break
-        case "do": if (top() !== "loop") throw new Unreadable("syntax"); blocks[blocks.length - 1] = "do"; break
-        case "fi": if (top() !== "then" && top() !== "else") throw new Unreadable("syntax"); blocks.pop(); afterBlock = true; break
-        case "done": if (top() !== "do") throw new Unreadable("syntax"); blocks.pop(); afterBlock = true; break
-        case "}": if (top() !== "{") throw new Unreadable("syntax"); blocks.pop(); afterBlock = true; break
         case "esac":
           if (until !== "case") throw new Unreadable("syntax")
           return closed("esac" as const)
-        default: // coproc
-          throw new Unreadable("syntax")
+        default: {
+          const step = BLOCKS[keyword]
+          if (step?.after.includes(top() ?? "")) {
+            blocks.pop()
+            if (step.now) blocks.push(step.now)
+            else afterBlock = true
+          // Behind something unreadable nobody knows which block this is. The other one is coproc
+          } else if (!step || this.out.complete) throw new Unreadable("syntax")
+        }
       }
     }
+  }
+
+  private withoutWords(from: number, redirects: Redirect[]): void {
+    this.out.commands.push({ raw: this.src.slice(from, this.at), assignments: [], words: [], redirects, nested: this.nested > 0, ...(this.shell ? { shell: this.shell } : {}) })
   }
 
   /** Blanks, joined lines and a comment; only ever called between words */
@@ -248,15 +287,18 @@ class Reader {
 
   private heredocBody(doc: Heredoc): void {
     const lines: string[] = []
+    /** The line in front, if a backslash joins this one to it */
+    let joined = ""
     for (;;) {
       if (this.at >= this.src.length) throw new Unreadable("syntax")
       const end = this.src.indexOf("\n", this.at)
       let line = end < 0 ? this.src.slice(this.at) : this.src.slice(this.at, end)
       this.at = end < 0 ? this.src.length : end + 1
       if (doc.stripTabs) line = line.replace(/^\t+/, "")
+      // Shells may not agree whether this is the end
+      if (joined !== "" && (line === doc.delimiter || joined + line === doc.delimiter)) throw new Unreadable("syntax")
       if (line === doc.delimiter) break
-      // A joined line could be the delimiter after all
-      if (!doc.quoted && /(?:^|[^\\])(?:\\\\)*\\$/.test(line)) throw new Unreadable("syntax")
+      joined = !doc.quoted && /(?:^|[^\\])(?:\\\\)*\\$/.test(line) ? (joined + line).slice(0, -1) : ""
       lines.push(line)
     }
     this.innerDoc = true
@@ -265,7 +307,7 @@ class Reader {
 
   /** Text the shell expands without reading it as words: the body of a here-document */
   private expansionsIn(text: string): void {
-    const inner = new Reader(text, this.out, this.nested, this.depth)
+    const inner = new Reader(text, this.out, this.nested, this.depth, this.shell)
     while (inner.at < text.length) {
       const ch = text[inner.at]
       if (ch === "\\") inner.at += 2
@@ -290,9 +332,8 @@ class Reader {
 
   private loopHeader(): void {
     this.blanks()
-    if (this.src[this.at] === "(") throw new Unreadable("syntax")
-    const loop: Loop = { name: this.word().text, words: [], from: this.out.commands.length }
-    this.out.loops.push(loop)
+    if (this.src.startsWith("((", this.at)) return this.arithmetic(2)
+    this.word()
     this.skipLines()
     if (!/^in(?=[ \t\n;&|<>()]|$)/.test(this.src.slice(this.at, this.at + 3))) return
     this.at += 2
@@ -301,7 +342,7 @@ class Reader {
       const ch = this.src[this.at]
       if (ch === undefined) throw new Unreadable("syntax")
       if (ch === ";" || ch === "\n") return
-      loop.words.push(this.word())
+      this.word()
     }
   }
 
@@ -337,7 +378,7 @@ class Reader {
 
   private simple(piped: boolean): void {
     const from = this.at
-    const command: ShellCommand = { raw: "", assignments: [], words: [], redirects: [], nested: this.nested > 0, ...(piped ? { piped } : {}) }
+    const command: ShellCommand = { raw: "", assignments: [], words: [], redirects: [], nested: this.nested > 0, ...(piped ? { piped } : {}), ...(this.shell ? { shell: this.shell } : {}) }
     // Before the commands inside its own substitutions, so the order is the one on screen
     this.out.commands.push(command)
     let end = from
@@ -364,7 +405,7 @@ class Reader {
       else command.words.push(word)
       end = this.at
       command.raw = this.src.slice(from, end)
-      if (command.words.length === 1 && word.raw === "[[") { this.conditional(command, from); return }
+      if (command.words.length === 1 && word.raw === "[[") { this.conditional(command, from); break }
     }
   }
 
@@ -522,7 +563,7 @@ class Reader {
     this.innerDoc = false
     this.heredocs = []
     const start = this.at, known = this.out.commands.length
-    this.list("paren")
+    this.inShell(() => this.list("paren"))
     if (this.innerDoc && this.out.commands.length !== known + 1) throw new Unreadable("syntax")
     // A here-document opened outside begins at the first new line, and that was in here
     if (before.heredocs.length > 0 && this.src.slice(start, this.at).includes("\n")) throw new Unreadable("syntax")
@@ -563,7 +604,7 @@ class Reader {
     const next = this.src[this.at + 1]
     if (this.src.startsWith("\\\n", this.at + 1)) throw new Unreadable("syntax")
     if (next === "(") {
-      if (this.src[this.at + 2] === "(") { this.arithmetic(); parts.push({ hidden: this.src.slice(from, this.at) }); return }
+      if (this.src[this.at + 2] === "(") { this.arithmetic(3); parts.push({ hidden: this.src.slice(from, this.at) }); return }
       this.out.forms.add("substitution")
       this.at += 2
       this.inside()
@@ -599,35 +640,53 @@ class Reader {
 
   /**
    * ⚠ Quotes inside `${…}` follow rules of their own that also differ between shells and
-   *   between quoted and unquoted text, so a text with them isn't read any further.
+   *   between quoted and unquoted text, so a text with them doesn't count as read. The rules of
+   *   the user go on behind it all the same, and where it ends is what most shells say: in
+   *   `"${A:-"x"}; docker is up"` the rest was a command once, and was refused.
    */
+  private quoteInside(ch: string, quoted: boolean): void {
+    this.out.complete = false
+    this.out.stop ??= "syntax"
+    if (ch === '"') return this.doubleQuotes([])
+    const end = ch === "\\" ? this.at + 1 : quoted ? this.at : this.src.indexOf("'", this.at + 1)
+    if (end < this.at || end >= this.src.length) throw new Unreadable("quote")
+    this.at = end + 1
+  }
+
   private parameter(parts: Part[], quoted: boolean): void {
     const from = this.at
     this.at += 2
     // `${ cmd; }` runs commands in newer shells
-    if (/[\s|]/.test(this.src[this.at] ?? " ")) throw new Unreadable("syntax")
+    if (/[\s|]/.test(this.src[this.at] ?? " ") || ++this.depth > MAX_DEPTH) throw new Unreadable("syntax")
     let depth = 1
     while (depth > 0) {
       const ch = this.src[this.at]
-      if (ch === undefined || ch === "'" || ch === '"' || ch === "\\" || ch === "\n") throw new Unreadable("syntax")
+      if (ch === undefined || ch === "\n") throw new Unreadable("syntax")
+      if (ch === "'" || ch === '"' || ch === "\\") { this.quoteInside(ch, quoted); continue }
       if (ch === "`") { this.backquotes(quoted); continue }
       if (ch === "$") { this.dollar([], quoted); continue }
       if (ch === "}") depth--
       if (ch === "{" || ch === "(" || ch === "<" || ch === ">") throw new Unreadable("syntax")
       this.at++
     }
+    this.depth--
     const body = this.src.slice(from + 2, this.at - 1)
     const bare = quoted ? {} : { bare: true as const }
     parts.push(/^[A-Za-z_][A-Za-z0-9_]*$/.test(body) ? { variable: body, ...bare } : { hidden: this.src.slice(from, this.at), ...bare })
   }
 
-  private arithmetic(): void {
+  /**
+   * `$((…))` and `((…))`: up to two `)` that belong together. Where the second one is missing,
+   * bash takes the first two for groups. @param open How many signs it begins with
+   */
+  private arithmetic(open: number): void {
     this.out.forms.add("arithmetic")
-    this.at += 3
+    this.at += open
     let depth = 0
     for (;;) {
       const ch = this.src[this.at]
-      if (ch === undefined || /['"\\#;&|\n]/.test(ch)) throw new Unreadable("syntax")
+      if (ch === undefined || ch === "'" || ch === "\\" || (ch === "\n" && this.heredocs.length > 0)) throw new Unreadable("syntax")
+      if (ch === '"') { this.doubleQuotes([]); continue }
       if (ch === "`") { this.backquotes(true); continue }
       if (ch === "$") { this.dollar([], true); continue }
       if (ch === "(") depth++
@@ -663,7 +722,7 @@ class Reader {
     }
     this.at++
     if (this.heredocs.length > 0 && body.includes("\n")) throw new Unreadable("syntax")
-    new Reader(body, this.out, this.nested + 1, this.depth).list("end")
+    this.inShell(() => new Reader(body, this.out, this.nested + 1, this.depth, this.shell).list("end"))
     return this.src.slice(from, this.at)
   }
 

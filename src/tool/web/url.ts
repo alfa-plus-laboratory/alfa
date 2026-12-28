@@ -196,6 +196,18 @@ function parseIPv6(text: string): number[] | undefined {
 }
 
 /**
+ * What the name alone tells, without asking anybody.
+ *
+ * ★ The only question that may come before the decision. Whoever runs the name server of a
+ *   domain reads each name that is looked up there, and the model can put anything into one.
+ */
+export function targetByName(url: URL): Target {
+  const reach = classifyHostname(url.hostname) ?? "public"
+  if (reach === "public") return { url, reach }
+  return { url, reach, why: reach === "blocked" ? `${url.hostname} is a link-local or reserved address` : `${url.hostname} is on this machine or this private network` }
+}
+
+/**
  * Do one DNS lookup and assign the tier by the **resolved result**.
  *
  * If any one resolved address lands in blocked, the whole address is blocked — not a
@@ -203,18 +215,8 @@ function parseIPv6(text: string): number[] | undefined {
  * if any one is internal, it counts as internal.
  */
 export async function resolveTarget(url: URL, resolve: (name: string) => Promise<string[]> = allAddresses): Promise<Target> {
-  const byName = classifyHostname(url.hostname)
-  if (byName && isAddress(bare(url.hostname))) {
-    return {
-      url,
-      reach: byName,
-      ...(byName === "blocked"
-        ? { why: `${url.hostname} is a link-local or reserved address` }
-        : byName === "local"
-          ? { why: `${url.hostname} is on this machine or this private network` }
-          : {}),
-    }
-  }
+  const named = targetByName(url)
+  if (isAddress(bare(url.hostname))) return named
 
   let addresses: string[]
   try {
@@ -223,11 +225,11 @@ export async function resolveTarget(url: URL, resolve: (name: string) => Promise
     // If the name can't be looked up, let fetch report the error itself — its message is
     // more accurate than anything made up here. Filing it as public is safe: if it
     // truly can't be resolved, it can't be connected to at all
-    if (byName) return { url, reach: byName, why: `${url.hostname} is on this machine or this private network` }
+    if (named.reach !== "public") return named
     return { url, reach: "public", why: `could not resolve ${url.hostname} (${(error as Error).message})` }
   }
 
-  if (addresses.length === 0) return { url, reach: byName ?? "public", addresses }
+  if (addresses.length === 0) return { url, reach: named.reach, addresses }
 
   const reaches = addresses.map((address) => classifyAddress(address))
   if (reaches.includes("blocked")) {
@@ -238,7 +240,7 @@ export async function resolveTarget(url: URL, resolve: (name: string) => Promise
       why: `${url.hostname} resolves to ${addresses.join(", ")}, which is a link-local or reserved address`,
     }
   }
-  if (byName === "local" || reaches.includes("local")) {
+  if (named.reach === "local" || reaches.includes("local")) {
     return {
       url,
       reach: "local",

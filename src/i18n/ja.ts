@@ -39,6 +39,8 @@ export const ja: Catalog = {
   bypassBanner: "bypass —— すべての操作が確認も審査もなしで実行されます · /permission",
   bypassOnce: "このセッションのみ。毎回この状態で起動するには /settings → 権限モード。",
   modeRenewed: "default は編集前に確認します。これまでと同じ acceptEdits に切り替えました · /permission",
+  ignoredRules: (path: string, own: string) => `${path} の権限設定は適用されません。alfa が読み込むのは ${own} の権限設定だけです。`,
+  oldDefault: (path: string) => `${path} の "permission": "default" は 0.20 より前の意味、つまり acceptEdits として扱われます。編集のたびに確認するには "permissionModes": 2 を追加してください。`,
   ownRulesTitle: (n: number) => `自分で設定したルール ${n} 件（すべてのモードで有効）`,
   modeAutoHint: "自律実行。読み取りとワークスペース内の編集はそのまま実行し、それ以外は先にリスク判定",
   unknownMode: (value: string, known: string) => `「${value}」というモードはありません。選べるのは ${known}`,
@@ -68,6 +70,7 @@ export const ja: Catalog = {
 
   imageAttached: (name: string, size: string, shrunk: boolean) => `画像を添付：${name}（${shrunk ? `${size} に縮小` : size}）`,
   imageNotImage: (name: string) => `${name} は PNG・JPEG・GIF・WebP 画像ではないため添付しませんでした`,
+  imageClosed: (name: string, rule: string) => `${name} はあなたのルール ${rule} により添付しませんでした`,
   imageTooLarge: (name: string, size: string) => `${name} は ${size} で、画像の上限 3.75 MB を超えるため添付しませんでした`,
   imageTooMany: (limit: number) => `最初の ${limit} 枚だけ添付しました`,
   imageTextOnly: (spec: string) => `${spec} は画像を受け付けないため、代わりに一行の注記を送ります`,

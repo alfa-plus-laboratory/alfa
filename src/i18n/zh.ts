@@ -43,6 +43,8 @@ export const zh: Catalog = {
   bypassBanner: "bypass —— 所有操作都不询问、不检查，直接执行 · /permission",
   bypassOnce: "仅本次会话有效。要每次启动都用，请到 /settings → 权限模式。",
   modeRenewed: "default 现在会在编辑前询问。已切换到 acceptEdits，行为与之前一致 · /permission",
+  ignoredRules: (path: string, own: string) => `${path} 中的权限设置不会生效。alfa 只读取 ${own} 中的权限设置。`,
+  oldDefault: (path: string) => `${path} 中的 "permission": "default" 按 0.20 之前的含义处理，即 acceptEdits。如需在每次编辑前询问，请加上 "permissionModes": 2。`,
   ownRulesTitle: (n: number) => `你设定的 ${n} 条规则，所有模式下都生效`,
   modeAutoHint: "独立执行；读取和工作区内编辑直接执行，其他操作先过风险检查",
   unknownMode: (value: string, known: string) => `未知模式“${value}”。可选：${known}`,
@@ -72,6 +74,7 @@ export const zh: Catalog = {
 
   imageAttached: (name: string, size: string, shrunk: boolean) => `已附加图片：${name}（${shrunk ? `已缩小到 ${size}` : size}）`,
   imageNotImage: (name: string) => `${name} 不是 PNG、JPEG、GIF 或 WebP 图片，未附加`,
+  imageClosed: (name: string, rule: string) => `${name} 未附加：你的规则 ${rule} 不允许`,
   imageTooLarge: (name: string, size: string) => `${name} 大小为 ${size}，超过 3.75 MB 的图片上限，未附加`,
   imageTooMany: (limit: number) => `只附加了前 ${limit} 张图片`,
   imageTextOnly: (spec: string) => `${spec} 不接受图片，将改为发送一行说明`,

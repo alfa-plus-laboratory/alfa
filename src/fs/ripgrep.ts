@@ -15,7 +15,9 @@
  *   out and named, whether or not they contain the pattern: naming only those that do
  *   would tell, one search at a time, what is in them.
  */
+import { installed } from "../env/installed.ts"
 import { readEnv } from "../env/vars.ts"
+import { plainEnv } from "../env/whitelist.ts"
 import { statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { delay } from "../util/delay.ts"
@@ -50,6 +52,8 @@ export interface GrepResult {
 
 export interface GrepOptions {
   cwd: string
+  /** The workspace */
+  root: string
   /** Only this file, relative to cwd */
   file?: string
   pattern: string
@@ -88,22 +92,13 @@ export function escapePattern(text: string): string {
   return text.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&")
 }
 
-let rgPath: string | null | undefined
-
-/** Probe once and cache. Set ALFA_NO_RG=1 to force the fallback (for tests). */
-export function ripgrepPath(): string | null {
-  if (rgPath === undefined) {
-    rgPath = readEnv("NO_RG") === "1" ? null : (Bun.which("rg") ?? null)
-  }
-  return rgPath
-}
-
-export function __resetRipgrepCacheForTest(): void {
-  rgPath = undefined
+/** Set ALFA_NO_RG=1 to force the fallback (for tests) */
+export function ripgrepPath(root: string): string | undefined {
+  return readEnv("NO_RG") === "1" ? undefined : installed("rg", root)
 }
 
 export async function grep(options: GrepOptions): Promise<GrepResult> {
-  const rg = ripgrepPath()
+  const rg = ripgrepPath(options.root)
   const search = async (options: GrepOptions) => (rg ? await grepWithRipgrep(rg, options) : undefined) ?? grepFallback(options)
   const result = await search(options)
   if (result.files > 0 || result.skippedCount > 0 || options.file || options.ignored) return result
@@ -138,7 +133,7 @@ async function grepWithRipgrep(rg: string, options: GrepOptions): Promise<GrepRe
   const search = async (order: string[]) => {
     const target = options.file ? `./${options.file}` : "."
     const child = Bun.spawn([rg, ...common, "--json", "--crlf", "--no-messages", ...order, "--engine=auto", "--", options.pattern, target], {
-      cwd: options.cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", signal,
+      cwd: options.cwd, env: plainEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe", signal,
     })
     const stderr = new Response(child.stderr).text()
     const matches: Match[] = []
@@ -190,7 +185,7 @@ type Files = Pick<GrepResult, "skipped" | "skippedCount" | "files">
 
 /** Which files the search is about, and which of them it must leave out */
 function ripgrepFiles(rg: string, common: string[], wanted: (path: string) => boolean, options: GrepOptions, signal: AbortSignal): { done(hurry: boolean): Promise<Files> } {
-  const list = Bun.spawn([rg, ...common, "--files", "--no-messages", "--", "."], { cwd: options.cwd, stdin: "ignore", stdout: "pipe", stderr: "ignore", signal })
+  const list = Bun.spawn([rg, ...common, "--files", "--no-messages", "--", "."], { cwd: options.cwd, env: plainEnv(), stdin: "ignore", stdout: "pipe", stderr: "ignore", signal })
   const skipped: string[] = []
   let files = 0
   const read = (async () => {

@@ -105,7 +105,9 @@ CREATE TABLE IF NOT EXISTS mailbox (
   from_session   TEXT    NOT NULL,
   from_directory TEXT    NOT NULL,
   text           TEXT    NOT NULL,
-  time_created   INTEGER NOT NULL
+  time_created   INTEGER NOT NULL,
+  -- The permission mode it was sent in. Empty = by a version that didn't say
+  from_mode      TEXT    NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS mailbox_to_idx ON mailbox(to_session, id);
@@ -190,6 +192,8 @@ export interface Peer {
 export interface Mail {
   from: string
   fromDirectory: string
+  /** The permission mode it was sent in, "" if the sender didn't say */
+  fromMode: string
   text: string
   timeCreated: number
 }
@@ -293,6 +297,8 @@ export class Store {
     if (!presence.some((column) => column.name === "reachable")) {
       this.db.exec(`ALTER TABLE presence ADD COLUMN reachable INTEGER NOT NULL DEFAULT 1`)
     }
+    const mailbox = this.db.query(`PRAGMA table_info(mailbox)`).all() as Array<{ name: string }>
+    if (!mailbox.some((column) => column.name === "from_mode")) this.db.exec(`ALTER TABLE mailbox ADD COLUMN from_mode TEXT NOT NULL DEFAULT ''`)
   }
 
   close(): void {
@@ -721,11 +727,11 @@ export class Store {
       .all() as PresenceRow[]
   }
 
-  post(mail: { to: string; from: string; fromDirectory: string; text: string }): void {
+  post(mail: { to: string; from: string; fromDirectory: string; fromMode: string; text: string }): void {
     this.db
       .query(
-        `INSERT INTO mailbox (to_session, from_session, from_directory, text, time_created)
-         VALUES ($to, $from, $fromDirectory, $text, $now)`,
+        `INSERT INTO mailbox (to_session, from_session, from_directory, from_mode, text, time_created)
+         VALUES ($to, $from, $fromDirectory, $fromMode, $text, $now)`,
       )
       .run({ ...mail, now: Date.now() })
   }
@@ -739,10 +745,10 @@ export class Store {
   takeMail(sessionID: string): Mail[] {
     return this.db.transaction(() => {
       const rows = this.db
-        .query(`SELECT id, from_session, from_directory, text, time_created FROM mailbox WHERE to_session = $sessionID ORDER BY id`)
-        .all({ sessionID }) as Array<{ id: number; from_session: string; from_directory: string; text: string; time_created: number }>
+        .query(`SELECT id, from_session, from_directory, from_mode, text, time_created FROM mailbox WHERE to_session = $sessionID ORDER BY id`)
+        .all({ sessionID }) as Array<{ id: number; from_session: string; from_directory: string; from_mode: string; text: string; time_created: number }>
       if (rows.length > 0) this.db.query(`DELETE FROM mailbox WHERE to_session = $sessionID AND id <= $last`).run({ sessionID, last: rows.at(-1)!.id })
-      return rows.map((row) => ({ from: row.from_session, fromDirectory: row.from_directory, text: row.text, timeCreated: row.time_created }))
+      return rows.map((row) => ({ from: row.from_session, fromDirectory: row.from_directory, fromMode: row.from_mode, text: row.text, timeCreated: row.time_created }))
     })()
   }
 

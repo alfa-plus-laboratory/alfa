@@ -497,13 +497,15 @@ export function loadConfig(path = configPath()): Config {
       throw new Error(`${path}: "permission" must be one of ${ALL_MODES.map((m) => `"${m}"`).join(" | ")}.`)
     }
     config.permission = normalizeMode(mode) ?? UNKNOWN_MODE
-    if (config.permission === "default" && source["permissionModes"] !== MODES_AS_OF) config.permission = "acceptEdits"
+    if (isOldDefault(source)) config.permission = "acceptEdits"
   }
   if (source["permissions"] !== undefined) {
     const rules = checkRules(source["permissions"])
     if (typeof rules === "string") throw new Error(`${path}: "permissions" ${rules}.`)
     config.permissions = rules
   }
+  const misplaced = misplacedRules(source)
+  if (misplaced) throw new Error(`${path}: ${misplaced}`)
 
   if (source["check"] !== undefined) {
     const check = source["check"]
@@ -518,6 +520,18 @@ export function loadConfig(path = configPath()): Config {
   }
 
   return config
+}
+
+/**
+ * An unknown key does nothing, which is right for one of a newer version. ★ Not for rules
+ * under a wrong name: whoever wrote `permisions` or put `deny` at the top believes they hold.
+ */
+function misplacedRules(source: Record<string, unknown>): string | undefined {
+  for (const [key, value] of Object.entries(source)) {
+    if (/^(?:allow|ask|deny)$/i.test(key) && Array.isArray(value)) return `"${key}" belongs into "permissions": { "${key.toLowerCase()}": [ … ] }`
+    if (key !== "permissions" && value !== null && typeof value === "object" && !Array.isArray(value) && ["allow", "ask", "deny"].some((one) => Array.isArray((value as Record<string, unknown>)[one]))) return `"${key}" is not a setting. The one with "allow", "ask" and "deny" is called "permissions"`
+  }
+  return undefined
 }
 
 function parseLanguage(path: string, value: unknown): LanguageConfig {
@@ -713,7 +727,11 @@ function parseLimit(value: unknown, where: string): ModelLimit {
 }
 
 export function saveConfig(config: Config, path = configPath()): void {
-  saveJSON({ ...config, permissionModes: MODES_AS_OF }, path)
+  // ★ `alfa host configure` saves a model, and nobody reads what it says. Written with the mark
+  //   the "default" of a hand-written file would be `acceptEdits` for good, without the line that
+  //   tells its author about it. Only a start in the terminal does that, see renewPermissionMode
+  if (config.permission === "acceptEdits" && hasOldDefault(path)) saveJSON({ ...config, permission: "default" }, path)
+  else saveJSON({ ...config, permissionModes: MODES_AS_OF }, path)
 }
 
 function saveJSON(value: unknown, path: string): void {
@@ -730,6 +748,23 @@ function saveJSON(value: unknown, path: string): void {
  * be is `acceptEdits`, so a file without this mark means that by it.
  */
 const MODES_AS_OF = 2
+const isOldDefault = (saved: Record<string, unknown>): boolean =>
+  saved["permissionModes"] !== MODES_AS_OF && typeof saved["permission"] === "string" && normalizeMode(saved["permission"]) === "default"
+
+/** For runs without a banner, which leave the file alone: somebody who wrote it by hand from today's manual gets less asking than they wanted */
+export function hasOldDefault(path = configPath()): boolean {
+  try { return isOldDefault(JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>) } catch { return false }
+}
+
+/**
+ * A config.json of the project with rules in it. alfa has none (see mcp/config.ts), so they
+ * don't apply. ★ Somebody who denied `.env` in there would find that out from the damage
+ */
+export function ignoredRules(folders: readonly string[]): string | undefined {
+  return folders.map((folder) => join(folder, ".alfa", "config.json")).find((path) => {
+    try { return path !== configPath() && /"permissions?"\s*:/.test(readFileSync(path, "utf8")) } catch { return false }
+  })
+}
 
 /**
  * Once after such an update, as the program starts: from here on `"default"` in this file is
@@ -740,7 +775,7 @@ export function renewPermissionMode(path = configPath()): boolean {
   try {
     const saved = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
     if (saved["permissionModes"] === MODES_AS_OF) return false
-    const renamed = typeof saved["permission"] === "string" && normalizeMode(saved["permission"]) === "default"
+    const renamed = isOldDefault(saved)
     saveJSON({ ...saved, ...(renamed ? { permission: "acceptEdits" } : {}), permissionModes: MODES_AS_OF }, path)
     return renamed
   } catch {

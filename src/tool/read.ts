@@ -16,7 +16,7 @@ import { basename, dirname, join, relative } from "node:path"
 import { authorizePath } from "../fs/guard.ts"
 import { isBinaryFile } from "../fs/binary.ts"
 import { noteRead, type SeenLines } from "../fs/freshness.ts"
-import { workspacePattern } from "../permission/pattern.ts"
+import { filePatterns } from "../permission/pattern.ts"
 import { resultTokens } from "./fit.ts"
 import { limitsOf } from "./present.ts"
 import { inspectLocalText } from "./untrusted.ts"
@@ -65,7 +65,7 @@ export const ReadTool: ToolDef<Args> = {
 
     // Allowed by default; only secret files inside the workspace (*.env / *.pem /
     // *id_rsa* …) pop a prompt
-    await ctx.ask({ permission: "read", patterns: [workspacePattern(path, ctx.root)] })
+    await ctx.ask({ permission: "read", patterns: filePatterns(path, args.filePath, ctx) })
 
     const stat = statOrUndefined(path)
     if (!stat) throw new Error(missingFile(args.filePath, path))

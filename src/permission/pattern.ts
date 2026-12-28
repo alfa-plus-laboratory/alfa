@@ -1,22 +1,10 @@
 /**
- * The canonical form of permission patterns.
- *
- * ⚠ This is an easy place to get wrong, and getting it wrong makes rules **fail
- * silently** (no error, they just never match).
- *
- * Rule: for file-type permissions, patterns always use **workspace-relative paths**,
- * never absolute ones. Two reasons:
- *   1. Wildcard matching compares against the whole pattern. With absolute paths, a
- *      rule like `*.env` would have to be written `*​/*.env` to match, and rules with
- *      no leading `*`, like `.envrc` or `id_rsa*`, would **never match** — a silent
- *      failure, the most dangerous class of bug.
- *   2. When the user writes config, `src/*` is what feels natural; they shouldn't have
- *      to care where the repo lives on disk.
- *
- * Absolute paths still get passed to the UI for display — put them in metadata, not in
- * patterns.
+ * The form of patterns for files: relative to the workspace. ⚠ With absolute paths `id_rsa*` or
+ * `.envrc` would never match, without any error, and `src/*` is what people write anyway. The
+ * absolute path is for display and goes into metadata.
  */
-import { isAbsolute, relative } from "node:path"
+import { isAbsolute, relative, resolve } from "node:path"
+import { canonicalPath } from "../fs/guard.ts"
 
 /**
  * Absolute path → workspace-relative path. Anything out of bounds (in theory already
@@ -26,4 +14,13 @@ export function workspacePattern(absolute: string, root: string): string {
   const rel = relative(root, absolute)
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return absolute
   return rel
+}
+
+/**
+ * What a file tool asks about: the file where it really is, and for a link its own name as well,
+ * because a rule or a question may be about either. ★ While it was only the first, `read .env`
+ * showed what `cat .env` asked about, as soon as `.env` led to a file with another name.
+ */
+export function filePatterns(path: string, target: string, { cwd, root }: { cwd: string; root: string }): string[] {
+  return [...new Set([workspacePattern(canonicalPath(path), canonicalPath(root)), workspacePattern(resolve(cwd, target), root)])]
 }

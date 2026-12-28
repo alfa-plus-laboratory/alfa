@@ -176,6 +176,17 @@ describe("configure", () => {
     expect((await bench.op("probe")).data).toMatchObject({ configured: true, key_set: true, error: "" })
   })
 
+  test("★ says nothing about permissions: the mode somebody wrote into the file is there afterwards", async () => {
+    const server = serve(llamaCpp(32_768))
+    for (const [before, after] of [[{ permission: "default" }, { permission: "default" }], [{ permission: "default", permissionModes: 2 }, { permission: "default", permissionModes: 2 }], [{ permission: "confirm" }, { permission: "confirm" }], [{}, {}]]) {
+      const bench = home(before)
+      expect((await bench.op("configure", { provider: { id: "desk", type: "openai-chat", base_url: server.url, no_key: true }, model: "small" })).data).toMatchObject({ model: "desk/small" })
+      const { permission, permissionModes } = read(bench.config)
+      expect(permission).toBe(after!.permission)
+      if (after!.permission === "default") expect(permissionModes).toBe(after!.permissionModes)
+    }
+  })
+
   test("the stored key stays with its address: kept there, dropped elsewhere, removed on request", async () => {
     const first = serve(plain([{ id: "x", max_model_len: 65_536 }]), KEY), second = serve(plain([{ id: "x", max_model_len: 65_536 }])), bench = home()
     const set = (base: string, extra: Wire = {}) => bench.op("configure", { provider: { id: "desk", base_url: base, ...extra }, model: "x" })

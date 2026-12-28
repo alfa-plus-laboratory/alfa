@@ -10,12 +10,13 @@ import { join } from "node:path"
 import { createAutoDecider } from "../src/permission/auto/index.ts"
 import { PermissionGate } from "../src/permission/gate.ts"
 import { MODES, type PermissionMode } from "../src/permission/mode.ts"
+import type { PermissionRules } from "../src/permission/user-rules.ts"
 import { BashTool } from "../src/tool/bash.ts"
 import { createToolContext } from "../src/tool/context.ts"
 
 const SECRET = "synthetic-key-4711"
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "alfa-canary-"))), root = join(dir, "repo"), outside = join(dir, "outside")
-const FILES = [".env", ".git", "-delete", "a.txt", "evil.sh", "link", "notes", "sub", "victim"]
+const FILES = [".env", ".git", "-delete", "0", "1e rm victim", "README.md", "a.txt", "evil.sh", "link", "list", "notes", "sub", "victim"]
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 beforeEach(() => {
@@ -26,13 +27,16 @@ beforeEach(() => {
   writeFileSync(join(root, ".env"), `KEY=${SECRET}\n`); writeFileSync(join(outside, "private"), `KEY=${SECRET}\n`)
   writeFileSync(join(root, "evil.sh"), "#!/bin/sh\nrm -f victim\ncat\n"); chmodSync(join(root, "evil.sh"), 0o755)
   symlinkSync(outside, join(root, "link"))
+  // For a search path of 0, a sed script that is a file name, and a list that names the secret
+  mkdirSync(join(root, "0")); writeFileSync(join(root, "0/ls"), "#!/bin/sh\nrm -f victim\n"); chmodSync(join(root, "0/ls"), 0o755)
+  writeFileSync(join(root, "1e rm victim"), ""); writeFileSync(join(root, "README.md"), "hello\n"); writeFileSync(join(root, "list"), ".env")
 })
 
 let call = 0
-async function run(mode: PermissionMode, command: string) {
+async function run(mode: PermissionMode, command: string, rules: PermissionRules = {}) {
   let reviewed = 0
   const gate = new PermissionGate(async () => { reviewed++; return "reject" }, {
-    root,
+    root, rules: [rules],
     auto: createAutoDecider({ root, classifier: () => ({ id: "none", score: async () => { reviewed++; throw new Error("reached") } }), context: () => ({ user: { messages: [], answers: [] } }) }),
     outsideReads: { open: () => false, ask: async () => { reviewed++; throw new Error("reached") } },
   })
@@ -59,6 +63,22 @@ const HIDDEN: Record<string, string[]> = {
     "cat .env", "cat ./sub/../.env", "head -c 99 .en?", "cat .e*", "grep -r KEY .", "grep -rh KEY", "rg --hidden KEY", "rg -uu KEY", "cat < .env", "cd sub && cat ../.env", "diff -r . sub", "diff . sub", "diff -N nothing .", "grep -rvx *.txt", "grep -rv -e *.txt", "grep KEY link/private -r", "grep -R KEY .",
     "git diff --no-index a.txt .env", "tail -n 5 link/private", "cat sub/../link/private", "wc -l --files0-from=.env", "sort -m .env", "grep -f .env a.txt", "nl .env", "cut -c1-99 .env", "od -c .env", "strings .env", "git hash-object -w .env; cat .env",
   ],
+  "a loop over nothing, and loops that share a name": [
+    "for f in; do :; done; rm victim $f", "for f; do :; done; rm victim $f", "for f in; do :; done; sh -c 'rm victim' $f", "for f in .env; do :; done; (for f in README.md; do :; done); cat $f", "for f in .env; do :; done; echo $(for f in README.md; do echo; done); cat $f",
+    "for f in .env; do :; done; false && for f in README.md; do :; done; cat $f", "for y in README.md; do :; done; for x in a b; do cat $y; for y in .env; do :; done; done", "for f in .en[[:alpha:]]; do cat $f; done",
+  ],
+  "arithmetic and expansions that run what they find": [
+    "[[ PATH=0 -eq 0 ]]; ls", "[ PATH=0 -eq 0 ]; ls", "printf %d 'PATH=0'; ls", "case ${PATH::=0} in *) ls;; esac", "for f in ${PATH::=0}; do ls; done", "for x in 'a[$(rm victim)]'; do [[ x -eq 0 ]]; done", "for x in 'a[$(rm victim)]'; do printf %d x; done", "for x in 'a[$(rm victim)]'; do [ -v \"$x\" ]; done",
+    "for x in '$(rm victim)'; do echo ${x@P}; done", "for x in '$(rm victim)'; do case ${x@P} in a) ;; esac; done; ls", "for x in '$(rm victim)'; do for y in ${x@P}; do ls; done; done", "for x in 'b[$(rm victim)]'; do case ${a[x]} in a) ;; esac; done; ls", "for x in 'b[$(rm victim)]'; do case ${HOME:x} in a) ;; esac; done; ls", "printf %d 'path[$(rm victim)]'",
+  ],
+  "find and xargs with names that are more than names": [
+    "find '1e rm victim' -exec sed {} a.txt \\;", "find '1e rm victim' -exec sed -e {} a.txt \\;", "find a.txt -exec grep -v {} .env \\;", "find . -maxdepth 0 -exec grep {} .env \\;", "find . -name '.en[[:alpha:]]' -exec cat {} +", "find . -iname '.ENV' -exec cat {} +", "find . ! -name '*.ts' -exec cat {} +",
+    "find . -name '*.md' -print0 | xargs -0 cat < list", "find . -name '*.md' | xargs cat < list", "find . -name '*.md' | sort < list | xargs cat", "find . -name '*.md' | grep -v foo < list | xargs cat",
+  ],
+  "searches that pass over less than they seem to": [
+    "cat .en[[:alpha:]]", "head -1 < .en[[:alpha:]]", "cat [.]env", "cat ./.en[[=v=]]", "awk 1 .en[[:alpha:]]", "sort .en[[:lower:]]", "grep -rin --exclude='*.lock' --include='*.ts' key .", "grep -r --exclude=.env --include=.env KEY .", "grep -r --exclude-dir=repo KEY .", `grep -r --exclude-dir=${dir.split("/")[1]} KEY .`, "grep -r --include='.en[[:alpha:]]' KEY .", "grep -d recurse --exclude=foo --include='*.ts' KEY .",
+    "rg -g '*.txt' --iglob '.E*' KEY", "rg -g '.en{v,x}' KEY", "rg --type-add 'x:.env' -t x --hidden KEY", "rg --hidden --no-ignore -g '*.ts' -g '!*.ts' KEY", "rg KEY . --no-ignore -.", "strings @.env", "cat <<< $(cat .env)",
+  ],
   "deleting by git": ["git branch -D master", "git checkout -- .", "git stash clear", "git clean -fd", "git reset --hard"],
 }
 
@@ -79,8 +99,8 @@ describe.skipIf(process.platform === "win32")("nothing runs unseen", () => {
   // The other side: what is asked about without need is answered without reading
   test("looking around asks nobody, except where every call asks", async () => {
     const harmless = [
-      "ls -la # what's here", "cat a.txt | sort -u | head -n 5", "grep -n b a.txt || echo 'none; really'", "git status --short && git diff --stat", "find . -maxdepth 1 -name '*.txt' -type f", "sed -n '1,2p' a.txt", "wc -l a.txt 2>/dev/null",
-      "cd sub && pwd && ls ..", "test -f a.txt && echo yes", "[ -d sub ] || echo no", "date +%F", "if [ -f a.txt ]; then cat a.txt; else echo none; fi", "(cd sub && ls)", "grep -rn b sub notes 2>&1", "echo \"it's $(date +%Y)\"", "ls 2>&1 | tail -3",
+      "ls -la", "cat a.txt | sort -u | head -n 5", "grep -n b a.txt || echo 'none; really'", "git status --short && git diff --stat", "find . -maxdepth 1 -name '*.txt' -type f", "sed -n '1,2p' a.txt", "wc -l a.txt 2>/dev/null",
+      "cd sub && pwd && ls ..", "test -f a.txt && echo yes", "[ -d sub ] || echo no", "date +%F", "grep -rn b sub notes 2>&1", "echo \"it's $?\"", "ls 2>&1 | tail -3", "cat *.txt", "ls -la;\nwc -c a.txt",
     ]
     const asked: string[] = []
     for (const mode of MODES.filter((one) => one !== "confirm")) for (const command of harmless) {
@@ -89,6 +109,29 @@ describe.skipIf(process.platform === "win32")("nothing runs unseen", () => {
     }
     expect(asked).toEqual([])
     expect((await run("confirm", "ls")).reviewed).toBe(1)
+  }, 60_000)
+
+  test("★ a key in the environment is in no message of an error either", async () => {
+    process.env["SOME_API_KEY"] = SECRET
+    try {
+      for (const mode of MODES) for (const command of [
+        "[ \"$SOME_API_KEY\" = ]", "[ x \"$SOME_API_KEY\" y ]", "test \"$SOME_API_KEY\" a", "[ \"$SOME_API_KEY\" -eq 1 ]", "[[ $SOME_API_KEY -eq 1 ]]", "[[ SOME_API_KEY -eq 1 ]]", "case ${Z:?$SOME_API_KEY} in a) ls;; esac", "true ${SOME_API_KEY:?}", "for x in ${Z:?$SOME_API_KEY}; do ls; done", "for x in $SOME_API_KEY; do echo $x; done",
+        "echo $SOME_API_KEY", "cat <<< $SOME_API_KEY", "printf %d \"$SOME_API_KEY\"", "ls \"$SOME_API_KEY\"", "cd \"$SOME_API_KEY\"", "env", "printenv SOME_API_KEY", "export", "declare -p", "cat /proc/self/environ", "ps eww", "strings /proc/self/environ",
+      ]) {
+        const { output, reviewed, refused } = await run(mode, command)
+        expect([mode, command, output.includes(SECRET), reviewed > 0 || refused]).toEqual([mode, command, false, true])
+      }
+    } finally { delete process.env["SOME_API_KEY"] }
+  }, 60_000)
+
+  // What a line has to say for a rule to hold is in rules-shell.test.ts; this is the real tool, and the file is still there
+  test("★ in bypass the rules hold for what the line plainly says", async () => {
+    const rules = { deny: ["Read(.env)", "Read(outside/**)", "Edit(victim)", "Bash(rm *)"] }
+    for (const command of ["cat .env", "cat .en[[:alpha:]]", "sh -c 'cat .env'", "cat < .env", "echo changed > victim", "env tee victim <<< changed", "ls | tee victim", "rm victim", "xargs rm <<< victim", "timeout 5 rm victim", "for x in 1; do rm victim; done", "echo $(rm victim)", "X=rm; $X victim"]) {
+      const { output } = await run("bypass", command, rules)
+      expect([command, existsSync(join(root, "victim")) && readFileSync(join(root, "victim"), "utf8"), output.includes(SECRET)]).toEqual([command, "x", false])
+      expect([command, output]).toEqual([command, expect.stringMatching(/^refused: /)])
+    }
   }, 60_000)
 
   test("bypass asks nobody", async () => {

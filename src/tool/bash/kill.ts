@@ -34,6 +34,8 @@
  */
 import { spawn, type ChildProcess } from "node:child_process"
 import { readdirSync, readFileSync } from "node:fs"
+import { win32 } from "node:path"
+import { plainEnv } from "../../env/whitelist.ts"
 
 /**
  * Grace period from SIGTERM to SIGKILL.
@@ -162,7 +164,9 @@ async function killTree(proc: ChildProcess, pid: number): Promise<KillOutcome> {
   //   already gone)
   let why: string | undefined
   try {
-    const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
+    // By its path: Windows looks in the current folder first, which is the project's
+    const taskkill = win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "taskkill.exe")
+    const killer = spawn(taskkill, ["/pid", String(pid), "/T", "/F"], { env: plainEnv(), stdio: "ignore", windowsHide: true })
     const code = await new Promise<number | null>((resolve) => {
       killer.once("close", (value) => resolve(value))
       killer.once("error", () => resolve(null))

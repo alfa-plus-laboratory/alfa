@@ -6,10 +6,9 @@
  * in the session note, and the `environment` tool reports everything else. The date is
  * accepted: a model without it assumes the year its training ended.
  */
-import { existsSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { resolveShell } from "../env/shell.ts"
+import { isGitRepo } from "../fs/workspace.ts"
 import type { ModelProfile } from "../llm/types.ts"
 import { VERSION } from "../update/release.ts"
 
@@ -53,11 +52,6 @@ export function environmentBlock(input: EnvInput, profile: ModelProfile = "full"
     `${input.model ? `Model: ${input.model}, ` : ""}alfa ${version}`,
     "</env>",
   ].join("\n")
-}
-
-/** .git can be a directory (a regular repo) or a file (worktree / submodule); both count. */
-function isGitRepo(root: string): boolean {
-  return existsSync(join(root, ".git"))
 }
 
 /**

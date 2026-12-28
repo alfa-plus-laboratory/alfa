@@ -17,16 +17,15 @@
  *   had its answer after a second and then sat there until the timeout, because the server
  *   still held the output; and then the model read that it "was killed", which was false.
  */
-import { sandboxShell } from "../security/sandbox.ts"
+import { shellFor } from "../security/shell.ts"
 import { authorizePath } from "../fs/guard.ts"
 import { z } from "zod"
 import { spawn } from "node:child_process"
 import { statSync } from "node:fs"
 import { relative, resolve } from "node:path"
 import { resolveShell } from "../env/shell.ts"
-import { lookingGitEnv } from "../env/git.ts"
-import { buildChildEnv, looksSecret } from "../env/whitelist.ts"
-import { readShell } from "../permission/shell.ts"
+import { looksSecret } from "../env/whitelist.ts"
+import { readShell, type ShellView } from "../permission/shell.ts"
 import { uiText } from "../i18n/index.ts"
 import { streamDecoder } from "../util/decode.ts"
 import { adopt, start as startBackgroundJob, type StartInput } from "./bash/jobs.ts"
@@ -36,7 +35,7 @@ import { describePipe, parsePipeStatus, STATUS_FD, withPipeStatus } from "./bash
 import { scan } from "./bash/scan.ts"
 import { callHint, isDeclared } from "./hint.ts"
 import { limitsOf } from "./present.ts"
-import type { ToolContext, ToolDef, ToolResult, ToolSetup } from "./types.ts"
+import type { AskInput, ToolContext, ToolDef, ToolResult, ToolSetup } from "./types.ts"
 
 const DEFAULT_TIMEOUT = 120
 /**
@@ -107,6 +106,7 @@ const description = () => `Runs a shell command and returns its output and exit 
 - Every call starts in the workspace folder; \`cd\` and variables do not carry over to the next call. Join steps that belong together with \`&&\`.
 - Ask for the answer, not for everything: \`git log --oneline -20 | grep -i migration\`, \`git diff --stat\`. The result gives the exit code of every part of a pipe, so look at the one that counts. Do not hide error output.
 - Of a long output only the end comes back. The rest is in a file whose path you get: search that file with grep instead of running the command again.
+- A plain line that only looks runs without waiting for the user: \`ls\`, \`cat\`, \`grep\`, \`git log\` and the like, joined by \`|\` or \`&&\`. Loops, variables, \`$(…)\`, awk and xargs may need an approval even when they only look, so do without them where a plain line or a file tool will do.
 - There is no terminal and nobody to type. A program that asks for something fails or waits, so pass its option for that (\`-y\`, \`--no-edit\`).
 - Set \`background: true\` for a server, a watcher or anything longer than the timeout. You get a job name at once, a message when it ends, and the \`job\` tool reads and stops it. Do not start such a program with \`&\` or \`nohup\`.`
 
@@ -185,10 +185,18 @@ export const BashTool: ToolDef<Args> = {
     // Which shell the command runs in decides two things below: whether the split can be
     // trusted (only under POSIX), and how processes are started and killed. So it has to
     // be settled before authorization
-    let shell = resolveShell()
+    const { posix } = resolveShell()
+
+    // Where the command runs. `rm -rf build` executed in one directory or another is two
+    // entirely different things
+    const workdir = ctx.access ? await authorizePath(args.workdir ?? ctx.cwd, ctx, "read") : resolve(ctx.cwd, args.workdir ?? "")
+    // Otherwise the system says that there is no /bin/bash
+    if (!statSync(workdir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Nothing ran: there is no folder ${args.workdir ?? workdir}. ${args.workdir ? "Look for the right one with glob, or leave workdir out to run in the workspace." : "The workspace is gone, so tell the user."}`)
 
     // ── 1. Split ──
     const scanned = scan(args.command)
+    let read: ShellView | undefined
+    const view: NonNullable<AskInput["shell"]> = (mayRead = ctx.mayRead) => (read = readShell(args.command, workdir, ctx.root, { posix, mayRead }))
 
     // ── 2. Authorize: one pattern per subcommand ──
     // When the parse can't be trusted (fail closed), fall back to the whole raw text and
@@ -196,29 +204,18 @@ export const BashTool: ToolDef<Args> = {
     const patterns = scanned.parseOk && scanned.segments.length > 0
       ? scanned.segments.map((s) => s.raw)
       : [args.command.trim()]
-
-    // Where the command runs. `rm -rf build` executed in one directory or another is two
-    // entirely different things
-    const workdir = ctx.access ? await authorizePath(args.workdir ?? ctx.cwd, ctx, "read") : resolve(ctx.cwd, args.workdir ?? "")
-    // Otherwise the system says that there is no /bin/bash
-    if (!statSync(workdir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Nothing ran: there is no folder ${args.workdir ?? workdir}. ${args.workdir ? "Look for the right one with glob, or leave workdir out to run in the workspace." : "The workspace is gone, so tell the user."}`)
     await ctx.ask({
       permission: "bash",
       patterns,
-      // ★ Under a non-POSIX shell (PowerShell / cmd) the splitter can't be trusted: it
-      //   splits a PowerShell command by POSIX rules, so what gets authorized may be
-      //   **a different command**. So in that case always ask on the spot, and never
-      //   allow saving it as a rule — an allow rule saved from a wrong parse would from
-      //   then on allow, every time, something it never actually understood
-      forbidAlways: scanned.forbidAlways || !shell.posix,
-      // When scan sees a risk, ask no matter how the rules are written
-      force: scanned.forceAsk || !shell.posix,
+      shell: view,
       metadata: {
         command: args.command,
         segments: patterns,
         reasons: scanned.reasons,
         parseOk: scanned.parseOk,
-        shellPosix: shell.posix,
+        // ★ Under PowerShell or cmd the splitter can't be trusted: what it splits by POSIX
+        //   rules may be **a different command**. The gate asks each time then and stores nothing
+        shellPosix: posix,
         /**
          * Absolute path. The gate resolves the files a command names against it
          * (permission/shell.ts), and the approval card shows it
@@ -239,11 +236,7 @@ export const BashTool: ToolDef<Args> = {
     // ── 3. Execute ──
     const timeout = timeoutMs(args.timeout)
     const cwd = workdir
-    if (ctx.access) shell = sandboxShell(shell, ctx.access, [{ path: cwd, mode: "read", directory: true, persistent: false }])
-    const { env, dropped } = buildChildEnv(process.env, process.platform, ctx.access?.unrestricted)
-    // ★ Nobody was asked about a line that only looks, so the git in it must not start what the
-    //   repository names. Any other line keeps its environment: `git commit` needs the hooks
-    if (/\bgit\b/.test(args.command) && readShell(args.command, workdir, ctx.root, shell.posix).quiet) Object.assign(env, lookingGitEnv(env))
+    const { shell, dropped } = shellFor({ cwd, root: ctx.root, harmless: (read ?? view()).harmless !== undefined }, ctx.access)
 
     // Background: authorization went down **the same** path above (same rule table, same
     // prompt); here we just hand the process over to the job table instead of standing
@@ -252,7 +245,7 @@ export const BashTool: ToolDef<Args> = {
       // owner travels along: a process a subagent starts is booked under it, otherwise
       // its start and end would be reported into the main conversation the user is
       // reading (see JobSnapshot.owner in tool/background.ts)
-      return startJob({ command: args.command, workdir: cwd, shell, env, ...(ctx.owner ? { owner: ctx.owner } : {}) }, ctx)
+      return startJob({ command: args.command, workdir: cwd, shell, env: shell.env, ...(ctx.owner ? { owner: ctx.owner } : {}) }, ctx)
     }
 
     const collector = new OutputCollector(ctx.callID, limitsOf(ctx).bash)
@@ -261,7 +254,7 @@ export const BashTool: ToolDef<Args> = {
 
     const proc = spawn(shell.file, shell.argsFor(withStatus ?? args.command), {
       cwd,
-      env: { ...env, ...shell.env },
+      env: shell.env,
       stdio: ["ignore", "pipe", "pipe", ...(withStatus ? ["pipe" as const] : [])],
       // Separate process group — without it the process tree can't be killed cleanly.
       // Off on Windows: there detached means "open a console window of its own", and the

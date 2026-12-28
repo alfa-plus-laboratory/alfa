@@ -16,7 +16,7 @@ import { buildChildEnv } from "../src/env/whitelist.ts"
 
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
 
-test.skipIf(sandboxBackend() !== "seatbelt")("Bun tests initialize with system timezone reads while external and credential data remain isolated", () => {
+test.skipIf(sandboxBackend(tmpdir()) !== "seatbelt")("Bun tests initialize with system timezone reads while external and credential data remain isolated", () => {
   const dir = mkdtempSync(join(tmpdir(), "alfa-bun-runtime-")), root = join(dir, "repo"), outside = join(dir, "outside")
   mkdirSync(root); mkdirSync(join(root, ".ssh"))
   const secret = join(root, ".ssh", "key"), envFile = join(root, ".env")

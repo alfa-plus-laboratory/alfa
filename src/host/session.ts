@@ -383,7 +383,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     onChange: () => liveChanged?.(),
   })
 
-  const messages = createMessages({ store, emitter, session, cwd, busy, reachable, subagents, inbox, trust, closing: () => closing })
+  const messages = createMessages({
+    store, emitter, session, cwd, busy, reachable, subagents, inbox, trust, notice, closing: () => closing,
+    mode: () => ({ mode: gate.permissionMode, dontAsk: gate.dontAsk }),
+  })
 
   /**
    * Data sources for `/jobs` and `/agents`. **Separate**, not one.
@@ -488,7 +491,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     language: () => language.reply,
   })
 
-  const turns = createTurns({ options, settings, models, view, store, emitter, session, runner, mcp, prompt, titleSession, closing: () => closing })
+  const turns = createTurns({ options, settings, models, view, store, emitter, session, runner, mcp, prompt, gate, titleSession, closing: () => closing })
   // After a tool call another request follows, so a note costs no round of its own
   emitter.on((event) => {
     if (event.type === "tool.state" && event.part.state.status === "completed" && turns.signal()?.aborted === false) prompt.tellChanges()

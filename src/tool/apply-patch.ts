@@ -20,7 +20,7 @@ import { ensureDirSync } from "../fs/dir.ts"
 import { authorizePath, canonicalPath } from "../fs/guard.ts"
 import { assertFresh, noteEdited, noteRead } from "../fs/freshness.ts"
 import { withFileLock } from "../fs/mutex.ts"
-import { workspacePattern } from "../permission/pattern.ts"
+import { filePatterns } from "../permission/pattern.ts"
 import { describeChange, renderDiffPreview } from "./edit/diff.ts"
 import { bomJoin, decodeWithBomStrict, keepLineEndings, normalizeLineEndings } from "./edit/line-ending.ts"
 import { applyV4A } from "./patch/v4a.ts"
@@ -65,7 +65,7 @@ export const ApplyPatchTool: ToolDef<z.infer<typeof Parameters>> = {
       const { patch, ...stats } = describeChange(path, before, after)
       await ctx.ask({
         permission: "edit",
-        patterns: [workspacePattern(path, canonicalPath(ctx.root))],
+        patterns: filePatterns(path, operation.path, ctx),
         metadata: { filePath: path, diff: patch, preview: renderDiffPreview(patch), creating, deleting: operation.type === "delete_file", ...stats },
       })
       if (ctx.abortSignal.aborted) throw new Error("Patch aborted before writing")

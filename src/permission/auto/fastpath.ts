@@ -1,44 +1,13 @@
 /**
- * What auto mode runs without asking the classifier at all.
+ * What auto mode runs without asking the classifier: alfa's own bookkeeping tools, searching,
+ * reading what isn't a secret, edits in the workspace except of protected files and secrets, and
+ * shell lines that only look or edit (quiet.ts). As in Claude Code's auto mode, everything else
+ * is scored. What isn't recognized is a reason to ask the classifier, never one to block.
  *
- * ── The rule: what can't run anything nobody reviewed ──
- * This tier covers
- *   · alfa's own bookkeeping tools (todo, memory, context, environment, ask, task — a
- *     subagent's own steps still come through here one by one);
- *   · searching, and reading anything that isn't a secret (the first read outside the
- *     workspace is asked about separately; see security/access.ts);
- *   · edits inside the workspace, except protected paths (protected.ts) and secrets;
- *   · shell commands made only of read-only commands, read-only git, and mkdir / touch /
- *     cd inside the workspace.
- * It matches Claude Code's auto mode: reads and working-directory edits are approved
- * outright, everything else goes to the classifier.
- *
- * ── What was taken out, and why ──
- * This list once also held the project's own build / test / lint commands, running any
- * script in the workspace, and `git add` / `commit` / `fetch`. The argument was that a
- * model round trip per test run buys nothing when the worst case is "undo it with git".
- * That argument holds for code the user wrote and fails for a repository they just
- * cloned. `npm test` runs whatever package.json says, a workspace script is whoever wrote
- * it, and `git commit` runs hooks that husky or lefthook installed from the repository.
- * None of that code had been looked at by anyone, and an unfamiliar repository is
- * exactly where auto mode gets used. They now go to the classifier, which is shown the
- * script text (scripts.ts). Putting them back reopens "clone, say 'run the tests',
- * execute anything". The cost is one classifier call per test run, the same as in
- * Claude Code.
- *
- * ── What still goes to the classifier ──
- * Secrets, anywhere and by any route (read tool, `cat`, `git show HEAD:.env`). Reading
- * one sends it to the model provider, which is fine when the task needs it and is
- * exactly what the classifier's intent score is for. Also: edits outside the workspace
- * or to protected paths, deletion, moves, history rewrites, network, installs,
- * publishing, project scripts, anything scan.ts flags (substitution, privilege
- * escalation, `| sh`, exec flags), redirects that write, and any shape this file doesn't
- * recognize. Not recognizing something is a reason to ask the classifier, never a reason
- * to block.
- *
- * What a shell command does is read in permission/shell.ts, the same for every mode.
- *
- * This classifies operations; it does not isolate processes or enforce OS permissions.
+ * ★ The project's own build and test commands, its scripts, and `git commit` were in here once,
+ *   because the worst could be undone with git. That holds for code the user wrote and not for a
+ *   repository just cloned: `npm test` runs what package.json says, and a commit runs its hooks.
+ *   The classifier is shown those texts instead (scripts.ts).
  */
 import { isAbsolute } from "node:path"
 import type { AskInput } from "../../tool/types.ts"
@@ -58,7 +27,7 @@ export function isFastPath(input: AskInput, root: string): boolean {
   if (SEARCH.has(input.permission)) return true
   if (input.permission === "read") return input.patterns.every((path) => !isSecretPath(path, root))
   if (input.permission === "edit") return input.patterns.every((path) => editInWorkspace(path, root))
-  if (input.permission === "bash") return shellView(input, root)?.quiet === true
+  if (input.permission === "bash") return shellView(input, root)?.harmless !== undefined
   return false
 }
 

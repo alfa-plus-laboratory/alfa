@@ -250,9 +250,20 @@ Press d for full details, where ↑/↓ scroll (PgUp/PgDn scroll anywhere). Esc 
 were typing when the card came, your keys still go into the draft until Tab selects the card,
 and Enter does not send it meanwhile.
 
-"Session" and "always" name every rule they store, for example `npm test *`. There is
-neither for commands that delete, publish or reach machines, for a line whose parts can't
-be told, or for one that leaves the workspace.
+"Session" and "always" show exactly the rules they store. For a command that is the command
+as it stands: with another word in it, it asks again. Only a few everyday ones are stored with
+whatever follows them: `npm test` and `npm run <name>` (also with `pnpm`, `yarn` and `bun`),
+`pytest`, `go test`, `cargo test`, `build`, `check` and `clippy`, `git add`, `git commit` and
+`make <target>`, but no name with deploy, publish or release in it. There too it asks again for
+an option that runs another program, for a path outside the workspace, for an option in front
+of the `--` of npm, and for a second target of make.
+
+Neither is offered for `git push`, publishing (`npm publish`, `docker push`,
+`gh release create` and their like), throwing uncommitted work away (`git reset --hard`,
+`git checkout .`, `git clean -f`, `git stash clear`), `terraform apply`, `kubectl apply` and
+`delete`, `helm upgrade` and their like, for redirects, `$(…)`, loops, conditions and groups, in
+a folder outside the workspace, and where the line names a protected file or one with secrets.
+What is stored counts for a command that stands by itself or in a row.
 
 A command that only looks runs without a question if it is plain: `git status`, `rg name src`,
 `ls | head`. With loops, variables, substitutions, or options alfa doesn't know, it asks, and
@@ -274,7 +285,10 @@ what goes on. When the terminal is closed, background commands end with alfa.
 | `bypass` | everything your rules allow | what your rules say asks |
 
 Up to 0.19 `default` let edits through, which is `acceptEdits` now. A mode saved by an
-older version is renamed at the first start, and alfa says so.
+older version is renamed at the first start, and alfa says so. `"permissionModes": 2` in
+`config.json` is the sign that `"permission": "default"` is meant as in this table: write
+both when you write the file by hand. Without the sign `-p` and hosts start in
+`acceptEdits` and print a line about it on stderr.
 
 `bypass` is reached with `--permission bypass`, `/permission bypass` or from a host
 program, never with Shift-Tab, and lasts for that session. `/settings` → Permissions can
@@ -282,30 +296,133 @@ start with it every time, after a warning. It stands in red in the banner and th
 line. `--permission dontAsk` is `default` with a refusal in place of each question. A run
 where nobody can answer refuses what its mode would ask as well.
 
+Another alfa session on this computer can send this one a message. If that session may do less
+than this one, in a lower mode, in `plan` or with `dontAsk`, alfa shows you the message and
+does nothing because of it until you write.
+
+`plan` runs no tool of an MCP server or an extension, also where a rule allows it: alfa can't tell
+what such a tool changes.
+
 Protected files are those that other programs run or trust: `.git`, CI workflows,
 `.alfa`, `.husky`, shell start files and similar. Reading a file that may hold secrets
 asks too.
 
-Your own rules are `permissions` in `config.json`:
+### Commands that only look
+
+A command line runs by itself in `default`, `acceptEdits`, `plan` and `auto` only when it
+is plain in every part:
+
+- simple commands joined by `|`, `&&`, `||`, `;` or a new line. Of redirects only `2>&1` and
+  those to and from `/dev/null` are plain;
+- words without expansions, except `$?`, `$HOME` and `$PWD`, and `*` or `?` in the name of a
+  file that can't be one with secrets;
+- one of these programs, with options alfa knows: `ls`, `cat`, `head`, `tail`, `wc`, `nl`,
+  `sort`, `uniq`, `cut`, `tr`, `column`, `diff`, `cmp`, `comm`, `grep`, `rg`, `find` with
+  tests of names, sizes and times, `sed -n '10,20p'`, `jq` with a path, `tree`, `file`, `stat`,
+  `du`, `df`, `which`, `date`, `ps aux`, checksums, `echo`, `test -f` and a few alike, the
+  version of node, bun, deno, python, rustc and cargo unless a version manager answers for
+  them, and `cd` into a folder of the workspace as the first step;
+- `git status`, `log`, `diff`, `show`, `blame`, `ls-files`, `rev-parse` and `branch` with
+  options that only look, formats and sort orders of everyday fields included.
+
+A line that would show a file which may hold secrets, or one that a `Read` rule is about, is not
+plain, also where it only searches the folder or git prints a patch of the file. Names, sizes
+and times, as from `ls`, `stat` and `find`, are plain. In `.git`, `node_modules` and
+`site-packages` a search from above looks only for rules that name a place in there, such as
+`Read(node_modules/x/**)`, not for secrets and not for `Read(.env)` or `Read(**/*.pem)`. A file
+outside the workspace is asked about by itself, as with the file tools.
+
+Next to a command that isn't plain but approved, as in `npm test && git status`, the plain ones
+still run by themselves. Behind it wildcards, searches and patches from git ask, because it may
+have changed the files, and so does git where the repository has submodules or names a program.
+
+Everything else goes the way of the mode: loops, conditions, variables, `$(…)`, comments,
+`xargs`, `awk`, `find -exec`, an option nobody has listed. That is most often harmless, and
+it is meant this way: a list that tried to tell the harmless ones apart was wrong several
+times. Where nobody can answer, the model reads what stood in the way and which plain
+command or tool does the same.
+
+Such a line gets a small environment without your keys, and git looks without your own git
+settings. Git is not plain in a linked worktree, in a repository inside the workspace, with
+a split index, and where the repository's config names a program, as `git lfs install
+--local` does, or has a setting alfa doesn't know: there it asks, and the first message to the
+model has no list of changed files.
+
+alfa starts git, ripgrep and bubblewrap only from outside the workspace, also if a folder of
+the project comes first in your `PATH`.
+
+`mkdir`, `touch`, `cp` and `mv` with plain names inside the workspace count as edits.
+
+### Your own rules
+
+They are `permissions` in `config.json`:
 
 ```json
 { "permissions": {
     "allow": ["Bash(npm test)", "WebFetch(domain:docs.example.com)"],
     "ask":   ["Bash(git push *)"],
-    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)", "mcp__github__delete_*"]
+    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)", "Bash(docker *)", "mcp__github__delete_*"]
 } }
 ```
 
-Deny is stronger than ask, and ask is stronger than allow. `//` starts an absolute path, `~/`
-is the home directory, other paths belong to the workspace, with the patterns of .gitignore.
-`Edit` covers every tool that writes, and both `Edit` and `Read` cover what a shell command
-visibly touches, also behind `sudo`, `env` or `sh -c`. What a program does by itself, or a
-file whose name only another command knows, is not in the text. The rules hold in every mode;
-`/permission` lists them. A rule that can't be read, or that names a tool there isn't, stops
-the start.
+Deny is stronger than ask, and ask is stronger than allow. The rules hold in every mode, and
+`/permission` lists them.
+
+In a shell line a rule is matched on the plain text, as a guardrail for what alfa does in the
+ordinary way. A program can open any file and start any other without its line showing it: the
+border against that is the sandbox and the rights of your account.
+
+**Commands.** A `Bash` rule is compared with each command of a line, one by one.
+
+- Covered are commands joined by `&&`, `||`, `;`, `|` or a new line, those in loops,
+  conditions, groups and `$(…)`, and the text behind `sh -c`, `bash -c`, `zsh -c` and `eval`.
+  Where alfa can't follow the syntax, it goes on with the next command of the line.
+- For a deny or an ask `sudo`, `env`, `nohup`, `nice`, `timeout`, `time`, `stdbuf`, `command`,
+  `exec`, `xargs` with their options and variables set in front (`CI=1 …`) are skipped. Quotes,
+  extra blanks and the folder of the program make no difference: `/usr/bin/git` is `git`.
+- `*` stands for anything. `Bash(git push)` in a deny or ask is `Bash(git push *)`, and
+  `Bash(npm run deploy:*)` is `npm run deploy` and whatever begins with it behind a blank or a
+  colon. An allow is what it says: `Bash(npm test)` is no yes to `npm test -- x` or
+  `sudo npm test`. Only `timeout 60` and settings such as `CI=1` may stand in front.
+- Another way to say it is another command: `git -C x push`, `npx vercel`, `find -exec rm`. To
+  keep a program from being used, deny all of it: `Bash(docker *)`.
+- Where a variable or `$(…)` stands in place of the program's name, as in `$TOOL push`, alfa
+  asks if you have a deny or ask rule about commands, and refuses it where nobody can answer.
+  Elsewhere in a line they change nothing.
+- An allow is for the command alone. Every other command in the line has to be allowed or
+  only look, a file it writes with `>` is an edit, and a file outside the workspace that another
+  command shows is asked about. It doesn't count in a loop, a condition or a group.
+
+**Files.** `Read` and `Edit` hold in full for alfa's own tools, for `@`, and for the
+instructions, skills and notes that alfa loads by itself; a link counts under its own name and as
+the file it leads to, for an allow only as that file.
+`grep` and `glob` leave out the files of a deny or ask and say so. In a shell line they cover
+
+- redirections: `< x`, `> x`, `>> x`;
+- for `Read` the files named behind `cat`, `head`, `tail`, `less`, `more`, `nl`, `tac`, `wc`,
+  `grep`, `egrep`, `fgrep`, `rg`, `sed`, `awk`, `sort`, `uniq`, `cut`, `diff`, `cmp`, `xxd`, `od`,
+  `strings`, `base64`, `bat`, `jq`, `source` and `.`, and what `cp`, `mv` and `ln` start from;
+- for `Edit` those behind `rm`, `mv`, `cp`, `ln`, `tee`, `touch`, `truncate`, `chmod`, `chown`,
+  `install`, `dd of=`, `sed -i` and `perl -i`.
+
+Not covered are archives, formatters, compilers, scripts, `find`, git, and the files in a
+folder that a command goes through. A `*` in a name counts if it could stand for the file.
+
+`//` starts an absolute path, `~/` is the home directory, other paths belong to the workspace,
+with the patterns of .gitignore. `secrets/**` is about the folder `secrets` as well, and
+`app/[id]/page.tsx` about the folder of that name.
+
+**Sites.** `WebFetch(domain:…)` is one host, `*.example.com` those below it. A redirect to a site
+is checked like the site. Commands have rules of their own, such as `Bash(curl *)`.
+
+A rule that can't be read stops the start, and so does a deny or ask that names a tool there
+isn't or that could never apply: `Bash(a && b)`, `Edit(src/{a,b})`, `Read(/etc/passwd)` for
+`//etc/passwd`, `Read(.env, id_rsa)`. The message says how to write it. `?` stands for a comma
+or a bracket that belongs to a name. Rules in a `.alfa/config.json` of the project don't apply,
+because alfa has no settings of a project, and the start says so.
 
 `confirm` offers no "session" and no "always", because it asks again even for what a rule
-allows.
+allows. Only an SSH host can be allowed for the session.
 
 In `auto` nothing is said about what passed. A call that is blocked shows with its reason;
 alfa reads the same reason and tries something safer, or asks you.

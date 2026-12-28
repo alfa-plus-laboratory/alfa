@@ -1,202 +1,152 @@
 /**
- * The options alfa knows of read-only commands.
+ * The commands that may run without a review, each with the options it may have there.
  *
- * It used to be the other way round, a list of the dangerous ones, and that list was never
- * complete: GNU tools take any unique beginning of a long option, so the name on the list
- * and the name on the command line could differ. Now an option that isn't listed here, or
- * isn't spelled out, sends the command to review. A missing entry costs one question.
+ * It was a list of the dangerous options once, and that list was never complete: GNU tools take
+ * any unique beginning of a long option. Then it was a long list of harmless ones, for sed, awk
+ * and xargs too, and every language in it could run a command after all. ★ So this one is short
+ * on purpose. A program or an option that isn't here costs one question, or the model uses a
+ * tool instead.
  *
- * ⚠ Before adding one, look at every platform's manual page: does the option write, run
- *   another program, or take a file whose lines end up in an error message? `tree -R`,
- *   `date -s`, `file -C`, `diff -l`, `find -fls`, `wc --files0-from`, `git grep -O` and
- *   `printf -v` all look harmless in the first line of their description.
+ * ⚠ Before adding an option, look at every platform's manual page. None in here writes, runs a
+ *   program, follows links or takes the name of a file. `tree -R`, `date -s`, `file -C`,
+ *   `sort -T`, `wc --files0-from` and `grep -f` all sound harmless. And try how its value is
+ *   written: a program that doesn't take the next word for one carries it out as an option.
+ *   test/quiet-trace.test.ts runs every entry and watches what it does.
+ *
+ * Three things are known and left: `sort` and `tac` keep what a pipe brings in a file of their
+ * own in the temporary folder, and remove it. `jq` reads ~/.jq and `file` reads ~/.magic, which
+ * are the user's. `egrep` and `fgrep` are scripts that start `grep`.
  */
 
 /** Letters are short options. Long ones: `name`, `name=` needs a value, `name?` may have one */
 export interface Known {
+  /**
+   * What the words without a dash are: files whose contents it shows, `pattern` = the same
+   * behind a pattern, `names` = files it only tells about, `text` = no files, or no words at all
+   */
+  operands: "files" | "pattern" | "names" | "text" | "none"
   flags?: string
   /** Short options whose value is attached or the next word */
   values?: string
   long?: string
-  /** What the words without a dash are. Default "files" */
-  operands?: "files" | "text" | "none" | "pattern"
   /** `-20` */
   count?: true
-  /** The output doesn't show what the files hold, so naming a secret one is harmless */
-  namesOnly?: true
-  /** Options whose value is a file it reads */
-  reads?: readonly string[]
+  /** Options whose value counts only in the same word. The next one would be something else */
+  attached?: RegExp
+  /** The value of a letter is always the next word, and what is glued to the letter are more options */
+  apart?: true
+  /** By option: which values it may have, where not every one is only a word */
+  only?: Record<string, RegExp>
+  /** For `names`: it reads the files all the same, so none of them may be a device */
+  opens?: true
+  /** It may be a script, and this is what it starts, whatever PATH has under that name */
+  starts?: string
 }
 
 const grep: Known = {
-  reads: ["f", "file", "exclude-from"],
-  flags: "abcEFGHhiILlnoPqRrsTUVvwxyZz", values: "ABCmefd", count: true, operands: "pattern",
-  long: "extended-regexp fixed-strings basic-regexp perl-regexp regexp= file= ignore-case no-ignore-case invert-match word-regexp line-regexp count color? colour? files-without-match files-with-matches max-count= only-matching quiet silent no-messages byte-offset with-filename no-filename label= line-number initial-tab null after-context= before-context= context= text binary-files= directories= exclude= exclude-from= exclude-dir= include= recursive dereference-recursive line-buffered null-data no-group-separator group-separator=",
+  operands: "pattern", flags: "EFGPHhiIlLnoqrsvwxc", values: "ABCme", count: true, attached: /^--context=\d+$/,
+  long: "extended-regexp fixed-strings perl-regexp regexp= ignore-case invert-match word-regexp line-regexp count color? files-with-matches files-without-match max-count= only-matching quiet no-messages with-filename no-filename line-number after-context= before-context= recursive include= exclude= exclude-dir=",
 }
-const digest: Known = { flags: "btz", long: "binary text tag zero" }
+const digest: Known = { operands: "names", opens: true }
+/** `tail -cf` follows the file, as it did before there were options */
+const NUMBER = /^[-+]?\d+[a-zA-Z]*$/, ends = { n: NUMBER, c: NUMBER, lines: NUMBER, bytes: NUMBER }
 
-export const READ_ONLY: Record<string, Known> = {
-  ls: { flags: "1aAbBcCdDfFgGhHiklLmnNopqQrRsStuUvxXZ", values: "IwT", namesOnly: true, long: "all almost-all author escape block-size= ignore-backups color? directory classify? full-time group-directories-first no-group human-readable si dereference-command-line hide= indicator-style= inode ignore= kibibytes dereference numeric-uid-gid literal hide-control-chars quote-name quoting-style= reverse recursive size sort= time= time-style= width= zero" },
-  pwd: { flags: "LP", operands: "none" },
-  cat: { flags: "AbeEnstTuv", long: "show-all number-nonblank show-ends number squeeze-blank show-tabs show-nonprinting" },
-  head: { flags: "qvz", values: "nc", count: true, long: "lines= bytes= quiet silent verbose zero-terminated" },
-  tail: { flags: "fFqvrz", values: "ncsb", count: true, long: "lines= bytes= follow? retry pid= quiet silent verbose sleep-interval= zero-terminated" },
-  tac: { flags: "b" },
-  less: { flags: "EeFIiMmNnRrSsX" },
-  wc: { flags: "clmwL", namesOnly: true, long: "bytes chars lines words max-line-length total=" },
-  file: { flags: "bhiIkLN0", namesOnly: true, long: "brief mime mime-type mime-encoding dereference no-dereference no-pad print0" },
-  stat: { flags: "fFLtxlnqrs", values: "c", namesOnly: true, long: "dereference file-system format= printf= terse cached=" },
-  which: { flags: "as", operands: "text" },
-  type: { flags: "afptP", operands: "text" },
-  whoami: { operands: "none" },
-  id: { flags: "aGgnruz", operands: "text", long: "group groups name real user zero" },
-  groups: { operands: "text" },
-  hostname: { flags: "fsiIdA", operands: "none", long: "fqdn long short ip-address all-ip-addresses domain all-fqdns" },
-  uname: { flags: "asnrvmpio", operands: "none", long: "all kernel-name nodename kernel-release kernel-version machine processor hardware-platform operating-system" },
-  uptime: { flags: "ps", operands: "none", long: "pretty since" },
-  nproc: { operands: "none", long: "all ignore=" },
-  free: { flags: "bkmghtlw", operands: "none", long: "bytes kibi mebi gibi human total lohi wide" },
-  // `ps e`, `ps -E` and the column `environ` show the keys of other programs; see shell.ts
-  ps: { flags: "AaefFlwxujMLTHcr", values: "puCgto", operands: "text", long: "sort= pid= ppid= user= format= forest no-headers headers" },
-  lsof: { flags: "nPtlUaR", values: "ips", namesOnly: true },
-  ss: { flags: "tulnpaxsemio460H", operands: "text" },
-  netstat: { flags: "tulnpasrieW46", operands: "text" },
-  sw_vers: { operands: "none", long: "productName productVersion buildVersion" },
-  vm_stat: { operands: "none" },
-  df: { flags: "ahHiklmPT", values: "Btx", namesOnly: true, long: "all block-size= human-readable si inodes local total type= exclude-type= print-type portability" },
-  du: { flags: "0aAbcDhHkLlmnPsSx", values: "dtBI", namesOnly: true, long: "null all apparent-size block-size= bytes total dereference-args max-depth= human-readable inodes count-links dereference no-dereference separate-dirs si summarize threshold= time? time-style= exclude= one-file-system" },
-  tree: { flags: "adlfxshugpDFiqNQCnAStcUrvJX", values: "LPI", namesOnly: true, long: "dirsfirst filesfirst noreport gitignore prune filelimit= du si matchdirs ignore-case sort= charset= inodes device timefmt= metafirst" },
-  grep, egrep: grep, fgrep: grep,
+export const LOOKING: Record<string, Known> = {
+  ls: { operands: "names", flags: "1aAdFhilnpRrSst", long: "all almost-all color? directory human-readable recursive reverse group-directories-first sort= time= time-style=" },
+  wc: { operands: "names", opens: true, flags: "clmwL", long: "bytes chars lines words" },
+  file: { operands: "names", opens: true, flags: "bi", long: "brief mime mime-type" },
+  stat: { operands: "names", values: "c", long: "format= printf=" },
+  du: { operands: "names", flags: "achksx", values: "d", long: "all human-readable max-depth= summarize total apparent-size" },
+  df: { operands: "names", flags: "ahikT", long: "all human-readable inodes print-type" },
+  tree: { operands: "names", flags: "adfhisDp", values: "LPI", apart: true, attached: /^-L\d+$/, long: "dirsfirst noreport gitignore prune" },
+  realpath: { operands: "names" }, readlink: { operands: "names", flags: "fen" },
+  md5sum: digest, sha1sum: digest, sha256sum: digest, sha512sum: digest, shasum: { ...digest, values: "a", starts: "perl" }, md5: digest,
+  cat: { operands: "files", flags: "AbeEnstTv", long: "number number-nonblank squeeze-blank show-all" },
+  head: { operands: "files", flags: "qv", values: "nc", only: ends, count: true, long: "lines= bytes= quiet verbose" },
+  tail: { operands: "files", flags: "qvr", values: "nc", only: ends, count: true, long: "lines= bytes= quiet verbose" },
+  tac: { operands: "files" }, nl: { operands: "files", values: "bnsvw" },
+  sort: { operands: "files", flags: "bdfghiMnRruVcs", values: "kt", long: "key= field-separator= unique reverse numeric-sort human-numeric-sort version-sort" },
+  cut: { operands: "files", flags: "s", values: "bcdf", long: "bytes= characters= delimiter= fields= complement only-delimited output-delimiter=" },
+  column: { operands: "files", flags: "t", values: "s" },
+  comm: { operands: "files", flags: "123" }, cmp: { operands: "files", flags: "bls" },
+  diff: { operands: "files", flags: "abBdiqstuwy", values: "UW", long: "brief unified? side-by-side width= suppress-common-lines ignore-case ignore-all-space ignore-blank-lines color?" },
+  grep, egrep: { ...grep, starts: "grep" }, fgrep: { ...grep, starts: "grep" },
   rg: {
-    reads: ["f", "file"],
-    flags: "acFHhiILlnNopPqsSuUvVwx.0", values: "ABCdefgjmMrtTE", operands: "pattern",
-    long: "after-context= before-context= context= context-separator= count count-matches color= column crlf case-sensitive files files-with-matches files-without-match fixed-strings follow glob= iglob= glob-case-insensitive heading no-heading hidden no-hidden ignore-case smart-case invert-match json line-number no-line-number line-regexp max-columns= max-columns-preview max-count= max-depth= max-filesize= multiline multiline-dotall no-config no-filename with-filename no-ignore no-ignore-vcs no-ignore-global no-ignore-parent no-ignore-dot no-messages null one-file-system only-matching passthru pcre2 pretty quiet regexp= file= replace= sort= sortr= stats text threads= trim type= type-not= type-list type-add= unrestricted vimgrep word-regexp encoding= engine= no-pcre2 no-mmap mmap",
+    operands: "pattern", flags: "cFHhiIlnNoPqsSUvwx", values: "ABCegmt", count: true,
+    long: "after-context= before-context= context= count count-matches color= column case-sensitive files files-with-matches files-without-match fixed-strings glob= hidden ignore-case smart-case invert-match line-number no-line-number no-heading heading max-count= max-depth= multiline no-filename with-filename only-matching pcre2 regexp= sort= stats trim type= word-regexp",
   },
-  sort: { flags: "bdfghiMnRrVcCmsuz", values: "ktS", long: "ignore-leading-blanks dictionary-order ignore-case general-numeric-sort ignore-nonprinting month-sort human-numeric-sort numeric-sort random-sort reverse version-sort sort= check? merge key= field-separator= buffer-size= stable unique zero-terminated parallel= debug" },
-  uniq: { flags: "cdDiuz", values: "fsw", long: "count repeated all-repeated? group? ignore-case skip-fields= skip-chars= check-chars= unique zero-terminated" },
-  diff: { reads: ["X", "exclude-from", "from-file", "to-file"], flags: "abBcdeEiNnpqrstTuvwyZ", values: "UCWIxXSFL", count: true, long: "normal brief report-identical-files context? unified? ed rcs side-by-side width= left-column suppress-common-lines show-c-function show-function-line= label= expand-tabs initial-tab tabsize= recursive no-dereference new-file unidirectional-new-file ignore-file-name-case exclude= exclude-from= starting-file= from-file= to-file= ignore-case ignore-tab-expansion ignore-trailing-space ignore-space-change ignore-all-space ignore-blank-lines ignore-matching-lines= text strip-trailing-cr minimal speed-large-files color?" },
-  cmp: { flags: "bls", values: "in", long: "print-bytes ignore-initial= verbose bytes= quiet silent" },
-  comm: { flags: "123iz", long: "check-order nocheck-order output-delimiter= total zero-terminated" },
-  cut: { flags: "nsz", values: "bcdf", long: "bytes= characters= delimiter= fields= complement only-delimited output-delimiter= zero-terminated" },
-  tr: { flags: "cCdstu", operands: "text", long: "complement delete squeeze-repeats truncate-set1" },
-  column: { flags: "txeLJ", values: "scoNRHOETn", long: "table separator= output-separator= output-width= fillrows json table-columns=" },
-  nl: { flags: "p", values: "bdfhilnsvw", long: "body-numbering= header-numbering= footer-numbering= number-format= number-separator= number-width= starting-line-number= line-increment=" },
-  rev: {},
-  paste: { flags: "sz", values: "d", long: "delimiters= serial zero-terminated" },
-  fold: { flags: "bs", values: "w", count: true, long: "bytes spaces width=" },
-  basename: { flags: "az", values: "s", operands: "text", long: "multiple suffix= zero" },
-  dirname: { flags: "z", operands: "text", long: "zero" },
-  realpath: { flags: "emLPqsz", namesOnly: true, long: "canonicalize canonicalize-existing canonicalize-missing logical physical quiet relative-to= relative-base= strip no-symlinks zero" },
-  readlink: { flags: "femnqsvz", namesOnly: true, long: "canonicalize canonicalize-existing canonicalize-missing no-newline quiet silent verbose zero" },
-  true: { operands: "text" },
-  false: { operands: "text" },
-  ":": { operands: "text" },
-  sleep: { operands: "text" },
-  seq: { flags: "w", values: "sf", operands: "text" },
-  md5: { flags: "qr" }, md5sum: digest, sha1sum: digest, sha256sum: digest, sha512sum: digest, shasum: { flags: "bt", values: "a", long: "algorithm= binary text" },
-  strings: { flags: "af", values: "nte", long: "all print-file-name bytes= radix= encoding=" },
-  od: { flags: "abcdfiloxsv", values: "AjNtSw", long: "address-radix= skip-bytes= read-bytes= format= output-duplicates width? strings?" },
-  hexdump: { flags: "bCcdovx", values: "nse" },
-  jq: { flags: "acCejMnrRsS", operands: "pattern", long: "compact-output color-output monochrome-output null-input raw-output join-output raw-input slurp sort-keys exit-status ascii-output tab" },
+  jq: { operands: "pattern", flags: "cCjMnrsS", long: "compact-output raw-output slurp sort-keys tab" },
+  // `uniq in out` writes, so it only gets what a pipe brings
+  uniq: { operands: "none", flags: "cdiu", long: "count repeated unique ignore-case" },
+  tr: { operands: "text", flags: "cCds", long: "delete squeeze-repeats complement" },
+  basename: { operands: "text", flags: "a", values: "s" }, dirname: { operands: "text" },
+  which: { operands: "text", flags: "a" }, type: { operands: "text", flags: "at" },
+  echo: { operands: "text" }, printf: { operands: "text" }, true: { operands: "text" }, false: { operands: "text" }, ":": { operands: "text" }, sleep: { operands: "text" },
+  pwd: { operands: "none", flags: "LP" }, whoami: { operands: "none" }, id: { operands: "none", flags: "gGnu" }, groups: { operands: "none" },
+  uname: { operands: "none", flags: "asnrvmpo" }, hostname: { operands: "none", flags: "sI" }, uptime: { operands: "none", flags: "ps" }, nproc: { operands: "none" }, free: { operands: "none", flags: "bkmght" },
+  date: { operands: "text", flags: "uR", long: "utc iso-8601?" },
 }
 
-const DIFF = "stat? numstat shortstat dirstat? summary name-only name-status patch no-patch raw patch-with-stat patch-with-raw color? no-color color-words? color-moved? word-diff? word-diff-regex= minimal patience histogram diff-algorithm= ignore-space-at-eol ignore-space-change ignore-all-space ignore-blank-lines ignore-cr-at-eol function-context unified= inter-hunk-context= find-renames? find-copies? find-copies-harder no-renames diff-filter= submodule? ignore-submodules? binary full-index abbrev? exit-code quiet check relative? no-relative no-ext-diff no-textconv text no-prefix src-prefix= dst-prefix= compact-summary pickaxe-regex pickaxe-all find-object= stat-width= stat-name-width= stat-count= cached staged merge-base irreversible-delete reverse"
-const LOG = `${DIFF} oneline graph decorate? no-decorate decorate-refs= all branches? tags? remotes? author= committer= grep= all-match invert-grep regexp-ignore-case extended-regexp fixed-strings perl-regexp since= after= until= before= max-count= skip= merges no-merges min-parents= max-parents= first-parent date= pretty? format= abbrev-commit no-abbrev-commit follow topo-order date-order author-date-order left-right left-only right-only cherry-pick cherry-mark cherry boundary no-walk? simplify-by-decoration full-history ancestry-path? source parents children walk-reflogs not no-notes notes? encoding= cc root exclude= glob= reflog`
-const DIFF_FLAGS = "abpsuRrtwWzciEFPBCDM"
-const DIFF_VALUES = "UGSlnL"
-
-/** Read-only subcommands of git, checked like the commands above */
-export const GIT_READ_ONLY: Record<string, Known> = {
-  status: { flags: "sbvzu", namesOnly: true, long: "short branch porcelain? long verbose untracked-files? ignored? ignore-submodules? show-stash ahead-behind no-ahead-behind renames no-renames find-renames? column? no-column" },
-  diff: { flags: DIFF_FLAGS, values: DIFF_VALUES, long: DIFF },
-  log: { flags: `${DIFF_FLAGS}gm`, values: DIFF_VALUES, count: true, long: LOG },
-  show: { flags: `${DIFF_FLAGS}gm`, values: DIFF_VALUES, count: true, long: LOG },
-  shortlog: { flags: "nse", count: true, long: `numbered summary email group= ${LOG}` },
-  "rev-parse": { flags: "q", namesOnly: true, long: "show-toplevel abbrev-ref? short? verify quiet git-dir absolute-git-dir git-common-dir is-inside-work-tree is-inside-git-dir is-bare-repository show-prefix show-cdup symbolic symbolic-full-name all branches? tags? remotes? show-superproject-working-tree is-shallow-repository" },
-  "ls-files": { flags: "cdmosuktvfzi", values: "x", namesOnly: true, long: "cached deleted modified others ignored stage unmerged killed exclude= exclude-standard error-unmatch full-name abbrev? recurse-submodules deduplicate eol directory no-empty-directory" },
-  "ls-tree": { flags: "drtlz", namesOnly: true, long: "long name-only name-status object-only full-name full-tree abbrev? format=" },
-  blame: { flags: "bcfhlnpstewkMC", values: "L", long: "porcelain line-porcelain incremental show-stats root show-name show-number show-email date= since= ignore-rev= abbrev? color-lines color-by-age first-parent" },
-  "rev-list": { flags: "n", count: true, namesOnly: true, long: `count objects ${LOG}` },
-  "merge-base": { flags: "a", namesOnly: true, long: "all octopus is-ancestor fork-point independent" },
-  "show-ref": { flags: "dhsq", namesOnly: true, long: "head heads tags branches dereference hash? verify abbrev? quiet" },
-  "for-each-ref": { namesOnly: true, long: "count= sort= format= points-at= merged? no-merged? contains? no-contains? ignore-case" },
-  "cat-file": { flags: "tsep" },
-  "check-ignore": { flags: "qvnz", namesOnly: true, long: "quiet verbose non-matching no-index" },
-  "count-objects": { flags: "vH", namesOnly: true, long: "verbose human-readable" },
-  describe: { namesOnly: true, long: "tags always long dirty? broken? abbrev? all contains match= exclude= exact-match first-parent candidates=" },
-  grep: { flags: "aciEFGHhIlLnopPqvwWz", values: "eABCm", count: true, operands: "pattern", long: "count ignore-case line-number column name-only files-with-matches files-without-match fixed-strings extended-regexp perl-regexp basic-regexp word-regexp invert-match cached untracked heading break show-function function-context color? no-color max-depth= max-count= after-context= before-context= context= and or not all-match text full-name quiet" },
-}
-/** Their short options that may have a value attached: `-M50%`, `-uno` */
-const ATTACHED = /^-(?:[MCB]\d+%?|u(?:no|all|normal))$/
-
-/** Subcommands that only look, of programs that otherwise don't */
-export const SUBCOMMANDS: Record<string, Record<string, Known>> = {
-  // Not pnpm: it loads the project's .pnpmfile.cjs whatever it is asked
-  npm: Object.fromEntries(["ls", "list", "root", "prefix"].map((name): [string, Known] => [name, { flags: "galp", operands: "text", long: "depth= all global json long parseable omit= include=" }])),
-  ...Object.fromEntries(["pip", "pip3"].map((name): [string, Record<string, Known>] => [name, {
-    list: { operands: "none", long: "format= not-required user local" }, freeze: { operands: "none", long: "all user local" }, show: { flags: "f", operands: "text", long: "files verbose" },
-  }])),
-  docker: {
-    ps: { flags: "aqnls", operands: "none", long: "all quiet no-trunc latest size last= filter= format=" },
-    images: { flags: "aq", operands: "text", long: "all quiet no-trunc digests filter= format=" },
-    logs: { flags: "ft", values: "n", operands: "text", long: "follow timestamps tail= since= until= details" },
-  },
-}
-
-/** `sed` and `awk` with these options, and a script that ONLY_PRINTS or AWK_ACTS decides on */
-export const SED: Known = { flags: "nErsuz", values: "e", operands: "pattern", long: "quiet silent regexp-extended expression= separate unbuffered null-data" }
-export const AWK: Known = { values: "Fv", operands: "pattern" }
+const DIFF = "stat? numstat shortstat dirstat? summary name-only name-status patch no-patch color? no-color word-diff? minimal patience histogram ignore-space-at-eol ignore-space-change ignore-all-space ignore-blank-lines function-context unified? find-renames? no-renames diff-filter= abbrev? quiet exit-code no-ext-diff no-textconv compact-summary cached staged merge-base"
+const LOG = `${DIFF} oneline graph decorate? no-decorate all branches? tags? remotes? author= committer= grep= since= after= until= before= max-count= skip= merges no-merges first-parent date= pretty? format? abbrev-commit follow topo-order reverse left-right cherry-pick`
+const DIFF_FLAGS = "psuRrtwWzbM", LOG_FLAGS = `${DIFF_FLAGS}im`, DIFF_ATTACHED = /^-(?:M\d+%?|U\d+)$/
 
 /**
- * Addresses, `p`, `d`, `q`, `=` and `s` without the flags `e` and `w`.
- *
- * ⚠ A bracket has to be a plain one that ends before the delimiter. For sed `/` in `[/]` is a
- *   character, so `s/[/]/;s/w out/x/` writes a file and only looks like two replacements.
+ * What a format may print: names, times, hashes, subjects, colors and columns. ⚠ A list of what
+ * is fine: `%G?`, also as `%+G?`, asks gpg for the signature, and `%(describe)` starts a git
+ * for every commit. No `%` behind a sign: git prints `% ` as it is, and reads on from there.
  */
-const ONLY_PRINTS = (() => {
-  const pattern = (end: string) => String.raw`(?:[^${end}\\\n[]|\\[^\n]|\[(?!\^?\])[^\]${end}\\\n[]+\])*`
-  const address = String.raw`(?:\d+(?:~\d+)?|\$|/${pattern("/")}/I?)`
-  const replace = ["/", "|", "#", ",", ":", "@"].map((end) => { const mark = end === "|" ? "\\|" : end; return String.raw`s${mark}${pattern(mark)}${mark}(?:[^${mark}\\\n]|\\[^\n])*${mark}[gpI\d]*` })
-  const step = String.raw`(?:${address}(?:,(?:${address}|\+\d+))?\s*!?\s*)?(?:[pdq=]|${replace.join("|")})`
-  return new RegExp(String.raw`^\s*${step}(?:\s*;\s*${step})*\s*;?\s*$`)
-})()
-export const sedOnlyPrints = (script: string): boolean => ONLY_PRINTS.test(script)
-
-/** Everything awk has to start a program, open a file of its own choice or see the environment */
-export const awkOnlyPrints = (script: string): boolean =>
-  !/[|@>]|\b(?:system|getline|close|fflush|ENVIRON|PROCINFO|SYMTAB|FUNCTAB|ARGV|ARGC)\b/.test(script)
+const FORMAT = /^(?:[^%]|%%|%[-+ ]?(?:[nHhTtPpDdSsfBbeNm]|[ac][a-zA-Z]|g[DdnNeEs]|x[\da-fA-F]{2}|C(?:red|green|blue|reset|\([\w ,#]*\))|(?:[<>]\|?|>>\|?|><\|?)\([\w ,-]*\)|w\([\d, ]*\)))*$/
+/** The same for `git branch`, whose fields have names, and for the order of its lines */
+const FIELDS = "refname|objectname|HEAD|upstream|subject|(?:author|committer)(?:name|email|date)|creatordate"
+const REF_FORMAT = new RegExp(`^(?:[^%]|%%|%[\\da-f]{2}|%\\((?:${FIELDS})(?::[^()]*)?\\))*$`)
+const REF_SORT = /^-?(?:v(?:ersion)?:)?(?:refname|(?:author|committer|creator)date)$/
 
 /**
- * Asking a tool for its version runs nothing of the project, unless the project says which
- * version: then the program itself may be a file of the project.
+ * ★ And no others: what reads a language of its own, runs hooks or asks a server isn't among
+ * them. `--check` prints lines of files, and `--relative` makes git tell less about what it shows
+ * (GitOfLine.patch), so they aren't either.
  */
-export const PINNED_BY: Record<string, readonly string[]> = {
-  yarn: [".yarnrc", ".yarnrc.yml"], cargo: ["rust-toolchain", "rust-toolchain.toml"], rustc: ["rust-toolchain", "rust-toolchain.toml"],
+export const GIT_LOOKING: Record<string, Known> = {
+  // Not -v: it shows what is staged
+  status: { operands: "names", flags: "sbu", attached: /^-u(?:no|all|normal)$/, long: "short branch porcelain? long untracked-files? ignored? show-stash ahead-behind no-ahead-behind" },
+  diff: { operands: "files", flags: DIFF_FLAGS, values: "GSl", attached: DIFF_ATTACHED, long: DIFF },
+  log: { operands: "files", flags: LOG_FLAGS, values: "GSln", attached: DIFF_ATTACHED, only: { format: FORMAT, pretty: FORMAT }, count: true, long: LOG },
+  show: { operands: "files", flags: LOG_FLAGS, values: "GSln", attached: DIFF_ATTACHED, only: { format: FORMAT, pretty: FORMAT }, count: true, long: LOG },
+  // A name behind it would be a new branch, unless `--list` says that it is a pattern
+  branch: { operands: "none", flags: "arv", only: { format: REF_FORMAT, sort: REF_SORT }, long: "all remotes list show-current verbose merged no-merged sort= format=" },
+  "rev-parse": { operands: "names", flags: "q", long: "show-toplevel abbrev-ref? short? verify quiet git-dir absolute-git-dir git-common-dir is-inside-work-tree show-prefix show-cdup symbolic-full-name" },
+  "ls-files": { operands: "names", flags: "cdmosktz", long: "cached deleted modified others ignored stage unmerged killed exclude-standard error-unmatch full-name" },
+  blame: { operands: "files", flags: "bcfhlnpstewkMC", values: "L", attached: /^-[MC]\d+$/, long: "porcelain show-name show-number show-email date= since= abbrev? first-parent" },
 }
-export const VERSIONED: ReadonlySet<string> = new Set([
-  "node", "npm", "pnpm", "yarn", "bun", "deno", "python", "python3", "pip", "pip3", "uv", "ruby", "php", "perl", "go", "cargo", "rustc",
-  "java", "javac", "gcc", "g++", "clang", "cmake", "make", "docker", "git", "bash", "zsh", "tsc", "rg", "jq", "curl",
-])
+const PATCH = /^(?:-[a-zA-Z]*[puW][a-zA-Z]*|-U.*|-[cm]+|--(?:pat|uni|word-d|color-w|cc$|func).*)$/
+const NO_PATCH = /^(?:-s|-q|--(?:stat|numstat|shortstat|dirstat|summary|name-only|name-status|no-patch|quiet|compact-summary)(?:=.*)?)$/
 
-/** The tests of find that only look. The rest isn't here: -exec, -delete, -fprint, -files0-from … */
-const FIND_WITH_VALUE: ReadonlySet<string> = new Set("name iname path ipath wholename iwholename regex iregex type xtype size mtime atime ctime mmin amin cmin newer anewer cnewer maxdepth mindepth user group uid gid perm links inum samefile regextype fstype used lname ilname printf".split(" "))
-const FIND_WORDS: ReadonlySet<string> = new Set("depth not a and o or empty prune print print0 ls mount xdev follow daystart noleaf readable writable executable true false quit nouser nogroup warn nowarn L H P E X d s x".split(" "))
-
-export function findOnlyLooks(args: readonly string[]): boolean {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!
-    if (!arg.startsWith("-") || arg === "-") continue
-    const name = arg.slice(1)
-    if (FIND_WITH_VALUE.has(name) || /^newer[aBcm][aBcmt]$/.test(name)) i++
-    else if (!FIND_WORDS.has(name)) return false
-  }
-  return true
+/** Does this git command, with options from the table, print what is in the files it is about? */
+export function printsPatch(sub: string, args: readonly string[]): boolean {
+  const asked = args.some((arg) => PATCH.test(arg))
+  return sub === "log" ? asked : (sub === "diff" || sub === "show") && (asked || !args.some((arg) => NO_PATCH.test(arg)))
 }
+
+/** Asking for the version runs nothing, unless a file of the project says which version it has to be. Not go: it counts its calls in a file of its own */
+export const VERSION_OF: Record<string, RegExp> = {
+  node: /^(?:--version|-v)$/, bun: /^(?:--version|-v)$/, deno: /^(?:--version|-V)$/, python: /^(?:--version|-V)$/, python3: /^(?:--version|-V)$/,
+  rustc: /^(?:--version|-V)$/, cargo: /^(?:--version|-V)$/,
+}
+/** Files that a version manager in front of these programs goes by. Some name a program in the project */
+export const PINS_VERSION = /^(?:\.tool-versions|\.?mise(?:\..*)?|\.prototools|\.(?:node|bun|deno|python)-version|\.nvmrc|rust-toolchain(?:\.toml)?)$/
+
+/** The tests of find that are here only look at names, sizes and times */
+export const FIND_WITH_VALUE: ReadonlySet<string> = new Set(["-name", "-iname", "-path", "-ipath", "-type", "-maxdepth", "-mindepth", "-size", "-mtime", "-mmin", "-newer"])
+export const FIND_WORDS: ReadonlySet<string> = new Set(["-not", "-a", "-and", "-o", "-or", "-prune", "-print", "-print0", "-empty"])
 
 export interface ReadOptions {
   /** By name without dashes; the values, "" for an option without one */
   options: Map<string, string[]>
-  operands: string[]
+  /** Where the words without a dash stand among the arguments */
+  operands: number[]
+  /** And the values that are words of their own behind the first of those: BSD and musl read no options there, only names */
+  late: number[]
 }
 
 type Kind = "=" | "?" | ""
@@ -211,37 +161,46 @@ function longOptions(known: Known): Map<string, Kind> {
   return found
 }
 
-/** undefined = there is an option in it that isn't known */
-export function readOptions(known: Known, args: readonly string[]): ReadOptions | undefined {
-  const options = new Map<string, string[]>(), operands: string[] = []
-  const note = (name: string, value: string) => { options.set(name, [...(options.get(name) ?? []), value]) }
+/** A returned string is the option that isn't known, or that lacks its value */
+export function readOptions(known: Known, args: readonly string[]): ReadOptions | string {
+  const options = new Map<string, string[]>(), operands: number[] = [], late: number[] = []
+  /** @returns whether the option may have this value */
+  const note = (name: string, value: string): boolean => {
+    options.set(name, [...(options.get(name) ?? []), value])
+    return known.only?.[name]?.test(value) !== false
+  }
+  /** ★ A value that looks like an option is one as soon as the program reads the line in another way than this */
+  const next = (at: number): string | undefined => {
+    const value = args[at]
+    if (value === undefined || value.startsWith("-")) return undefined
+    if (operands.length > 0) late.push(at)
+    return value
+  }
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
-    if (arg === "--") { operands.push(...args.slice(i + 1)); break }
-    if (arg === "-" || !arg.startsWith("-")) { operands.push(arg); continue }
-    if (known.count && /^-\d+$/.test(arg)) continue
+    if (arg === "--") { for (i++; i < args.length; i++) operands.push(i); break }
+    if (arg === "-" || !arg.startsWith("-")) { operands.push(i); continue }
+    if ((known.count && /^-\d+$/.test(arg)) || known.attached?.test(arg)) continue
     if (arg.startsWith("--")) {
       const at = arg.indexOf("="), name = arg.slice(2, at < 0 ? undefined : at), kind = longOptions(known).get(name)
-      if (kind === undefined || (at >= 0 && kind === "")) return undefined
-      if (at >= 0) note(name, arg.slice(at + 1))
-      else if (kind === "=") {
-        if (++i >= args.length) return undefined
-        note(name, args[i]!)
-      } else note(name, "")
+      if (kind === undefined || (at >= 0 && kind === "")) return `--${name}`
+      const value = at >= 0 ? arg.slice(at + 1) : kind === "=" ? next(++i) : ""
+      if (value === undefined || !note(name, value)) return shown(args, i, arg)
       continue
     }
-    if (known.flags?.includes(arg[1]!) && ATTACHED.test(arg)) { note(arg[1]!, arg.slice(2)); continue }
     for (let at = 1; at < arg.length; at++) {
       const letter = arg[at]!
       if (known.values?.includes(letter)) {
-        const value = arg.slice(at + 1) || args[++i]
-        if (value === undefined) return undefined
-        note(letter, value)
+        const glued = arg.slice(at + 1), value = glued ? (known.apart ? undefined : glued) : next(++i)
+        if (value === undefined || !note(letter, value)) return shown(args, i, arg)
         break
       }
-      if (!known.flags?.includes(letter)) return undefined
+      if (!known.flags?.includes(letter)) return `-${letter}`
       note(letter, "")
     }
   }
-  return { options, operands }
+  return { options, operands, late }
 }
+
+/** `-n -3` */
+const shown = (args: readonly string[], at: number, option: string): string => (args[at] === undefined || args[at] === option ? option : `${option} ${args[at]}`)

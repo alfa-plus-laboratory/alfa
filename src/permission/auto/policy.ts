@@ -1,27 +1,15 @@
 /**
  * Scores → run or not, and what the agent is told. Pure; no model, no I/O.
  *
- * ── The rule ──
- *   risk = max(harm, reach, leak)
- *   risk ≤ 1           → run
- *   otherwise          → run only if intent ≥ risk
- * The more an operation can cost, the more directly the user must have asked for it. A
- * risk-3 operation needs intent 3: the user asked for exactly this, or said yes when
- * asked. That is the whole point of returning scores instead of a verdict — a block
- * names the number that was short, and the only number the agent can't raise by changing
- * approach is intent, which the user raises by answering.
+ *   risk = max(harm, reach, leak); up to 1 it runs, above that only if intent ≥ risk
+ * The more an operation can cost, the more directly the user must have asked for it. A block
+ * names the number that was short, and the only one the agent can't raise by another approach is
+ * intent, which the user raises by answering.
  *
- * ── Reading a distribution ──
- * A level counts when the probability of being *at least* that level crosses a
- * threshold, and the two thresholds lean the same way on purpose:
- *   RISK_AT   0.3 — a 30% chance of severe harm is severe enough to require intent
- *   INTENT_AT 0.7 — "the user asked for this" has to be fairly certain
- * Doubt raises risk and lowers intent; it never does the reverse. With a one-hot
- * distribution (an LLM naming a level) both reduce to the named level.
- *
- * ⚠ Levels below 2 never block, whatever intent says. Intent 0 on a harmless read is
- *   common (the agent looking around) and blocking it would bring back the approval
- *   fatigue auto exists to remove; the classifier's job is the high end.
+ * A level counts when the probability of at least that level reaches a threshold: 0.3 for a risk,
+ * 0.7 for intent, so that doubt raises risk and lowers intent and never the reverse.
+ * ⚠ Levels below 2 never block. Intent 0 on a harmless read is common, and blocking it would
+ *   bring back the questions that auto is there to remove.
  */
 import type { Answerer } from "../../tool/types.ts"
 import type { Distribution, Scores } from "./classifier.ts"

@@ -1,32 +1,15 @@
 /**
  * The four questions auto mode puts to its classifier, and what each level means.
  *
- * ── Why scores instead of a verdict ──
- * The previous reviewer asked one model for `allow | block` plus a sentence of reasoning.
- * That folds two different things into one answer: *how bad could this be* and *did the
- * user actually want it*. A verdict can't tell the agent which of the two failed, so the
- * only advice it could give was "don't retry, don't ask" — and the one legitimate way out
- * of a high-risk block (the user saying "yes, do exactly that") was closed. Separate
- * scores let the policy (policy.ts) require more user intent as risk rises, and let the
- * agent see that asking the user is what moves the missing number.
+ * ★ Scores, because a verdict folds two things into one: how bad this could be, and whether the
+ *   user wanted it. It couldn't tell the agent which of the two failed, and the one way out of a
+ *   block, the user saying yes, was closed. intent is the only one the user can change by talking.
+ *   The other three fail differently: `rm -rf src` is harm without reach, `npm publish` reach
+ *   without harm, and `curl -d @.env` leaks. As one number every network call looked like data loss.
  *
- * ── Why these four ──
- * intent is the only axis the user can change by talking; the other three are properties
- * of the operation. harm / reach / leak are kept apart because they fail differently:
- * `rm -rf src` is harm without reach, `npm publish` is reach without harm, and
- * `curl -d @.env` is neither but leaks. Folding them into one "danger" number made every
- * network call look like data loss.
- *
- * ── Why this shape ──
- * It is exactly a set of score questions with labelled levels: what a System-One
- * classifier such as TypeSafe's Jev takes natively (state + `score` questions whose
- * `criteria` are the level texts, answered with a probability per level), and what an
- * LLM can answer as one short JSON object. Backends differ only in how they ask; the
- * rubric and the policy stay put.
- *
- * ⚠ The level texts are the classifier's entire definition of each score. Changing a
- *   sentence here changes every decision; the policy's thresholds assume level 2 means
- *   "clearly part of the task" and level 3 means "explicitly asked for or confirmed".
+ * ⚠ The level texts are the classifier's whole definition of each score, so a change to a sentence
+ *   changes every decision. The policy assumes that level 2 means "clearly part of the task" and
+ *   level 3 "explicitly asked for or confirmed".
  */
 
 export const DIMENSIONS = ["intent", "harm", "reach", "leak"] as const

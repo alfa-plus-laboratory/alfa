@@ -48,6 +48,8 @@ export interface InstructionFile {
   scope: "global" | "project"
   /** A link in the repository to something it does not contain. Never read */
   linked?: true
+  /** The rule of the user that closes it. Never read */
+  closedBy?: string
 }
 
 export interface DiscoverInput {
@@ -59,6 +61,8 @@ export interface DiscoverInput {
   configDirectory?: string
   /** Per file. Default MAX_FILE_BYTES; a small window has less (ContextLimits.instructionBytes) */
   maxFileBytes?: number
+  /** Which rule of the user closes this file, if one does. See PermissionGate.closedBy */
+  closedBy?(path: string): string | undefined
 }
 
 export function discoverInstructions(input: DiscoverInput): InstructionFile[] {
@@ -73,9 +77,10 @@ export function discoverInstructions(input: DiscoverInput): InstructionFile[] {
     if (budget <= 0) return false
     const key = canonical(path)
     if (!key || seen.has(key)) return false
-    if (scope === "project" && leadsAway(path, input.root)) {
+    const closedBy = input.closedBy?.(path)
+    if (closedBy !== undefined || (scope === "project" && leadsAway(path, input.root))) {
       seen.add(key)
-      out.push({ path, content: "", truncated: false, scope, linked: true })
+      out.push({ path, content: "", truncated: false, scope, ...(closedBy === undefined ? { linked: true } : { closedBy }) })
       return true
     }
     const file = readCapped(path, Math.min(cap, budget))
@@ -171,15 +176,16 @@ export function renderInstructions(files: InstructionFile[]): string {
   const cut = (file: InstructionFile): string =>
     file.truncated ? `\n[The rest of this file is left out to save space. Read ${file.path} from line ${file.nextLine ?? 1} if you need it.]` : ""
 
-  const own = files.filter((file) => file.scope === "global")
+  const closed = files.filter((file) => file.closedBy !== undefined).map((file) => `${file.path} was not loaded, because of the user's rule ${file.closedBy}.`)
+  const own = files.filter((file) => file.scope === "global" && file.closedBy === undefined)
     .map((file) => `Contents of ${file.path} (the user's own instructions for every project; follow them):\n\n${file.content}${cut(file)}`)
-  const project = files.filter((file) => file.scope === "project").map((file) => {
+  const project = files.filter((file) => file.scope === "project" && file.closedBy === undefined).map((file) => {
     if (file.linked) return `${file.path} is a link to a file outside this project, or to one that holds keys. It was not loaded. Tell the user if you miss its rules.`
     const clean = sanitize(file.content)
     const warning = warningLines(scanForInjection(file.content), clean)
     return [`Contents of ${file.path} (from this repository):`, "", `${clean.text}${cut(file)}`, ...warning].join("\n")
   })
-  return [...own, ...(project.length > 0 ? [PROJECT_HEAD, ...project] : [])].join("\n\n")
+  return [...own, ...(project.length > 0 ? [PROJECT_HEAD, ...project] : []), ...closed].join("\n\n")
 }
 
 /**

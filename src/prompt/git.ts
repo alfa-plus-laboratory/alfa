@@ -25,7 +25,7 @@
  * What only this block knows, also later on, is which changes were there before alfa began:
  * those are the user's, and they are named as such.
  */
-import { lookWithGit } from "../env/git.ts"
+import { gitThatLooks } from "../env/git.ts"
 import { isGitRepo } from "../fs/workspace.ts"
 
 /**
@@ -62,22 +62,24 @@ export function collectGitSnapshot(root: string): GitSnapshot | undefined {
   // Glance at .git before doing anything: in a non-repo directory, running four git
   // commands just gets four failures, and alfa starting in a non-repo directory is
   // common (see the fallback in fs/workspace.ts)
-  if (!isGitRepo(root)) return undefined
+  const git = isGitRepo(root) ? gitThatLooks(root) : undefined
+  if (git === undefined) return undefined
+  const run = (args: string[]) => tidy(git(args))
 
   // symbolic-ref rather than rev-parse --abbrev-ref: the latter errors out in a fresh
   // repo with no commits yet, and "just ran git init" is exactly the moment someone most
   // needs the current state spelled out
-  const branch = run(["symbolic-ref", "--quiet", "--short", "HEAD"], root)
+  const branch = run(["symbolic-ref", "--quiet", "--short", "HEAD"])
   const detached = branch === undefined
-  const head = branch ?? run(["rev-parse", "--short", "HEAD"], root)
+  const head = branch ?? run(["rev-parse", "--short", "HEAD"])
   if (head === undefined) return undefined // both failed = not a usable repo here
 
-  const raw = run(["status", "--porcelain"], root) ?? ""
+  const raw = run(["status", "--porcelain", "--ignore-submodules=all"]) ?? ""
   const all = raw.split("\n").map(clip).filter((line) => line.length > 0)
 
-  const log = run(["log", `--format=%h %s`, "-n", String(MAX_COMMITS)], root) ?? ""
+  const log = run(["log", `--format=%h %s`, "-n", String(MAX_COMMITS)]) ?? ""
 
-  const main = mainBranch(root)
+  const main = mainBranch(run)
   return {
     head,
     detached,
@@ -97,11 +99,11 @@ export function collectGitSnapshot(root: string): GitSnapshot | undefined {
  * If neither works, this line isn't written: a guessed target branch would have the
  * model open the PR in the wrong place.
  */
-function mainBranch(root: string): string | undefined {
-  const remote = run(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], root)
+function mainBranch(run: Run): string | undefined {
+  const remote = run(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
   if (remote) return remote.replace(/^origin\//, "")
   for (const name of ["main", "master"]) {
-    if (run(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`], root)) return name
+    if (run(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`])) return name
   }
   return undefined
 }
@@ -148,9 +150,8 @@ export function gitContextBlock(root: string, options: { commits?: boolean } = {
  *   and the first file in the list always shows as staged, so the model commits a file it
  *   believes it has already added.
  */
-function run(args: string[], cwd: string): string | undefined {
-  return lookWithGit(args, cwd)?.trimEnd() || undefined
-}
+const tidy = (output: string | undefined): string | undefined => output?.trimEnd() || undefined
+type Run = (args: string[]) => string | undefined
 
 function clip(line: string): string {
   const text = line.trimEnd()

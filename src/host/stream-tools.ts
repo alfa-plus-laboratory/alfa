@@ -231,16 +231,62 @@ function askText(raw: unknown): string | undefined {
   return `The user has answered your questions: ${pairs.join(", ")}.`
 }
 
-const WIRE_FIELDS: Record<string, string> = {
-  file_path: "filePath", old_string: "oldString", new_string: "newString", replace_all: "replaceAll", glob: "include",
-  run_in_background: "background",
+/** The fields of a call that a host may change, and the tool's own names for them. A tool that isn't here is shown with its own */
+const FIELDS: Record<string, Record<string, string>> = {
+  read: { file_path: "filePath", offset: "offset", limit: "limit" },
+  write: { file_path: "filePath", content: "content" },
+  edit: { file_path: "filePath", old_string: "oldString", new_string: "newString", replace_all: "replaceAll" },
+  bash: { command: "command", timeout: "timeout", run_in_background: "background" },
+  grep: { pattern: "pattern", path: "path", glob: "include" }, glob: { pattern: "pattern", path: "path" },
+  task: { prompt: "prompt", description: "name", model: "model" },
+  message: { to: "to", message: "text", wait: "wait" },
+  skill: { skill: "name" },
+}
+/** What hosts add to an answer about a question card, and some to every answer */
+const ADDED = /^(?:answers|annotations)$/
+
+/**
+ * What a host changed in the input it was asked about, in the tool's own names and units.
+ * Undefined = nothing. ★ In this protocol the answer takes the place of the whole input: a
+ * field that is missing was taken away (its value here is undefined), and one that the tool
+ * has was added. Looking only at fields in both ran `replace_all` after the user had taken
+ * it out. A field the tool doesn't have says nothing about the call.
+ *
+ * ⚠ A tool from a server may have any name for its fields, so whatever was in the call is one:
+ *   an issue went out with the `description` that the user had just cut.
+ */
+export function changedInput(sent: Record<string, unknown>, received: Record<string, unknown>, tool = ""): Record<string, unknown> | undefined {
+  // Some answer with an empty object for "as it is"
+  if (Object.keys(received).length === 0) return undefined
+  const { [tool]: fields } = FIELDS, changes: Record<string, unknown> = {}
+  for (const key of new Set([...Object.keys(sent), ...Object.keys(received)])) {
+    const own = fields ? fields[key] : key, now = received[key]
+    if (own === undefined || inOrder(now) === inOrder(sent[key])) continue
+    if (!(key in sent) && (now === undefined || now === null || (fields ? now === false : ADDED.test(key)))) continue
+    changes[own] = key === "timeout" && tool === "bash" && typeof now === "number" ? now / 1_000 : fields ? now ?? undefined : now
+  }
+  return Object.keys(changes).length === 0 ? undefined : changes
 }
 
 /**
- * What a host changed in the input it was asked about, in the tool's own field names.
- * Undefined = nothing: extra fields such as answers to a question aren't a change of the call.
+ * The call as the model has to send it, also behind a wrapper.
+ *
+ * ★ A folder of its own is shown as `cd folder && ` in front of the command (`shown`, see
+ *   wireTool). What came back is the whole truth: without that front the call has no folder.
  */
-export function changedInput(sent: Record<string, unknown>, received: Record<string, unknown>): Record<string, unknown> | undefined {
-  const changes = Object.entries(received).filter(([key, value]) => key in sent && JSON.stringify(value) !== JSON.stringify(sent[key]))
-  return changes.length === 0 ? undefined : Object.fromEntries(changes.map(([key, value]) => [WIRE_FIELDS[key] ?? key, value]))
+export function withChanges(tool: string, input: Record<string, unknown>, changes: Record<string, unknown>, shown: Record<string, unknown> = {}): Record<string, unknown> {
+  if (innerCall(tool, input).tool !== tool) return { ...input, arguments: withChanges(string(input["name"]), record(input["arguments"]), changes, shown) }
+  const command = string(changes["command"])
+  if (tool === "bash" && command && input["workdir"] !== undefined) {
+    const before = string(shown["command"]), front = before.slice(0, before.length - string(input["command"]).length)
+    changes = { ...changes, ...(front && command.startsWith(front) ? { command: command.slice(front.length) } : { workdir: undefined }) }
+  }
+  return Object.fromEntries(Object.entries({ ...input, ...changes }).filter(([, value]) => value !== undefined))
+}
+
+/** The same call, in whatever order its fields come */
+export const callKey = (tool: string, input: unknown): string => `${tool} ${inOrder(input)}`
+
+function inOrder(input: unknown): string | undefined {
+  return JSON.stringify(input, (_, value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : 1))) : value)
 }

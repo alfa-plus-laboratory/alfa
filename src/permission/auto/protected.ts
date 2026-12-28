@@ -16,6 +16,8 @@
  * one matters too, while for these files only writes do.
  */
 import { isAbsolute, relative } from "node:path"
+import { canonicalPath } from "../../fs/guard.ts"
+import { isSecretPath } from "./secrets.ts"
 
 const DIRECTORIES = [
   ".git", ".alfa", ".claude", ".vscode", ".idea", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn",
@@ -51,4 +53,10 @@ export function isProtectedPath(path: string, root: string): boolean {
   if (FILES.has(parts.at(-1) ?? "")) return true
   if (parts.some((part) => DIRECTORIES.includes(part))) return true
   return parts.some((part, index) => PAIRS.some(([first, second]) => part === first && parts[index + 1] === second))
+}
+
+/** Protected or secret, under its own name or where it really is: an approval of `cp` was not given for it */
+export function isGuarded(path: string, root: string): boolean {
+  const real = canonicalPath(path)
+  return isProtectedPath(path, root) || isProtectedPath(real, canonicalPath(root)) || isSecretPath(path, root, real)
 }

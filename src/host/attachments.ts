@@ -50,6 +50,8 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { homedir, tmpdir } from "node:os"
 import { basename, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { installed } from "../env/installed.ts"
+import { plainEnv } from "../env/whitelist.ts"
 import { imageType as sniff } from "../fs/binary.ts"
 
 export { sniff }
@@ -71,6 +73,8 @@ export type ImageProblem =
   | { kind: "not-image"; path: string }
   | { kind: "too-large"; path: string; bytes: number }
   | { kind: "too-many"; limit: number }
+  /** A rule of the user, or their no */
+  | { kind: "closed"; path: string }
 
 /** 5 MB of base64 — see the header */
 export const MAX_IMAGE_BYTES = 3_750_000
@@ -137,6 +141,8 @@ export interface CollectOptions {
   cwd: string
   home?: string
   platform?: NodeJS.Platform
+  /** May this file go to the model? Without it every one may */
+  mayRead?(path: string): Promise<boolean>
   /** Shrink an oversized image; returns the path of a smaller copy, or undefined. Injectable for tests */
   shrink?(path: string): Promise<string | undefined>
 }
@@ -161,6 +167,10 @@ export async function collectImages(text: string, options: CollectOptions): Prom
     if (images.length >= MAX_IMAGES) {
       problems.push({ kind: "too-many", limit: MAX_IMAGES })
       break
+    }
+    if (await options.mayRead?.(path) === false) {
+      problems.push({ kind: "closed", path })
+      continue
     }
     let bytes = readFileSync(path)
     const mediaType = sniff(bytes)
@@ -213,7 +223,7 @@ function resolvePath(raw: string, cwd: string, home: string): string | undefined
 async function sipsShrink(path: string): Promise<string | undefined> {
   const out = join(tmpdir(), `alfa-shrink-${process.pid}-${Date.now()}-${basename(path)}`)
   try {
-    const proc = Bun.spawn(["sips", "-Z", String(SHRINK_TO), path, "--out", out], { stdout: "ignore", stderr: "ignore" })
+    const proc = Bun.spawn(["/usr/bin/sips", "-Z", String(SHRINK_TO), path, "--out", out], { env: plainEnv(), stdout: "ignore", stderr: "ignore" })
     return (await proc.exited) === 0 ? out : undefined
   } catch {
     return undefined
@@ -230,6 +240,8 @@ const CLIPBOARD_KEEP_MS = 7 * 24 * 60 * 60 * 1000
 /**
  * Save the clipboard's image as a PNG in `dir` and return its path.
  *
+ * @param root The workspace: a program in there is not the one that reads the clipboard
+ *
  * ── Why ctrl-v and a file, not cmd-v and bytes ──
  * A terminal pastes text only: with an image on the clipboard, cmd-v sends nothing at
  * all. ctrl-v reaches the program as a key, and the host asks the OS for the image
@@ -238,11 +250,11 @@ const CLIPBOARD_KEEP_MS = 7 * 24 * 60 * 60 * 1000
  * it, found again by the up arrow — instead of a second, invisible attachment channel
  * that a queued or recalled line would lose.
  */
-export async function saveClipboardImage(dir: string, platform: NodeJS.Platform = process.platform): Promise<ClipboardResult> {
+export async function saveClipboardImage(dir: string, root: string, platform: NodeJS.Platform = process.platform): Promise<ClipboardResult> {
   mkdirSync(dir, { recursive: true })
   sweep(dir)
   const path = clipboardPath(dir, "png")
-  const wrote = platform === "darwin" ? await macClipboard(path) : platform === "win32" ? await windowsClipboard(path) : await linuxClipboard(path)
+  const wrote = platform === "darwin" ? await macClipboard(path) : platform === "win32" ? await windowsClipboard(path, root) : await linuxClipboard(path, root)
   if (wrote !== true) {
     rmSync(path, { force: true })
     return wrote
@@ -268,25 +280,30 @@ async function macClipboard(path: string): Promise<true | ClipboardResult> {
     "close access f",
     "end run",
   ]
-  const code = await run(["osascript", ...script.flatMap((line) => ["-e", line]), path])
+  const code = await run(["/usr/bin/osascript", ...script.flatMap((line) => ["-e", line]), path])
   return code === 0 ? true : code === undefined ? { error: "unsupported", hint: "osascript" } : { error: "no-image" }
 }
 
-async function windowsClipboard(path: string): Promise<true | ClipboardResult> {
+async function windowsClipboard(path: string, root: string): Promise<true | ClipboardResult> {
   const script =
     "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; " +
     "$i = [System.Windows.Forms.Clipboard]::GetImage(); if ($i -eq $null) { exit 3 }; " +
     "$i.Save($env:ALFA_CLIPBOARD_OUT, [System.Drawing.Imaging.ImageFormat]::Png)"
   // -STA: the clipboard API refuses to work from a multi-threaded apartment
-  const code = await run(["powershell", "-NoProfile", "-STA", "-Command", script], { ALFA_CLIPBOARD_OUT: path })
+  const code = await run([installed("powershell", root), "-NoProfile", "-STA", "-Command", script], { ALFA_CLIPBOARD_OUT: path })
   return code === 0 ? true : code === undefined ? { error: "unsupported", hint: "powershell" } : { error: "no-image" }
 }
 
-async function linuxClipboard(path: string): Promise<true | ClipboardResult> {
-  const wayland = Boolean(process.env["WAYLAND_DISPLAY"])
-  const command = wayland ? ["wl-paste", "--no-newline", "--type", "image/png"] : ["xclip", "-selection", "clipboard", "-t", "image/png", "-o"]
+/** How a program finds the user's screen, and with it the clipboard */
+const SCREEN = ["DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"]
+
+async function linuxClipboard(path: string, root: string): Promise<true | ClipboardResult> {
+  const wayland = Boolean(process.env["WAYLAND_DISPLAY"]), program = installed(wayland ? "wl-paste" : "xclip", root)
+  const args = wayland ? ["--no-newline", "--type", "image/png"] : ["-selection", "clipboard", "-t", "image/png", "-o"]
+  const env = { ...plainEnv(), ...Object.fromEntries(SCREEN.flatMap((name) => (process.env[name] === undefined ? [] : [[name, process.env[name]]]))) }
   try {
-    const proc = Bun.spawn(command, { stdout: "pipe", stderr: "ignore" })
+    if (!program) throw new Error("not installed")
+    const proc = Bun.spawn([program, ...args], { env, stdout: "pipe", stderr: "ignore" })
     const bytes = new Uint8Array(await new Response(proc.stdout).arrayBuffer())
     if ((await proc.exited) !== 0 || bytes.length === 0) return { error: "no-image" }
     await Bun.write(path, bytes, { mode: 0o600 })
@@ -297,9 +314,10 @@ async function linuxClipboard(path: string): Promise<true | ClipboardResult> {
 }
 
 /** Exit code, or undefined when the program isn't there at all */
-async function run(command: string[], env?: Record<string, string>): Promise<number | undefined> {
+async function run([program, ...args]: [string | undefined, ...string[]], env: Record<string, string> = {}): Promise<number | undefined> {
+  if (!program) return undefined
   try {
-    const proc = Bun.spawn(command, { stdout: "ignore", stderr: "ignore", ...(env ? { env: { ...process.env, ...env } } : {}) })
+    const proc = Bun.spawn([program, ...args], { env: { ...plainEnv(), ...env }, stdout: "ignore", stderr: "ignore" })
     return await proc.exited
   } catch {
     return undefined

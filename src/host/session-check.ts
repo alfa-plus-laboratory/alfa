@@ -6,12 +6,15 @@
  */
 import { checkReminder, detectChecker, runCheck, worthChecking } from "../agent/check.ts"
 import { rememberCheck } from "../config/config.ts"
+import { resolveShell } from "../env/shell.ts"
 import { t } from "../i18n/index.ts"
 import type { PermissionGate } from "../permission/gate.ts"
+import { readShell } from "../permission/shell.ts"
 import type { AccessManager } from "../security/access.ts"
 import { firstLine } from "../util/format.ts"
 import type { SessionSettings } from "./session-settings.ts"
 import type { HostSession, HostView } from "./types.ts"
+import type { AskInput } from "../tool/types.ts"
 
 export function createCheck({ root, settings, gate, access, notice }: {
   root: string
@@ -53,17 +56,25 @@ export function createCheck({ root, settings, gate, access, notice }: {
   ): Promise<string | undefined> => {
     if (!checker) return undefined
     const current = checker
+    const { posix } = resolveShell()
+    // One reading for the gate and for the run, as in tool/bash.ts
+    let harmless = false
+    const shell: AskInput["shell"] = (mayRead) => {
+      const read = readShell(current.command, root, root, { posix, mayRead })
+      harmless = read.harmless !== undefined
+      return read
+    }
     try {
       // Goes through the gatekeeper as usual. In a freshly cloned repo the detected binary
       // is still something someone else wrote
-      await gate.ask({ permission: "bash", patterns: [current.command], metadata: { workdir: root }, signal })
+      await gate.ask({ permission: "bash", patterns: [current.command], shell, metadata: { command: current.command, workdir: root, shellPosix: posix }, signal })
     } catch {
       checkOff = true
       notice({ tone: "info", mark: "·", text: t.checkSkipped })
       return undefined
     }
 
-    const outcome = await runCheck(current, { root, access, ...(signal ? { signal } : {}) })
+    const outcome = await runCheck(current, { root, harmless, access, ...(signal ? { signal } : {}) })
     if (outcome.status === "unavailable") {
       const why = outcome.reason ?? "failed to run"
       // An interruption is temporary (the user pressed esc); don't turn off checks for the

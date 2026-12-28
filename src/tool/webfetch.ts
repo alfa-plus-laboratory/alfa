@@ -6,8 +6,8 @@
  * stranger, and the thing reading it has a shell and every file on this machine in
  * hand. So the order is fixed:
  *
- *   guard the address → ask the user → get the bytes → extract the body (hidden text
- *   set aside) → sanitize → scan → envelope
+ *   guard the name → ask the user → look the name up and guard the address → get the
+ *   bytes → extract the body (hidden text set aside) → sanitize → scan → envelope
  *
  * The reasons for each step are in web/url.ts, web/fetch.ts, web/html.ts and
  * untrusted.ts respectively. This file only orchestrates; it doesn't repeat them.
@@ -26,7 +26,7 @@ import { limitsOf } from "./present.ts"
 import { envelope, sanitize, scanForInjection, type Finding } from "./untrusted.ts"
 import { blockedMessage, fetchUrl } from "./web/fetch.ts"
 import { extractHtml, type Extracted } from "./web/html.ts"
-import { parseUrl, resolveTarget } from "./web/url.ts"
+import { parseUrl, resolveTarget, targetByName } from "./web/url.ts"
 import type { ToolDef } from "./types.ts"
 
 /** Cap on the body text that enters the context. Same order of magnitude as read's 50KB,
@@ -109,17 +109,15 @@ export const WebFetchTool: ToolDef<Args> = {
     const { toolResultTokens } = limitsOf(ctx)
     // How much of a page fits is part of what is kept: a subagent can have another window
     const cacheKey = `${toolResultTokens} ${url.href}`
-    const target = await resolveTarget(url)
+    const named = targetByName(url)
 
     // The blocked tier is turned away **before** asking the user. Showing the user a
     // prompt that won't execute even if approved only teaches them "clicking this prompt
     // does nothing"
-    if (target.reach === "blocked") throw new Error(blockedMessage(target))
+    if (named.reach === "blocked") throw new Error(blockedMessage(named))
 
     const reasons: string[] = []
-    if (target.reach === "local") {
-      reasons.push(target.why ?? "this address is on the local machine or private network")
-    }
+    if (named.reach === "local") reasons.push(named.why!)
     if (url.protocol === "http:") {
       reasons.push("plain http — anything on the path between here and there can rewrite the response")
     }
@@ -130,11 +128,13 @@ export const WebFetchTool: ToolDef<Args> = {
       ...(reasons.length > 0 ? { metadata: { url: url.href, reasons } } : { metadata: { url: url.href } }),
     })
 
+    const follow = async (to: string) => ctx.askRules?.({ permission: "webfetch", patterns: [to], metadata: { url: to, reasons: [`${url.href} leads there`] } })
     // ★ The cache lookup comes **after** approval. Approval has to be passed every single
     //   time — approved last time doesn't mean approved this time, and the cache only
     //   saves the network trip
     const hit = cached(cacheKey)
     if (hit) {
+      if (typeof hit.metadata["url"] === "string" && hit.metadata["url"] !== url.href) await follow(hit.metadata["url"])
       const minutes = Math.max(1, Math.round(hit.age / 60_000))
       ctx.metadata({ ...hit.metadata, cached: true })
       return {
@@ -146,7 +146,11 @@ export const WebFetchTool: ToolDef<Args> = {
       }
     }
 
-    const result = await fetchUrl({ target, signal: ctx.abortSignal })
+    const target = await resolveTarget(url)
+    if (target.reach === "blocked") throw new Error(blockedMessage(target))
+    // The question was about a public name, and the yes doesn't cover the user's own network
+    if (target.reach === "local" && named.reach === "public") await ctx.ask({ permission: "webfetch", patterns: [url.href], metadata: { url: url.href, reasons: [target.why!] } })
+    const result = await fetchUrl({ target, signal: ctx.abortSignal, onRedirect: (next) => follow(next.href) })
 
     // ── Extract the body ──
     const looksHtml = result.kind === "html" || /^\s*<(!doctype|html|head|body)\b/i.test(result.body.slice(0, 200))

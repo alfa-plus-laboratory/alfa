@@ -70,7 +70,7 @@ export async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<
   }
   deps.settleContext()
   banner(deps)
-  const sandboxNotice = sandboxStartupMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(), blocked: bwrapBlocked() })
+  const sandboxNotice = sandboxStartupMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(deps.access.root), blocked: bwrapBlocked(deps.access.root) })
   if (sandboxNotice) deps.reply(sandboxNotice)
   noticeUpdate(deps)
   // "Take a look first" isn't finished — either just chosen on the opening card, or cut
@@ -140,7 +140,7 @@ export async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<
     files: query => files.search(query),
     concern: () => deps.trust.state() === "concerns",
     pasteImage: async () => {
-      const saved = await saveClipboardImage(join(dataDir(), "clipboard"))
+      const saved = await saveClipboardImage(join(dataDir(), "clipboard"), deps.root)
       if ("path" in saved) return `@${displayPath(saved.path)} `
       throw new Error(saved.error === "no-image" ? t.clipboardNoImage : t.clipboardUnsupported(saved.hint))
     },
@@ -356,7 +356,7 @@ export async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<
  */
 export async function piped(deps: InteractiveDeps): Promise<number> {
   banner(deps)
-  const sandboxNotice = sandboxStartupMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(), blocked: bwrapBlocked() })
+  const sandboxNotice = sandboxStartupMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(deps.access.root), blocked: bwrapBlocked(deps.access.root) })
   if (sandboxNotice) deps.reply(sandboxNotice)
   noticeUpdate(deps)
   // ★ On this path the trust re-check is **not** re-run automatically. This is the

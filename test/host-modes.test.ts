@@ -1,6 +1,6 @@
 /** The permission modes and rules as a host uses them */
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { StubReply } from "./helpers/cli.ts"
 import { allow, asks, blocks, deny, drive, hostOp, lastText, opened, scripted, type Wire } from "./helpers/driver.ts"
@@ -60,6 +60,9 @@ test("the rules of a host hold even where nothing is asked, and a rule that can'
   const d = drive(bench, ["--permission-mode", "bypassPermissions"])
   expect((await d.control({ subtype: "apply_flag_settings", settings: { permissions: { ask: ["Bash(mkdir guarded)"], deny: ["Edit(secret/**)"] } } }))["subtype"]).toBe("success")
   expect((await d.control({ subtype: "apply_flag_settings", settings: { permissions: { deny: ["Edit("] } } }))["subtype"]).toBe("error")
+  // A list in another form was a success, and nothing applied
+  for (const permissions of [{ deny: "Bash(touch *)" }, { deny: { a: 1 } }, { deny: ["Bash(touch *)", 5] }, ["Bash(touch *)"], "Bash(touch *)"]) expect([permissions, (await d.control({ subtype: "apply_flag_settings", settings: { permissions } }))["subtype"]]).toEqual([permissions, "error"])
+  expect((await d.control({ subtype: "apply_flag_settings", settings: { permissions: { defaultMode: "plan", allow: null } } }))["subtype"]).toBe("success")
   d.user("go")
   const request = await d.wait(asks)
   expect(request["request"]).toMatchObject({ tool_name: "Bash", input: { command: "mkdir guarded" } })
@@ -68,4 +71,36 @@ test("the rules of a host hold even where nothing is asked, and a rule that can'
   await d.result()
   expect(existsSync(join(bench.root, "secret"))).toBe(false)
   await d.end()
+})
+
+test("★ a \"default\" from before 0.20 is announced to scripts and hosts too, and only there where it counts", async () => {
+  const old = scripted(() => ({ text: "hi" }), { permission: "default", permissionModes: undefined }), today = scripted(() => ({ text: "hi" }))
+  const line = /config\.json is read as acceptEdits.*"permissionModes": 2/
+  expect((await old.bench.run(["-p", "hello"])).stderr).toMatch(line)
+  // The file stays as it was, so the next run says it again
+  expect((await old.bench.run(["-p", "hello", "--output-format", "json"])).stderr).toMatch(line)
+  expect((await old.bench.run(["-p", "hello", "--permission-mode", "plan"])).stderr).not.toMatch(line)
+  expect((await today.bench.run(["-p", "hello"])).stderr).not.toMatch(line)
+  const d = drive(old.bench)
+  d.user("hello")
+  await d.result()
+  expect((await opened(d))["permissionMode"]).toBe("acceptEdits")
+  expect((await d.end()).stderr).toMatch(line)
+})
+
+test("★ rules in a config.json of the project don't apply, and the start says so", async () => {
+  const { bench } = scripted(() => ({ text: "hi" })), line = /The permissions in \S+\.alfa\/config\.json don't apply\. alfa reads them from \S+config\.json only\./
+  mkdirSync(join(bench.root, ".alfa"))
+  const write = (text: string) => writeFileSync(join(bench.root, ".alfa/config.json"), text)
+  write('{"model":"x"}')
+  expect((await bench.run(["-p", "hello"])).stderr).not.toMatch(line)
+  // Also one that isn't JSON: whoever wrote it meant it
+  for (const text of ['{"permissions":{"deny":["Read(.env)"]}}', '{\n  // mine\n  "permissions" : {"deny":["Read(.env)"],}\n}']) {
+    write(text)
+    expect((await bench.run(["-p", "hello"])).stderr).toMatch(line)
+  }
+  const d = drive(bench)
+  d.user("hello")
+  await d.result()
+  expect((await d.end()).stderr).toMatch(line)
 })

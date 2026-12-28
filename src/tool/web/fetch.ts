@@ -59,6 +59,8 @@ export interface FetchInput {
   signal: AbortSignal
   timeoutMs?: number
   maxBytes?: number
+  /** Before each further address is looked up. Throws if the user doesn't want it */
+  onRedirect?(url: URL): Promise<void>
 }
 
 export async function fetchUrl(input: FetchInput): Promise<FetchResult> {
@@ -97,6 +99,8 @@ export async function fetchUrl(input: FetchInput): Promise<FetchResult> {
       throw new Error(`${target.url.href} redirected to a ${next.protocol} URL, which is not fetched.`)
     }
 
+    // ★ A rule for a site is about where the content comes from, not about how one gets there
+    await input.onRedirect?.(next)
     const resolved = await resolveTarget(next)
     if (resolved.reach === "blocked") throw new Error(blockedMessage(resolved, target.url.href))
     // ★ Outward only, never inward. A public page steering the request into the internal

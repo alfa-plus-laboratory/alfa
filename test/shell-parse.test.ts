@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { parseShell, type ShellCommand } from "../src/tool/bash/parse.ts"
-import { INDIRECT_EXEC, scan } from "../src/tool/bash/scan.ts"
+import { INDIRECT_EXEC, isShell, scan } from "../src/tool/bash/scan.ts"
 import { corpus, runInBash, runInZsh } from "./helpers/shell-corpus.ts"
 
 /** Could these words have become these arguments? A word that isn't literal can be none or many */
@@ -111,10 +111,27 @@ test("the text and the pieces of what is read are the words bash would pass", ()
   expect(parseShell("A=1 npm test > out 2>&1").commands[0]).toMatchObject({ raw: "A=1 npm test > out 2>&1", redirects: [{ op: ">", target: { text: "out" } }, { op: ">&" }] })
 })
 
+// For a deny of the user everything behind such a place was hidden, and the rest of the line ran
+test("★ what can't be read ends with the next sign between commands, and the ones behind it are found", () => {
+  const found = (text: string) => { const { complete, commands } = parseShell(text); return [text, complete, commands.at(-1)?.raw] }
+  for (const text of [
+    'echo "${X:-"none"}"; c1 a', "echo ${f//\\//-} && c1 a", "echo $[1+2] | c1 a", "ls !(x)\nc1 a", "if [ $[1] ]; then c1 a; fi", "for x in ${y:-'z'}; do c1 a; done", "case $x in a) echo $[1];; b) c1 a;; esac", "x=$(echo ${a//\\//-} | tr a b); c1 a",
+    'cat <<E\n${X:-"y"}\nE\nc1 a', "cat <<E $[1]\nrm x\nE\nc1 a", "((ls); (c1 a))", "coproc ls; c1 a",
+  ]) expect(found(text)).toEqual([text, false, "c1 a"])
+  // And these are read
+  for (const text of ["((i++)); c1 a", "for ((i=0; i<3; i++)); do c1 a; done", "for ((;;)) do c1 a; done", "while (( n < 3 && $x )); do c1 a; done", "if (( \"$n\" > 0 )); then c1 a; fi", "echo $((16#ff)); c1 a", "cat <<E\na && \\\n b\nE\nc1 a"]) expect(found(text)).toEqual([text, true, "c1 a"])
+  expect(parseShell("(( $(rm y) > 0 ))").commands.map((each) => each.raw)).toEqual(["rm y", "(( $(rm y) > 0 ))"])
+})
+
+test("a shell is one under each of its names, and with its version", () => {
+  for (const name of ["sh", "bash", "rbash", "bash5", "bash-5.2", "zsh", "zsh-5.9", "dash", "ash", "ksh93", "mksh", "fish", "tcsh", "pwsh"]) expect([name, isShell(name)]).toEqual([name, true])
+  for (const name of ["shfmt", "ssh", "bashate", "fisher", "hash", "sha256sum", "crash"]) expect([name, isShell(name)]).toEqual([name, false])
+})
+
 test("what can't be read is said to be so, never guessed", () => {
   for (const text of ["echo 'open", 'echo "open', "echo `open", "echo $(open", "( ls", "if true; then ls", "ls )", "coproc ls", "cat <<E", "if true { rm y }\nthen ls; fi", "echo a >! y"]) {
     expect([text, parseShell(text).complete]).toEqual([text, false])
-    expect(scan(text)).toMatchObject({ parseOk: false, forceAsk: true, forbidAlways: true })
+    expect(scan(text)).toMatchObject({ parseOk: false, forceAsk: true })
   }
 })
 
@@ -124,5 +141,6 @@ test("a long command is read in one pass", () => {
   expect(parseShell("echo a; ".repeat(20_000)).commands).toHaveLength(20_000)
   parseShell("$(".repeat(5_000))
   parseShell("(".repeat(50_000))
+  for (const each of ["(;", "$[1];", "${a\\};", "'a;", "((;", "<<E $[1]\n"]) parseShell(each.repeat(20_000))
   expect(performance.now() - started).toBeLessThan(3_000)
 })

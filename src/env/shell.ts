@@ -116,6 +116,14 @@ function posixShell(file: string): Shell {
   }
 }
 
+/**
+ * For a line that nobody looked at. zsh reads ~/.zshenv before every command, and what stands
+ * in there (keys, functions, aliases) would come back into an environment that has none of it.
+ */
+export function withoutStartFiles(shell: Shell): Shell {
+  return shell.label === "zsh" ? { ...shell, argsFor: (command) => ["-f", "-c", command] } : shell
+}
+
 function windowsShell(
   env: NodeJS.ProcessEnv,
   exists: (path: string) => boolean,

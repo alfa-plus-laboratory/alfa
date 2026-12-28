@@ -109,17 +109,26 @@ alfa 默认自己干活（`auto`）。工作区里的读取和编辑直接执行
 | `auto` | 通过上述检查的操作 | 多次被拦下、检查连续两次失败，以及第一次读取工作区外的文件 |
 | `bypass` | 所有操作，不做检查 | 只有你自己的规则要求确认的 |
 
+只有一眼就能看出只做查看的命令，才算“只查看”：`ls`、`cat`、`grep`、`head`、`find -name`、`git log` 这类程序配常用选项，用 `|`、`&&`、`||` 或 `;` 连接。命令里有循环、变量、`$(…)`、`xargs`、`awk`，或有 alfa 不认识的选项时，按其他命令处理。工作区内的 `mkdir`、`touch`、`cp`、`mv` 算编辑。
+
 会被其他程序执行或信任的文件（`.git`、CI 工作流、shell 启动文件），在 `acceptEdits` 下编辑仍要确认。`bypass` 不在 Shift-Tab 的循环里：只能用 `--permission bypass`、`/permission bypass` 或由宿主程序开启，且只在当前会话有效。要一直开启，只能在设置里选，并会先警告。
 
-`--permission dontAsk` 等于 `default`，但原本要询问的一律拒绝。你自己的规则在所有模式下都生效：
+`--permission dontAsk` 等于 `default`，但原本要询问的一律拒绝。你写在 `config.json` 里的规则在所有模式下都生效：
 
 ```json
-{ "permissions": {
+{ "permission": "default", "permissionModes": 2,
+  "permissions": {
     "allow": ["Bash(npm test)"],
     "ask":   ["Bash(git push *)"],
-    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)"]
+    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)", "Bash(docker *)"]
 } }
 ```
+
+对命令行来说，规则按字面文本匹配，防的是 alfa 的常规做法。程序可以打开任何文件、启动任何其他程序；真正的边界是沙盒和你这个账户的权限。
+
+`Bash` 规则会与命令行中的每条命令逐一比较，包括循环、`$(…)`、`sh -c '…'` 里的，以及 `sudo`、`env`、`timeout` 等后面的。`git -C x push` 和 `git push` 是两条不同的命令，所以要禁用某个程序，就整个禁掉：`Bash(docker *)`。`Read` 和 `Edit` 对 alfa 自己的工具完全有效；在命令行里，它们覆盖重定向，以及 `cat`、`cp`、`rm`、`sed -i` 等常用程序后面写出的文件。完整列表见[终端使用指南](docs/terminal.md#your-own-rules)（英文）。
+
+`permission` 是启动时的模式。请同时保留 `"permissionModes": 2`：没有它时，alfa 按 0.20 之前的含义理解 `"default"`，也就是 `acceptEdits`，并会给出提示。
 
 这是判断，不是隔离：alfa 执行的命令拥有你这个账户的权限，检查也可能判断错。Shell 命令的 OS 沙盒是实验功能，可以在 `/settings` 里打开。打开后，命令只能写入工作区、临时目录和你授权的目录；通常存放密钥的文件被隐藏，git 的配置与 hooks 以及 `.alfa` 只读。它不限制网络。需要 macOS，或装有 bubblewrap（`bwrap`）的 Linux；Windows 上可在 WSL 里使用。打开后如果沙盒无法工作，shell 命令会被拒绝。
 

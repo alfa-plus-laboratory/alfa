@@ -21,7 +21,7 @@ import { commandTaskID, compactPart, encodeLine, errorKind, errorLine, handBack,
 import { openSession } from "./session.ts"
 import { SessionStream } from "./stream-session.ts"
 import { outputFile, sweepTaskOutput, Tasks } from "./stream-tasks.ts"
-import { changedInput, wireQuestion, wireTool, wireToolName, type ToolNaming, type WireQuestion } from "./stream-tools.ts"
+import { callKey, changedInput, innerCall, withChanges, wireQuestion, wireTool, wireToolName, type ToolNaming, type WireQuestion } from "./stream-tools.ts"
 import { Partials } from "./stream-partial.ts"
 import type { HostOptions, HostSession, HostView, LimitCaps, TurnInput, TurnOutcome } from "./types.ts"
 import { answerText } from "../agent/answer.ts"
@@ -35,6 +35,7 @@ import type { McpState } from "../mcp/manager.ts"
 import type { PromptRequest } from "../permission/gate.ts"
 import { fromWireMode, wireMode } from "../permission/mode.ts"
 import type { Ruleset } from "../permission/rules.ts"
+import { checkRules } from "../permission/user-rules.ts"
 import { match } from "../permission/wildcard.ts"
 import type { AssistantMessage, ToolPart } from "../session/schema.ts"
 import { Store } from "../session/store.ts"
@@ -522,10 +523,13 @@ export class Driver {
       if (this.host) setEffort(this.host, level ?? undefined)
       else session.effort = level ?? null
     }
-    const permissions = asRecord(settings["permissions"])
-    if (["ask", "allow", "deny"].some((key) => Array.isArray(permissions[key]))) {
-      const rules = (key: string) => (Array.isArray(permissions[key]) ? permissions[key] : []).filter((one): one is string => typeof one === "string")
-      ;(await this.open()).setPermissions({ allow: rules("allow"), ask: rules("ask"), deny: rules("deny") })
+    // What else a host has beside the three lists is its own business
+    const given = settings["permissions"] ?? {}
+    const lists = typeof given !== "object" || Array.isArray(given) ? given : Object.fromEntries(Object.entries(given).filter(([key, value]) => ["ask", "allow", "deny"].includes(key) && value != null))
+    if (Object.keys(lists).length > 0) {
+      const rules = checkRules(lists)
+      if (typeof rules === "string") throw new Error(`permissions: ${rules}`)
+      ;(await this.open()).setPermissions(rules)
     }
     if (problems.length > 0) warn(problems.join(" "))
     return problems.length > 0 ? { warnings: problems } : {}
@@ -826,10 +830,10 @@ export class Driver {
     if (signal?.aborted) return "reject"
     const input = part && "input" in part.state ? part.state.input : undefined
     const call = part ? wireTool(part.tool, input, this.naming) : callOf(request)
-    if (part && this.allowed.delete(`${part.tool} ${JSON.stringify(input)}`)) return "once"
+    if (part && this.allowed.delete(callKey(part.tool, input))) return "once"
     if (this.ruled(request)) return "once"
     const suggestions = permissionSuggestions(request, call.name)
-    const reason = [...new Set(request.reasons ?? [])].join(" ")
+    const reason = [...new Set(request.reasons ?? [])].join("; ")
     let response: Json
     try {
       response = await this.requests.ask({
@@ -851,13 +855,15 @@ export class Driver {
       if (!comment) return "reject"
       throw new PermissionDeniedError(request.permission, target, undefined, { comment })
     }
-    const changed = changedInput(call.input, asRecord(response["updatedInput"]))
+    const tool = part ? innerCall(part.tool, input).tool : "", changed = changedInput(call.input, asRecord(response["updatedInput"]), tool)
     if (changed) {
+      // A patch has no such fields. The model makes the change its own way, and is asked about it
+      if (tool === "apply_patch") throw denied(request, `Permission denied for this input: the user changed the call. Nothing ran. Make this change instead: ${JSON.stringify({ ...call.input, ...changed })}`)
       // The tool holds the input it was called with. Running that one would do what the user
       // has just corrected, so the model sends the call again, and then it isn't asked about.
       // A question from outside any call, about a path, is asked again for the new one
-      const next = part ? { ...asRecord(input), ...changed } : changed
-      if (part) this.allowed.add(`${part.tool} ${JSON.stringify(next)}`)
+      const next = part ? withChanges(part.tool, asRecord(input), changed, call.input) : changed
+      if (part) this.allowed.add(callKey(part.tool, next))
       throw denied(request, `Permission denied for this input: the user changed the call. Nothing ran. ${part ? "Send it again with exactly this input" : "Use this instead"}: ${JSON.stringify(next)}`)
     }
     // A mode picked along with a plan holds before the plan is carried out, or the first

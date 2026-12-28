@@ -1,31 +1,32 @@
 /**
  * The rules a user writes: `permissions: { allow, ask, deny }` in config.json, and the same
- * from a host program.
+ * from a host program. The notation is Claude Code's, `Bash(git push *)`, `Edit(//etc/**)`,
+ * because people and host programs already have lists in it. Deny is stronger than ask, ask is
+ * stronger than allow, whatever the order.
  *
- * The notation is Claude Code's, `Bash(git push *)`, `Edit(//etc/**)`, because people and
- * host programs already have lists in it. Deny is stronger than ask, ask is stronger than
- * allow, whatever the order.
- *
- * ── Rules about files hold for the shell too ──
- * `Edit(...)` covers every tool that writes, and what a command writes as far as shell.ts can
- * tell: redirects and the usual file commands, behind `sudo` and in `sh -c` as well. `Read(...)`
- * the same for reading. A command can still open a file in ways its text doesn't show, and a
- * script does what it likes; that needs a sandbox, not a rule.
+ * ★ A rule is a guardrail against what the model does in the ordinary way, matched on the plain
+ *   text of a line. A program can open any file and start any other in ways its text doesn't
+ *   show; the border against that is the sandbox and the operating system. This code went after
+ *   every new spelling for a while, and at the end refused `black .` and `npx eslint src/docker`.
+ *   So there are three answers: a deny that matches refuses, an ask that matches asks, and in
+ *   everything else the mode decides. test/rules-shell.test.ts has the table of what is in and
+ *   what is out.
  *
  * ⚠ A rule that can't be read is an error, never skipped: whoever wrote a deny believes that
- *   it holds.
+ *   it holds. The same for one that can be read and is about nothing, `Bash(a && b)` or
+ *   `Read(/etc/passwd)`, see broken(). Not for an allow: nothing is left open by it.
  */
-import { existsSync, statSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
+import { domainToASCII } from "node:url"
 import { canonicalPath, within } from "../fs/guard.ts"
+import type { Word } from "../tool/bash/parse.ts"
+import { baseName, plainCommand } from "../tool/bash/scan.ts"
 import type { AskInput } from "../tool/types.ts"
+import { isGuarded } from "./auto/protected.ts"
 import type { Action } from "./rules.ts"
-import { plainCommand } from "../tool/bash/scan.ts"
-import { allInside, mayBe, spellings } from "./inside.ts"
-import { filesBelow, shellView, type CommandView, type ShellView } from "./shell.ts"
-import { isProtectedPath } from "./auto/protected.ts"
-import { isSecretPath } from "./auto/secrets.ts"
+import type { CommandView, ShellView } from "./shell.ts"
 import { match } from "./wildcard.ts"
 
 export interface PermissionRules {
@@ -50,6 +51,8 @@ export interface RuleVerdict {
   rule: UserRule
   permission: string
   target: string
+  /** The rule is about commands, and which program this one starts shows only when it runs. Then somebody is asked */
+  unknown?: true
 }
 
 /** Names from other agents and alfa's own tool names → the key the tool asks with */
@@ -69,9 +72,12 @@ const ELSEWHERE = /^(?:enterplanmode|enterworktree|exitworktree|lsp|ls|slashcomm
 
 const ACTIONS = ["deny", "ask", "allow"] as const
 
-/** @throws Error naming the rule that can't be read */
-export function parseRules(rules: PermissionRules): UserRule[] {
-  return ACTIONS.flatMap((action) => (rules[action] ?? []).map((text) => parseRule(action, text)))
+/**
+ * @param root The workspace, to notice paths that were meant to be absolute
+ * @throws Error naming the rule that can't be read
+ */
+export function parseRules(rules: PermissionRules, root?: string): UserRule[] {
+  return ACTIONS.flatMap((action) => (rules[action] ?? []).map((text) => parseRule(action, text, root)))
 }
 
 /** For config.json: the value as it stands there. A returned string says what is wrong with it */
@@ -91,15 +97,17 @@ export function checkRules(value: unknown): PermissionRules | string {
   return rules
 }
 
-function parseRule(action: Action, text: string): UserRule {
+function parseRule(action: Action, text: string, root?: string): UserRule {
   const parts = /^\s*(mcp__[\w.*-]+|[A-Za-z][\w.-]*)\s*(?:\((.*)\))?\s*$/s.exec(text)
   if (!parts) throw new Error(`"${text}" is not a rule. Write Tool or Tool(pattern), like "Bash(git push *)" or "Edit(//etc/**)"`)
   const name = parts[1]!
+  if (action !== "allow" && /\)[\s,;]*[A-Za-z]\w*\(/.test(unquoted(text))) throw new Error(`"${text}" is more than one rule. Put each of them into a string of its own`)
   let specifier = parts[2]?.trim()
   if (specifier === "" ) throw new Error(`"${text}" has nothing between the parentheses`)
   if (name.startsWith("mcp__")) {
     if (specifier !== undefined && specifier !== "*") throw new Error(`"${text}": a rule for an MCP tool has no pattern, only the tool's name`)
-    return { action, text, permission: "mcp", specifier: name }
+    // As the model sees it, see plainName()
+    return { action, text, permission: "mcp", specifier: name.replaceAll(/[^\w*-]/g, "_") }
   }
   if (/^x_[a-z0-9_]+$/.test(name)) return { action, text, permission: "extension", specifier: name }
   const key = name.toLowerCase(), permission = Object.hasOwn(TOOLS, key) ? TOOLS[key]! : name
@@ -108,9 +116,60 @@ function parseRule(action: Action, text: string): UserRule {
     throw new Error(`"${text}": using ${name} is never asked about. A rule can only deny it as a whole: put "${name}" into "deny"`)
   }
   if (specifier === "*" || specifier === "**") specifier = undefined
-  // `git log:*`, the older way to write `git log *`
-  if (permission === "bash" && specifier?.endsWith(":*")) specifier = `${specifier.slice(0, -2)} *`
+  const wrong = action === "allow" || specifier === undefined ? undefined : broken(name, permission, specifier, root)
+  if (wrong) throw new Error(`"${text}" would never apply: ${wrong}`)
+  if (permission === "webfetch") specifier = specifier?.replace(/^domain:\s+/, "domain:")
+  // The same for a site without a page
+  if (permission === "webfetch" && action !== "allow") specifier = specifier?.replace(/^(https?:\/\/[^/*?]+)\/?$/i, "$1/*")
+  // ★ `Bash(curl)` in a deny was about a `curl` without any address, and stopped nothing. An allow stays what was written
+  if (permission === "bash" && action !== "allow" && specifier !== undefined && !/[*?]/.test(specifier)) specifier += " *"
   return { action, text, permission, ...(specifier === undefined ? {} : { specifier }) }
+}
+
+const unquoted = (text: string): string => text.replaceAll(/\\.|'[^']*'|"(?:[^"\\]|\\.)*"/gs, "_")
+/** These tools ask whether they may be used at all, not for what */
+const ASKED_WHOLE: ReadonlySet<string> = new Set(["task", "todo", "ask", "memory", "context", "environment", "recall", "exit_plan"])
+
+/** Does every bracket have its partner? */
+function balanced(text: string, [open, close]: string): boolean {
+  let depth = 0
+  for (const letter of text) if ((depth += letter === open ? 1 : letter === close ? -1 : 0) < 0) return false
+  return depth === 0
+}
+
+/** Why nothing can ever match this pattern, with the right way to write it */
+function broken(name: string, permission: string, specifier: string, root: string | undefined): string | undefined {
+  const plain = unquoted(specifier), isFile = permission === "read" || permission === "edit"
+  if (ASKED_WHOLE.has(permission)) return `${name} has no pattern. Write "${name}" for all of it`
+  if (permission === "mcp") return `a tool of an MCP server goes by the name the model sees, "mcp__server__tool", or "mcp__server" for all of them`
+  if (/^(["'`]).*\1$/s.test(specifier)) return `the quotes are taken for a part of it. Write "${name}(${specifier.slice(1, -1)})"`
+  if (!balanced(plain, "()") || (isFile && !balanced(plain, "[]"))) return `a bracket has no partner. If it belongs to a name, write "?" in its place`
+  if (permission === "bash") {
+    const sign = /&&|\|\||[;|<>&]/.exec(plain)?.[0]
+    if (sign) return `a rule is compared with one command at a time, without redirects, and this one has "${sign}" in it. Write one rule for each command, like "Bash(git push *)", and "Edit(path)" for files that commands write`
+    // `Bash(kubectl get pods,svc *)` is one command
+    if (/,\s|\*,|^[^\s,]*,|^(\S+)\s.*,\1(?:\s|$)/.test(plain)) return `it has more than one command in it. Write one rule for each, like "Bash(git push *)". If the comma belongs to the command, write "?" in its place`
+  }
+  if ((permission === "grep" || permission === "glob") && specifier.includes("/")) return `for files and folders write "Read(${specifier})", which searches keep to as well`
+  if (isFile) {
+    if (specifier.startsWith("!")) return `"!" has no meaning here. An exception is a rule of its own, and "deny" is stronger than "allow"`
+    if (/\{[^{}]*,[^{}]*\}/.test(specifier)) return "braces stand for themselves. Write one rule for each of the names in them"
+    if (/^\$\{?\w/.test(specifier)) return `variables are not filled in. The home folder is "~/": "${name}(~/.ssh/**)"`
+    const literal = /^[^*?[]*/.exec(specifier)![0], isThere = root !== undefined && [specifier, literal, dirname(literal)].some((each) => /[,|(\s]/.test(each) && existsSync(resolve(root, each.replace(/^\/\//, "/").replace(/^~(?=\/)/, homedir()))))
+    if (!isThere && (/[,|]|[?*+@!]\(/.test(specifier) || /^\S*(?:\*\S*|\.\w+)\s+(?:\S*[*.\/]|id_)/.test(specifier))) return 'it has more than one path in it. Write one rule for each. If the sign belongs to the name of a file, write "?" in its place'
+    const user = /^~[a-z_][\w-]*(?=\/)/.exec(specifier)?.[0]
+    if (user && !(root !== undefined && existsSync(join(root, user)))) return `the home folder of somebody else is not filled in. Write "${name}(/${join(dirname(homedir()), specifier.slice(1))})"`
+    const first = /^\/([^/*?[]+)/.exec(specifier)?.[1]
+    if (first && root !== undefined && existsSync(`/${first}`) && !existsSync(join(root, first))) return `"/" is the project folder, which has no ${first}. Write "${name}(/${specifier})" for the ${first} of this computer, or "${name}(.${specifier})" for one in the project`
+  }
+  if (permission === "webfetch") {
+    const domain = /^domain:\s*(.*)$/s.exec(specifier)?.[1], host = (domain ?? specifier).replace(/^\w+:\/\//, "").replace(/[/:].*$/s, "")
+    if (/[,|]/.test(host)) return `it has more than one site in it. Write one rule for each, like "${name}(domain:${host.split(/[,|]/)[0]!.trim()})"`
+    if (domain === "") return `it names no site. Write "${name}(domain:example.com)"`
+    if (domain?.startsWith(".")) return `the sites below another one are "${name}(domain:*${host})"`
+    if (domain !== undefined ? /[/:\s]/.test(domain) && !domain.startsWith("[") : !/^https?:\/\/|^\*.*[/*]/i.test(specifier)) return `a site is its name alone. Write "${name}(domain:${host})"`
+  }
+  return undefined
 }
 
 /** For a typing mistake: the name that takes at most two corrections */
@@ -125,14 +184,15 @@ function nearest(name: string): string {
 }
 
 export class UserRules {
+  /** The strongest first */
   private readonly rules: UserRule[]
   private readonly paths = new Map<UserRule, PathPattern>()
+  private begins: string[] | undefined
 
   constructor(rules: readonly UserRule[], private readonly root: string) {
     this.rules = ACTIONS.flatMap((action) => rules.filter((rule) => rule.action === action))
   }
 
-  get empty(): boolean { return this.rules.length === 0 }
   get list(): readonly UserRule[] { return this.rules }
 
   /** Is the whole tool denied, so there's no use in showing it to the model? */
@@ -145,133 +205,122 @@ export class UserRules {
   }
 
   /**
-   * The strongest rule about a file, for tools that reach it without asking for a permission of their own
-   *
+   * The strongest rule about a file.
    * @param real Where it really is, if the caller knows
    */
   file(path: string, mode: "read" | "write", real?: string): RuleVerdict | undefined {
-    const permission = mode === "write" ? "edit" : "read"
-    for (const rule of this.rules) {
-      if (rule.permission === permission && this.hits(rule, path, mode, undefined, real)) return { action: rule.action, rule, permission, target: path }
-    }
-    return undefined
-  }
-
-  decide(input: AskInput): RuleVerdict | undefined {
-    if (this.empty) return undefined
-    if (input.permission === "bash") {
-      const view = shellView(input, this.root)
-      return view ? this.shell(view) : this.plain(input)
-    }
-    if (input.permission === "read" || input.permission === "edit") {
-      const mode = input.permission === "edit" ? "write" : "read"
-      const file = input.metadata?.["filePath"]
-      const paths = typeof file === "string" ? [file] : input.patterns.map((pattern) => resolve(this.root, pattern))
-      return strongest(paths.map((path) => this.file(path, mode)))
-    }
-    const own = this.plain(input)
-    // Searching a folder reads it. Single files in it are left out by the tool, see PermissionGate.mayRead
-    const folder = input.permission === "grep" || input.permission === "glob" ? input.metadata?.["path"] : undefined
-    if (typeof folder !== "string" || own?.action === "deny") return own
-    const reading = this.file(folder, "read") ?? this.file(join(folder, "*"), "read")
-    return reading === undefined || reading.action === "allow" ? own : own?.action === "ask" ? own : reading
-  }
-
-  /** Could a rule that refuses or asks be about this line, and its text can't tell? */
-  unreadable(view: ShellView): boolean {
-    const rules = this.rules.filter((rule) => rule.action !== "allow" && ["bash", "edit", "read"].includes(rule.permission))
-    if (rules.length === 0) return false
-    if (!view.posix || !view.scan.complete || view.commands.some((each) => each.unread)) return true
-    const named = rules.flatMap((rule) => (rule.permission === "bash" && rule.specifier ? [rule.specifier] : []))
-    return named.length > 0 && view.commands.some((each) => !each.quiet && allInside(each.command).words.some((words) => named.some((specifier) => mayBe(words, specifier))))
-  }
-
-  private plain(input: AskInput): RuleVerdict | undefined {
-    return strongest(input.patterns.map((target) => {
-      const rule = this.rules.find((each) => samePermission(each, input.permission) && matches(each, target))
-      return rule && { action: rule.action, rule, permission: input.permission, target }
-    }))
-  }
-
-  private shell(view: ShellView): RuleVerdict | undefined {
-    const whole = this.rules.find((rule) => rule.permission === "bash" && rule.specifier === undefined)
-    if (whole?.action === "deny") return { action: "deny", rule: whole, permission: "bash", target: view.text }
-    const texts = new Map<CommandView, string[]>()
-    const textsOf = (each: CommandView) => {
-      if (!texts.has(each)) texts.set(each, allInside(each.command).words.flatMap(spellings))
-      return texts.get(each)!
-    }
-    for (const action of ["deny", "ask"] as const) {
-      for (const rule of this.rules) {
-        if (rule.action !== action) continue
-        if (rule === whole) return { action, rule, permission: "bash", target: view.text }
-        for (const each of view.commands) {
-          if (rule.permission === "bash") {
-            if (textsOf(each).some((text) => match(rule.specifier!, text))) return { action, rule, permission: "bash", target: each.command.raw }
-          } else if (rule.permission === "read" || rule.permission === "edit") {
-            const mode = rule.permission === "edit" ? "write" : "read"
-            const path = (mode === "write" ? each.writes : each.reads).find((one) => this.hits(rule, one, mode, each.opens ?? ((files) => files)))
-            if (path !== undefined) return { action, rule, permission: rule.permission, target: path }
-          }
-        }
-      }
-    }
-    if (whole) return { action: "allow", rule: whole, permission: "bash", target: view.text }
-    const allowed = this.allowsAll(view)
-    return allowed && { action: "allow", rule: allowed, permission: "bash", target: view.text }
+    const permission = mode === "write" ? "edit" : "read", about = this.rules.filter((rule) => rule.permission === permission)
+    if (about.length === 0) return undefined
+    const place = real ?? canonicalPath(path), rule = about.find((each) => this.covers(each, path, place))
+    // Of a link's two names the one that the rule is about
+    return rule && { action: rule.action, rule, permission, target: this.covers(rule, path, path) ? path : place }
   }
 
   /**
-   * ★ An allow speaks for the command it names and for nothing that comes with it: every other
-   *   command of the line has to be allowed or only look at things, and a redirect may write
-   *   only where an edit would run without a question.
+   * @param view What the bash tool wants to run, read by shell.ts
+   * @param editing Edits in the workspace run by themselves in this mode, so an allowed command may have some with it
    */
-  private allowsAll(view: ShellView): UserRule | undefined {
+  decide(input: AskInput, view: ShellView | undefined, editing = false): RuleVerdict | undefined {
+    if (this.rules.length === 0) return undefined
+    if (view) return this.shell(view, editing)
+    if (input.permission === "read" || input.permission === "edit") {
+      return strongest(input.patterns.map((pattern) => this.file(resolve(this.root, pattern), input.permission === "edit" ? "write" : "read")))
+    }
+    const own = strongest(input.patterns.map((target) => {
+      const rule = this.rules.find((each) => samePermission(each, input.permission) && matches(each, target))
+      return rule && { action: rule.action, rule, permission: input.permission, target }
+    }))
+    // Searching a folder reads it. ★ An ask is no question here: the tool leaves such files out and
+    // names them, and the question comes with `read`. After a yes to a grep it had found nothing
+    const folder = input.permission === "grep" || input.permission === "glob" ? input.metadata?.["path"] : undefined
+    const reading = typeof folder === "string" && own?.action !== "deny" ? this.file(folder, "read") : undefined
+    return reading?.action === "deny" ? reading : own
+  }
+
+  /** Does a deny or an ask about reading begin with a place in this folder? */
+  beginsBelow(folder: string): boolean {
+    this.begins ??= this.rules.flatMap((rule) => (rule.action !== "allow" && rule.permission === "read" && rule.specifier !== undefined ? parted(rule.specifier, this.root).starts : []))
+    return this.begins.some((start) => within(start, folder))
+  }
+
+  private shell(view: ShellView, editing: boolean): RuleVerdict | undefined {
+    const about = (rule: UserRule): string | undefined => {
+      if (rule.permission === "bash") {
+        const { specifier } = rule
+        return specifier === undefined ? view.text : view.commands.find((each) => each.runs.some((run) => run.stages.some((words) => names(specifier, words))))?.command.raw
+      }
+      if (rule.permission !== "read" && rule.permission !== "edit") return undefined
+      for (const { runs } of view.commands) for (const run of runs) {
+        const found = run[rule.permission === "read" ? "reads" : "writes"].find((path) => this.covers(rule, path, canonicalPath(path)))
+        if (found !== undefined) return found
+      }
+      return undefined
+    }
+    for (const rule of this.rules) {
+      const target = rule.action === "allow" ? undefined : about(rule)
+      if (target !== undefined) return { action: rule.action, rule, permission: rule.permission, target }
+    }
+    const strict = this.rules.find((rule) => rule.action !== "allow" && rule.permission === "bash"), hidden = strict && view.commands.find((each) => each.runs.some((run) => run.unknown))
+    if (hidden) return { action: "ask", rule: strict, permission: "bash", target: hidden.command.raw, unknown: true }
+    const allow = this.rules.find((rule) => rule.action === "allow" && rule.permission === "bash" && rule.specifier === undefined) ?? this.allowsAll(view, editing)
+    return allow && { action: "allow", rule: allow, permission: "bash", target: view.text }
+  }
+
+  /**
+   * ★ An allow speaks for the command it names as it stands there, and for nothing that comes
+   *   with it: every other command of the line has to be allowed or only look at things, and a
+   *   redirect may only go where an edit would run without a question, which in default is
+   *   nowhere. In a loop, a condition or a group the same words can be another program.
+   */
+  private allowsAll(view: ShellView, editing: boolean): UserRule | undefined {
     const { scan } = view
-    if (!view.posix || !scan.complete || scan.forms.has("background") || scan.forms.has("function")) return undefined
+    if (!view.posix || !scan.complete || (["background", "function", "control", "group"] as const).some((form) => scan.forms.has(form))) return undefined
     let first: UserRule | undefined
     for (const each of view.commands) {
-      if (each.quiet && !each.guarded) continue
-      const rule = this.rules.find((one) => one.action === "allow" && one.permission === "bash" && this.allowsOne(one, each, view))
-      if (!rule) return undefined
+      const rule = this.allowing(each, view, editing)
+      if (!rule && each.harmless !== "looks" && !(editing && each.harmless)) return undefined
       first ??= rule
     }
     return first
   }
 
-  private allowsOne(rule: UserRule, view: CommandView, line: ShellView): boolean {
-    const { command } = view
-    if (command.words.length === 0) return false
-    if (![command, plainCommand(command)].some((each) => match(rule.specifier!, [...each.assignments, ...each.words].map((word) => word.raw).join(" ")))) return false
+  /** The allow that speaks for this command of the line. One that only looks may have one too, for the file outside that it shows */
+  allowing(each: CommandView, view: ShellView, editing: boolean): UserRule | undefined {
+    return this.rules.find((one) => one.action === "allow" && one.permission === "bash" && (one.specifier === undefined || this.allowsOne(one.specifier, each, view, editing)))
+  }
+
+  private allowsOne(specifier: string, { command, runs }: CommandView, line: ShellView, editing: boolean): boolean {
+    const lines = [command, plainCommand(command)].map((each) => [...each.assignments, ...each.words].map((word) => word.raw).join(" "))
+    if (command.words.length === 0 || !prefixForms(specifier).some((pattern) => lines.some((each) => match(pattern, each)))) return false
     // `find *` was written with searching in mind, not `find … -delete`
-    if (rule.specifier!.includes("*") && line.scan.details.some((reason) => reason.kind === "structure" && reason.command === command)) return false
-    return command.redirects.length === 0 || view.redirected.every((path) => path !== undefined && this.mayWrite(path))
+    if (specifier.includes("*") && line.scan.details.some((reason) => reason.kind === "structure" && reason.command === command)) return false
+    // Writing is the work of `cp` and `tar`, but `cp *` was no yes to a git hook
+    return runs.every((run) => run.redirects.every((path) => path !== undefined && this.mayWrite(path, editing)) && run.writes.every((path) => !isGuarded(path, this.root) || this.mayWrite(path, editing)))
   }
 
-  private mayWrite(path: string): boolean {
-    const real = canonicalPath(path)
-    if (real === "/dev/null" || this.file(path, "write")?.action === "allow") return true
-    return within(real, canonicalPath(this.root)) && !isProtectedPath(real, canonicalPath(this.root)) && !isSecretPath(real, this.root)
+  private mayWrite(path: string, editing: boolean): boolean {
+    return this.file(path, "write")?.action === "allow" || (editing && within(canonicalPath(path), canonicalPath(this.root)) && !isGuarded(path, this.root))
   }
 
-  /**
-   * @param opens Reading a folder reads what is in it, as `grep -r` does. Which of these files?
-   * @param real Where it really is, if the caller knows
-   */
-  private hits(rule: UserRule, path: string, mode: "read" | "write", opens?: (files: string[], folder: string) => string[], real = canonicalPath(path)): boolean {
+  private covers(rule: UserRule, path: string, real: string): boolean {
     if (rule.specifier === undefined) return true
     let pattern = this.paths.get(rule)
     if (!pattern) this.paths.set(rule, pattern = pathPattern(rule.specifier, this.root))
-    const { matches, inside } = pattern
     // An allow has to hold for what is really opened
-    if (rule.action === "allow") return matches(real)
-    if (matches(real) || matches(path)) return true
-    // Moving or deleting a folder does it to everything inside
-    if (mode === "write") return inside.some((place) => within(place, real)) && existsSync(real)
-    if (!opens || !isFolder(real)) return false
-    const found = filesBelow(real)?.filter((file) => matches(file))
-    return found === undefined || opens(found, real).length > 0
+    return pattern(real) || (rule.action !== "allow" && pattern(path))
   }
+}
+
+/** `npm run test:*` is `npm run test` with anything behind it, and `npm run test:unit` */
+const prefixForms = (rule: string): string[] => (rule.endsWith(":*") ? [`${rule.slice(0, -2)} *`, rule] : [rule])
+
+/** Quotes, extra blanks and the folder of the program make no difference, in the line and in the rule */
+function names(specifier: string, words: readonly Word[]): boolean {
+  const rule = specifier.replaceAll(/\s+/g, " "), [head = ""] = rule.split(" "), texts = words.map((word) => word.text), lines = [texts, words.map((word) => word.raw), [baseName(texts[0]!), ...texts.slice(1)]].map((each) => each.join(" "))
+  const own = baseName(head)
+  // `./scripts/*` without its folder would be every program
+  return [rule, ...(own === head || own === "" || /[*?]/.test(own) ? [] : [own + rule.slice(head.length)])]
+    .flatMap(prefixForms).some((each) => lines.some((line) => match(each, line)))
 }
 
 function strongest(verdicts: Array<RuleVerdict | undefined>): RuleVerdict | undefined {
@@ -295,11 +344,16 @@ function matches(rule: UserRule, target: string): boolean {
     const [server = "", ...tool] = target.split("/")
     return target === specifier || namesMcpTool(specifier, `mcp__${plainName(server)}__${plainName(tool.join("/"))}`)
   }
-  const domain = rule.permission === "webfetch" ? /^domain:(.+)$/.exec(specifier)?.[1] : undefined
-  if (domain) {
-    try { return match(domain.toLowerCase(), new URL(target).hostname) } catch { return false }
-  }
-  return match(specifier, target)
+  if (rule.permission !== "webfetch") return match(specifier, target)
+  // `localhost.` is the same host as `localhost`
+  const plain = (host: string) => (domainToASCII(host) || host.toLowerCase()).replace(/\.$/, "")
+  const domain = /^domain:(.+)$/.exec(specifier)?.[1]
+  let url: URL
+  try { url = new URL(target) } catch { return domain === undefined && match(specifier, target) }
+  if (domain) return match(plain(domain), plain(url.hostname))
+  // As the tool writes an address: `HTTPS://Example.com:443/a` is `https://example.com/a`
+  const own = specifier.replace(/^(https?):\/\/([^/*?]*)/i, (_, scheme: string, host: string) => `${scheme.toLowerCase()}://${plain(host.replace(scheme.length > 4 ? /:443$/ : /:80$/, ""))}`).replace(/^(\w+:\/\/[^/*?]+)$/, "$1/")
+  return [target, `${url.protocol}//${plain(url.hostname)}${url.port ? `:${url.port}` : ""}${url.pathname}${url.search}`].some((each) => match(own, each))
 }
 
 /** `mcp__github` stands for all its tools */
@@ -307,62 +361,74 @@ function namesMcpTool(specifier: string, id: string): boolean {
   return match(specifier, id) || id.startsWith(`${specifier}__`)
 }
 
-function isFolder(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true
-}
-
 /** Has to agree with toolID in mcp/tools.ts */
 function plainName(name: string): string {
   return name.replaceAll(/[^a-zA-Z0-9_-]/g, "_")
 }
 
-interface PathPattern {
-  matches(path: string): boolean
-  /** Where the files it is about are: the part before the first wildcard */
-  inside: string[]
-}
+export type PathPattern = (path: string) => boolean
 
 const FOLDED = process.platform === "darwin" || process.platform === "win32"
 
 /**
  * .gitignore patterns: `*` stays in one folder, `**` doesn't, a pattern without a slash counts
- * at any depth, and whatever matches a folder matches everything in it. `//` starts at the
- * root of the disk, `~/` at home; everything else at the workspace.
+ * at any depth, and whatever matches a folder matches everything in it; `x/**` is about the
+ * folder x as well. `//` starts at the root of the disk, `~/` at home; everything else at the
+ * workspace.
  */
 export function pathPattern(specifier: string, root: string): PathPattern {
+  const { starts, rest } = parted(specifier, root)
+  const expressions = starts.map((start) => new RegExp(`^${escape(start)}${rest === "" ? "" : `/${globSource(rest, start)}`}(?:/.*)?$`, FOLDED ? "is" : "s"))
+  // ★ Elsewhere a backslash is a letter
+  return (path) => expressions.some((each) => each.test(process.platform === "win32" ? path.replaceAll("\\", "/") : path))
+}
+
+/** The folder that a pattern begins with, under both its names if it has two: /tmp is a link on macOS, a home folder can be one */
+function parted(specifier: string, root: string): { starts: string[]; rest: string } {
   let base = root, pattern = specifier.replaceAll("\\\\", "/")
   if (pattern.startsWith("//")) { base = "/"; pattern = pattern.slice(2) }
   else if (pattern === "~" || pattern.startsWith("~/")) { base = homedir(); pattern = pattern.slice(2) }
-  else if (pattern.startsWith("/") || pattern.startsWith("./")) pattern = pattern.replace(/^\.?\/+/, "")
+  else if (/^\.?(?:\/|$)/.test(pattern)) pattern = pattern.replace(/^\.?\/*/, "")
   else if (!pattern.replace(/\/+$/, "").includes("/")) pattern = `**/${pattern}`
-  pattern = pattern.replace(/\/+$/, "")
-  const at = pattern.search(/[*?[]/)
-  const literal = at < 0 ? pattern : pattern.slice(0, pattern.lastIndexOf("/", at) + 1)
-  const rest = pattern.slice(literal.length)
-  // The same place may have two names: /tmp is a link on macOS, a home folder can be one
-  const starts = [...new Set([join(base, literal), canonicalPath(join(base, literal))].map((each) => each.replace(/(.)\/+$/, "$1")))]
-  const flags = FOLDED ? "is" : "s"
-  const expressions = starts.map((start) => new RegExp(`^${escape(start === "/" ? "" : start)}${rest === "" ? "" : `/${globSource(rest)}`}(?:/.*)?$`, flags))
-  return { matches: (path) => expressions.some((each) => each.test(path.replaceAll("\\", "/"))), inside: starts }
+  pattern = pattern.replace(/(?:\/\*\*)?\/*$/, "")
+  const at = pattern.search(/[*?[\\]/)
+  const literal = at < 0 ? pattern : pattern.slice(0, pattern.lastIndexOf("/", at) + 1), rest = pattern.slice(literal.length)
+  return { starts: [...new Set([join(base, literal), canonicalPath(join(base, literal))].map((each) => each.replace(/\/+$/, "")))], rest }
 }
 
-function escape(text: string): string {
-  return text.replaceAll("\\", "/").replaceAll(/[.+^${}()|[\]\\*?]/g, "\\$&")
-}
+const escape = (text: string): string => text.replaceAll("\\", "/").replaceAll(/[.+^${}()|[\]*?]/g, "\\$&")
 
-function globSource(glob: string): string {
+/** @param base The folder it starts in */
+function globSource(glob: string, base: string): string {
   let source = ""
   for (let at = 0; at < glob.length; at++) {
-    const ch = glob[at]!
+    const ch = glob[at]!, brackets = /^\[(?:\[[^\][/]+\]|[^\][/]+)\]/.exec(glob.slice(at))?.[0]
     if (glob.startsWith("**/", at)) { source += "(?:.*/)?"; at += 2 }
     else if (glob.startsWith("**", at)) { source += ".*"; at += 1 }
     else if (ch === "*") source += "[^/]*"
     else if (ch === "?") source += "[^/]"
-    else if (ch === "[" && glob.indexOf("]", at + 2) > 0) {
-      const end = glob.indexOf("]", at + 2)
-      source += `[${glob.slice(at + 1, end).replace(/^!/, "^").replaceAll("\\", "\\\\")}]`
-      at = end
-    } else source += escape(ch)
+    else if (brackets) { source += bracketSource(brackets, glob.slice(0, at), glob.slice(at + brackets.length).split("/")[0]!, base); at += brackets.length - 1 }
+    // `app/\[id\]/page.tsx`, as .gitignore wants a bracket that is one
+    else if (ch === "\\" && /[[\]*?]/.test(glob[at + 1] ?? "")) source += `\\${glob[++at]}`
+    else source += escape(ch)
   }
   return source
+}
+
+/**
+ * ★ `[id]` is one letter, i or d, for .gitignore, and a folder of that name for Next.js and its
+ *   like. The name counts if it is there, or if nobody would write such letters (`[...slug]`).
+ *   Where that can't be told, both do: the folder may not have been made yet.
+ */
+function bracketSource(brackets: string, front: string, behind: string, base: string): string {
+  const name = escape(brackets), letters = brackets.slice(1, -1), once = letters.replace(/^[!^]/, "").replaceAll(/.-./g, "")
+  const isWild = /[*?[]/.test(front + behind)
+  const letter = `[${letters.replace(/^!/, "^").replaceAll("\\", "\\\\")}]`
+  if (letters.startsWith("[") || new Set(once).size < once.length || !compiles(letter) || (!isWild && existsSync(join(base, front + brackets + behind)))) return name
+  return `(?:${name}|${letter})`
+}
+
+/** `[z-a]` is no letter at all */
+function compiles(source: string): boolean {
+  try { return new RegExp(source) !== undefined } catch { return false }
 }

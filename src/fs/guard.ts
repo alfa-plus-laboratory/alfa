@@ -2,8 +2,8 @@
  * Paths are canonicalized before authorization. The old synchronous guard is kept for
  * hosts without an authorizer; test fixtures must not turn into allow-by-default.
  */
-import { existsSync, realpathSync } from "node:fs"
-import { isAbsolute, relative, resolve } from "node:path"
+import { existsSync, readlinkSync, realpathSync } from "node:fs"
+import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path"
 
 export class OutsideWorkspaceError extends Error {
   constructor(target: string, root: string) {
@@ -23,8 +23,7 @@ export class OutsideWorkspaceError extends Error {
  * 1. the literal path after resolve — blocks ../../etc/passwd
  * 2. the real path after realpath — blocks symlinks pointing outside the workspace
  *
- * When the target doesn't exist (a file about to be created), the realpath check is done
- * on the **parent directory**.
+ * A target that doesn't exist yet is checked where it would be created, see canonicalPath.
  */
 export function assertInsideWorkspace(target: string, opts: { cwd: string; root: string }): string {
   const absolute = isAbsolute(target) ? resolve(target) : resolve(opts.cwd, target)
@@ -54,30 +53,44 @@ function realpathSafe(path: string): string {
   }
 }
 
+/** As many as Linux follows before it gives up */
+const MAX_LINKS = 40
+
 /**
- * If the target exists, realpath the target; if not, realpath its nearest existing
- * ancestor and join the remaining relative part back on.
+ * Where a path really leads, whether something is there yet or not.
+ *
+ * ★ Written to, a link with nothing behind it creates the file it names. realpath fails for
+ *   one, and then the link's own place was taken for the real one: `notes -> ../.zshenv`, which
+ *   git clones as it is, passed every check as a file of the workspace. So where realpath
+ *   gives up, the links are followed one by one.
  */
 export function canonicalPath(path: string): string {
   try {
     return realpathSync(path)
   } catch {
-    // Walk up to the first ancestor that exists
-    let probe = path
-    const tail: string[] = []
-    for (;;) {
-      const parent = resolve(probe, "..")
-      if (parent === probe) return path // nothing exists all the way to the root; return as is
-      tail.unshift(relative(parent, probe))
-      probe = parent
-      try {
-        const realParent = realpathSync(probe)
-        return resolve(realParent, ...tail)
-      } catch {
-        continue
-      }
-    }
+    return followed(resolve(path))
   }
+}
+
+function followed(path: string): string {
+  const names = (text: string) => text.split(process.platform === "win32" ? /[\\/]+/ : "/")
+  let at = parse(path).root, links = 0
+  const left = names(path.slice(at.length))
+  while (left.length > 0) {
+    const name = left.shift()!
+    if (name === "" || name === ".") continue
+    // What is in front has been followed already, so its parent is the parent
+    if (name === "..") { at = dirname(at); continue }
+    const next = join(at, name)
+    let target: string | undefined
+    try { target = readlinkSync(next) } catch { /* no link, or nothing there */ }
+    // In a circle nothing can be opened either
+    if (target === undefined || ++links > MAX_LINKS) { at = next; continue }
+    const { root } = parse(target)
+    if (root) at = root
+    left.unshift(...names(target.slice(root.length)))
+  }
+  return at
 }
 
 /**

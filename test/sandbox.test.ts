@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process"
 import { AccessManager } from "../src/security/access.ts"
 import { sandboxShell, sandboxBackend, effectiveGrants, bubblewrapMounts, bwrapBlocked, protectedMounts, seatbeltProfile } from "../src/security/sandbox.ts"
 import { resolveShell } from "../src/env/shell.ts"
-test.skipIf(sandboxBackend() === "unavailable")("the kernel blocks a script going out of bounds; granted, access works; revoked, new processes are denied again", () => {
+test.skipIf(sandboxBackend(tmpdir()) === "unavailable")("the kernel blocks a script going out of bounds; granted, access works; revoked, new processes are denied again", () => {
   const dir = mkdtempSync(join(tmpdir(), "alfa-sandbox-")), root = join(dir, "repo"), other = join(dir, "other")
   mkdirSync(root); mkdirSync(other)
   writeFileSync(join(other, "value"), "outside")
@@ -44,7 +44,7 @@ test("a repeated cwd must not downgrade write access; nested grants mount the pa
   expect(grants.map(g => g.mode)).toEqual(["read","write"])
 })
 
-test.skipIf(sandboxBackend() === "unavailable")("exact-file shell grants exclude siblings and revoke writes while scratch remains usable", () => {
+test.skipIf(sandboxBackend(tmpdir()) === "unavailable")("exact-file shell grants exclude siblings and revoke writes while scratch remains usable", () => {
   const dir = mkdtempSync(join(tmpdir(), "alfa-sandbox-file-")), root = join(dir, "repo"), other = join(dir, "other")
   mkdirSync(root); mkdirSync(other)
   const value = join(other, "value"), sibling = join(other, "sibling"), secret = join(root, ".env")
@@ -81,7 +81,7 @@ test("explicitly disabled returns the host shell; re-enabling reapplies file iso
     expect(host.file).toBe(shell.file)
     expect(spawnSync(host.file, host.argsFor(`cat '${outside}'`), { cwd: root, encoding: "utf8" }).stdout).toBe("host-only")
     access.sandboxEnabled = true
-    if (sandboxBackend() === "unavailable") expect(() => sandboxShell(shell, access)).toThrow("unavailable")
+    if (sandboxBackend(root) === "unavailable") expect(() => sandboxShell(shell, access)).toThrow("unavailable")
     else {
       const isolated = sandboxShell(shell, access)
       expect(spawnSync(isolated.file, isolated.argsFor(`cat '${outside}'`), { cwd: root }).status).not.toBe(0)
@@ -96,8 +96,8 @@ test("explicitly disabled returns the host shell; re-enabling reapplies file iso
  *   kernel tests above "pass" because nothing could run at all. Runs only where that is
  *   the situation (CI's Ubuntu runner before it lifts the restriction).
  */
-test.skipIf(!(process.platform === "linux" && Bun.which("bwrap") && bwrapBlocked()))("an installed but blocked bubblewrap is unavailable, and the error says why", () => {
-  expect(sandboxBackend()).toBe("unavailable")
+test.skipIf(!(process.platform === "linux" && Bun.which("bwrap") && bwrapBlocked(tmpdir())))("an installed but blocked bubblewrap is unavailable, and the error says why", () => {
+  expect(sandboxBackend(tmpdir())).toBe("unavailable")
   const dir = mkdtempSync(join(tmpdir(), "alfa-sandbox-blocked-"))
   const access = new AccessManager(dir, async () => "reject")
   access.sandboxEnabled = true
@@ -171,7 +171,7 @@ test("secrets are covered after everything else, templates stay readable, depend
   } finally { done() }
 })
 
-test.skipIf(sandboxBackend() !== "bubblewrap")("inside bubblewrap the system tools work and nothing can be left behind for later", () => {
+test.skipIf(sandboxBackend(tmpdir()) !== "bubblewrap")("inside bubblewrap the system tools work and nothing can be left behind for later", () => {
   const { dir, root, done } = repository()
   const access = new AccessManager(root, async () => "reject")
   access.sandboxEnabled = true

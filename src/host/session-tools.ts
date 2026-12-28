@@ -14,7 +14,7 @@ import type { Store } from "../session/store.ts"
 import { createToolContext } from "../tool/context.ts"
 import { MORE_TOOLS } from "../tool/more_tools.ts"
 import type { PlanNudge } from "../tool/todo.ts"
-import type { Question } from "../tool/types.ts"
+import type { AskInput, Question } from "../tool/types.ts"
 import type { createMessages } from "./session-messages.ts"
 import type { SessionModels } from "./session-models.ts"
 import type { createPrompt } from "./session-prompt.ts"
@@ -68,6 +68,10 @@ export function createToolContexts({ view, cwd, root, session, store, checkpoint
     // A subagent's changes are undone with the turn that sent it out
     const owner = (options.subagent && subagents.parentOf(options.subagent)) || session.id
     const kept = new Set<string>()
+    // A request from the background must say who wants it: a box pops up while the user is
+    // talking to the main agent, and without the name it is about something they never asked
+    // for. When the subagent dies the box goes away, see AskInput.signal
+    const from = (input: AskInput): AskInput => ({ ...input, ...(options.subagent ? { metadata: { ...input.metadata, job: options.subagent } } : {}), signal: call.abortSignal, sessionID })
     return createToolContext(
       {
         checkpoint: async (path) => {
@@ -87,21 +91,8 @@ export function createToolContexts({ view, cwd, root, session, store, checkpoint
         cwd,
         root,
         sessionID,
-        // A request from the background must say who wants it: a box pops up while the
-        // user is talking to the main agent, and without naming which subagent it's from,
-        // what they see is something they never asked anyone to do requesting permission
-        ask: (input) =>
-          gate.ask(
-            options.subagent
-              ? {
-                  ...input,
-                  metadata: { ...input.metadata, job: options.subagent },
-                  // When it dies, this box should go away. See AskInput.signal
-                  signal: call.abortSignal,
-                  sessionID,
-                }
-              : { ...input, signal: call.abortSignal, sessionID },
-          ),
+        ask: (input) => gate.ask(from(input)),
+        askRules: (input) => gate.askRules(from(input)),
         ...(options.subagent
           ? { owner: options.subagent, messenger: messages.childMessenger(options.subagent) }
           : {
@@ -121,7 +112,8 @@ export function createToolContexts({ view, cwd, root, session, store, checkpoint
         history: () => store.listAll(sessionID),
         // The same object as the catalogue in system; see skills in session.ts
         skills: () => visibleSkills(),
-        mayRead: (path, real) => gate.mayRead(path, real),
+        mayRead: gate.mayRead,
+        closedBy: gate.closedBy,
         // The tool the model uses to look at its own context (see tool/context-window.ts).
         // Computed live — it's asked **in the middle** of a turn, and that turn has already
         // stuffed quite a lot into the window.

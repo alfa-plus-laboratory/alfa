@@ -1,6 +1,6 @@
 /** The first lines of an interactive session: what holds in it that nobody would see otherwise. */
 import { relative } from "node:path"
-import { renewPermissionMode } from "../config/config.ts"
+import { configPath, ignoredRules, renewPermissionMode } from "../config/config.ts"
 import { resolveShell } from "../env/shell.ts"
 import { homePath } from "../fs/workspace.ts"
 import { t } from "../i18n/index.ts"
@@ -89,6 +89,8 @@ export function banner(deps: InteractiveDeps): void {
   if (!deps.models.classifierEnabled()) danger(t.classifierOffBanner)
   if (deps.gate.permissionMode === "bypass") danger(t.bypassBanner)
   if (renewPermissionMode()) warn(t.modeRenewed)
+  const ignored = ignoredRules([deps.root, deps.cwd])
+  if (ignored) warn(t.ignoredRules(homePath(ignored), homePath(configPath())))
   // Remembered allows must be announced at startup. They make some tool calls **stop
   // asking you**, which is exactly "invisible automation" — who approved it last time, and
   // what, is forgotten within a week
@@ -125,13 +127,13 @@ const RULES_SHOWN = 2
  * the only "here's something you can do" on the whole banner.
  */
 function rulesLine(deps: InteractiveDeps): string {
-  const files = discoverInstructions({ cwd: deps.cwd, root: deps.root })
+  const files = discoverInstructions({ cwd: deps.cwd, root: deps.root, closedBy: deps.gate.closedBy }).filter((file) => file.closedBy === undefined)
   const names = files.slice(0, RULES_SHOWN).map((file) => shortPath(file.path, deps.root))
   if (files.length > RULES_SHOWN) names.push(t.rulesMore(files.length - RULES_SHOWN))
   // Notes and instruction files are two halves of the same thing (see prompt/memory.ts),
   // so they're reported on the same line. The model writes them itself, which is all the
   // more reason to let the user know how many are riding along with every reply
-  const memos = discoverMemories(deps.root).memos.length
+  const memos = discoverMemories(deps.root, undefined, undefined, deps.gate.closedBy).memos.length
   if (memos > 0) names.push(t.rulesMemos(memos))
   const body = names.length === 0 ? t.rulesNone : names.join(", ")
   // Only check whether the project's own one exists. The global one (in ~/.config) comes

@@ -6,10 +6,13 @@
  * would fill the list before any source file. If nothing else matches, it is looked at
  * after all, and said so. A model that asks for `dist/index.js` wants that file, and "No
  * file" would be false.
+ *
+ * A file that a rule of the user closes is counted, not named. The name of a file that may
+ * hold a secret is none.
  */
 import { z } from "zod"
 import { statSync } from "node:fs"
-import { isAbsolute, join, relative } from "node:path"
+import { isAbsolute, join, relative, resolve } from "node:path"
 import { authorizePath } from "../fs/guard.ts"
 import { pathGlob } from "../fs/glob.ts"
 import { DEPENDENCY_DIRS, walk } from "../fs/walk.ts"
@@ -43,7 +46,7 @@ export const GlobTool: ToolDef<Args> = {
 
   async execute(args, ctx) {
     if (!args.pattern) throw new Error("pattern is required")
-    const folder = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
+    const named = resolve(ctx.cwd, args.path ?? ""), folder = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
     await ctx.ask({ permission: "glob", patterns: [args.pattern], metadata: { path: folder } })
 
     let isFolder = false
@@ -55,13 +58,17 @@ export const GlobTool: ToolDef<Args> = {
     const glob = pathGlob(pattern)
     const enter = DEPENDENCY_DIRS.filter((name) => pattern.includes(name))
     const found: Array<{ path: string; mtime: number }> = [], ignored: string[] = []
+    const closed = new Set<string>()
+    let unnamed = 0
     const take = (path: string) => {
       if (!glob.match(path)) return
+      const rule = ctx.closedBy?.(join(named, path))
+      if (rule !== undefined) { closed.add(rule); unnamed++; return }
       try { found.push({ path, mtime: statSync(join(folder, path)).mtimeMs }) } catch { /* gone in the meantime */ }
     }
     const options = { enter, signal: ctx.abortSignal }
     for await (const path of walk(folder, { ...options, into: glob.into, onIgnored: (path, isFolder) => ignored.push(isFolder ? `${path}/` : path) })) take(path)
-    const excluded = found.length === 0
+    const excluded = found.length + unnamed === 0
     if (excluded) {
       for (const path of ignored) {
         if (!path.endsWith("/")) take(path)
@@ -70,10 +77,11 @@ export const GlobTool: ToolDef<Args> = {
     }
     if (ctx.abortSignal.aborted) throw new Error("Search interrupted")
 
+    const note = unnamed > 0 ? [`(not named because of the user's rule ${[...closed].join(", ")}: ${unnamed})`] : []
     if (found.length === 0) {
       const deeper = pattern.startsWith("**/") ? "" : " A name in any folder needs **/ in front."
       return {
-        output: `No file matches ${args.pattern} under ${args.path ?? "the workspace"}.${deeper}`,
+        output: note[0] ?? `No file matches ${args.pattern} under ${args.path ?? "the workspace"}.${deeper}`,
         title: args.pattern,
         metadata: { truncated: false, files: 0 },
       }
@@ -92,6 +100,7 @@ export const GlobTool: ToolDef<Args> = {
     const shown = out.length, truncated = shown < found.length
     if (truncated) out.push(`(the newest ${shown} of ${found.length}: narrow the pattern to see others)`)
     if (excluded) out.push("(.gitignore excludes these)")
+    out.push(...note)
 
     return {
       output: out.join("\n"),

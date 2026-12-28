@@ -34,7 +34,7 @@ test("★ an always is kept also where settings are not; a server of the project
     expect(host.mcpApprove("fixture")).toBe(true)
     await Bun.sleep(STARTED)
     // In force for this run all the same
-    expect(host.gate.listApproved().map((rule) => rule.pattern)).toContain("docker build *")
+    expect(host.gate.listApproved().map((rule) => rule.pattern)).toContain("docker build .")
     await host.close()
     return stored().filter((name) => /^(?:access-|approvals)/.test(name))
   }
@@ -95,6 +95,7 @@ test("★ a host is offered the shorter permission first, and none that lasts fo
     return permissionSuggestions(request!, "Bash").map((one) => [one["destination"], ...(one["rules"] as Array<{ ruleContent: string }>).map((rule) => rule.ruleContent)])
   }
   expect(await offered("npm test")).toEqual([["session", "npm test:*"], ["localSettings", "npm test:*"]])
+  expect(await offered("node scripts/build.js --all")).toEqual([["session", "node scripts/build.js --all"], ["localSettings", "node scripts/build.js --all"]])
   expect(await offered("npm publish")).toEqual([])
   expect(await offered("terraform destroy")).toEqual([])
 })

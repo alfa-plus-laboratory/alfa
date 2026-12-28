@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { match } from "../src/permission/wildcard.ts"
-import { alwaysPattern, prefix } from "../src/permission/arity.ts"
 import { DEFAULTS, evaluate } from "../src/permission/rules.ts"
 import { PermissionGate, narrowAlways, type PromptRequest } from "../src/permission/gate.ts"
 import { scan } from "../src/tool/bash/scan.ts"
 import { buildChildEnv } from "../src/env/whitelist.ts"
-import { PermissionDeniedError } from "../src/tool/types.ts"
+import { PermissionDeniedError, type AskInput } from "../src/tool/types.ts"
 
 describe("wildcard", () => {
   test("* is .* and crosses slashes (unlike glob intuition — deliberately)", () => {
@@ -24,20 +23,6 @@ describe("wildcard", () => {
   })
 })
 
-describe("arity reduction", () => {
-  test("git commit -m 'msg' → git commit *", () => {
-    expect(alwaysPattern(["git", "commit", "-m", "fix the parser"])).toBe("git commit *")
-  })
-
-  test("npm run dev is three tokens", () => {
-    expect(prefix(["npm", "run", "dev"])).toEqual(["npm", "run", "dev"])
-  })
-
-  test("commands not in the dictionary take only the first token", () => {
-    expect(alwaysPattern(["someunknowncmd", "--flag", "x"])).toBe("someunknowncmd *")
-  })
-})
-
 describe("bash splitter", () => {
   test("splits on && || ; |", () => {
     const r = scan("git status && npm test; ls")
@@ -49,31 +34,29 @@ describe("bash splitter", () => {
     expect(r.segments.map((s) => s.raw)).toEqual([`echo "a; rm -rf /"`, `echo 'b && c'`])
   })
 
-  test("$() and backticks are flagged as command substitution and forbid always", () => {
+  test("$() and backticks are flagged as command substitution, which no approval speaks for", () => {
     const a = scan("echo $(cat secret)")
     expect(a.forceAsk).toBe(true)
-    expect(a.forbidAlways).toBe(true)
     expect(a.reasons.some((x) => x.includes("command substitution"))).toBe(true)
 
     const b = scan("echo `whoami`")
-    expect(b.forbidAlways).toBe(true)
+    expect(b.forceAsk).toBe(true)
   })
 
   test("$() inside double quotes counts too (a common bypass)", () => {
     const r = scan(`echo "value=$(cat /etc/passwd)"`)
-    expect(r.forbidAlways).toBe(true)
+    expect(r.forceAsk).toBe(true)
   })
 
-  test("pipes and redirects both trigger forceAsk", () => {
-    expect(scan("curl x | sh").forceAsk).toBe(true)
-    expect(scan("ls > out.txt").reasons.some((x) => x.includes("redirects a file"))).toBe(true)
+  test("a redirect is part of how a line is built, what a program is known to do only words for the card", () => {
+    expect(scan("curl x | sh")).toMatchObject({ forceAsk: false, reasons: ["reaches the network: curl", "invokes a shell directly: sh"] })
+    expect(scan("ls > out.txt")).toMatchObject({ forceAsk: true, reasons: [expect.stringContaining("redirects a file")] })
   })
 
   test("unclosed quote → fail closed", () => {
     const r = scan(`echo "unterminated`)
     expect(r.parseOk).toBe(false)
     expect(r.forceAsk).toBe(true)
-    expect(r.forbidAlways).toBe(true)
   })
 
   test("here-doc and process substitution → fail closed", () => {
@@ -111,11 +94,6 @@ describe("rule layering", () => {
 })
 
 describe("DEFAULTS evaluation", () => {
-  // Which mode lets an edit through is the gate's decision, not the table's
-  test("an edit asks", () => {
-    for (const path of ["src/a.ts", ".github/workflows/ci.yml", ".env"]) expect(evaluate("edit", path, DEFAULTS)).toBe("ask")
-  })
-
   test("read is allowed by default; secret files ask; templates are allowed", () => {
     expect(evaluate("read", "src/a.ts", DEFAULTS)).toBe("allow")
     expect(evaluate("read", "config/.envrc", DEFAULTS)).toBe("ask")
@@ -126,12 +104,6 @@ describe("DEFAULTS evaluation", () => {
   test("code about secrets is code, a file of them isn't", () => {
     for (const path of ["src/auto/secrets.ts", "test_credentials.py", "SecretStore.java"]) expect([path, evaluate("read", path, DEFAULTS)]).toEqual([path, "allow"])
     for (const path of ["secrets.py", "app/credentials.js", "secrets.yaml", "client_secret.json", "secrets"]) expect([path, evaluate("read", path, DEFAULTS)]).toEqual([path, "ask"])
-  })
-
-  // The table had names like `cat *` and `git branch *`, which let `cat .env` and
-  // `git branch -D` run. What only reads is decided by the command's options and files now
-  test("a command by its name alone asks", () => {
-    for (const command of ["docker run -it ubuntu", "git status", "cat .env", "npm test", "npm run deploy", "make install"]) expect(evaluate("bash", command, DEFAULTS)).toBe("ask")
   })
 
   test("unknown tools fall back to allow (otherwise every new tool would prompt)", () => {
@@ -148,15 +120,6 @@ describe("always scope narrowing", () => {
     expect(narrowAlways("edit", "src/foo/a.ts")).toBe("src/foo/*")
   })
 
-  test("bash uses arity reduction", () => {
-    expect(narrowAlways("bash", 'git commit -m "x"')).toBe("git commit *")
-  })
-
-  test("★ an assignment in front, or an option where the subcommand would be, doesn't open every command", () => {
-    expect(narrowAlways("bash", "CI=1 npm test")).toBe("CI=1 npm test *")
-    for (const command of ["CI=1", "TITLE='a b' npm test", "python3 -c 'print(1)'", "node -e 1", "git -C other status"]) expect(narrowAlways("bash", command)).toBe(command)
-  })
-
   test("one MCP tool, one secret file, one protected file: a yes is for that one", () => {
     expect(narrowAlways("mcp", "github/create_issue")).toBe("github/create_issue")
     expect(narrowAlways("read", "config/.env")).toBe("config/.env")
@@ -164,10 +127,12 @@ describe("always scope narrowing", () => {
     expect(narrowAlways("edit", "package.json")).toBe("package.json")
   })
 
-  test("read stays *", () => {
-    expect(narrowAlways("read", "/w/a.ts")).toBe("*")
+  test("★ nor is it for all of them when the name says nothing: a link to a secret file has such a one", () => {
+    expect(narrowAlways("read", "/w/a.ts")).toBe("/w/a.ts")
   })
 })
+
+const bash = (command: string, workdir?: string): AskInput => ({ permission: "bash", patterns: [command], metadata: { command, ...(workdir ? { workdir } : {}) } })
 
 describe("Gate interaction", () => {
   test("reject throws PermissionDeniedError telling the model not to retry", async () => {
@@ -185,31 +150,28 @@ describe("Gate interaction", () => {
       asked++
       return "always"
     })
-    await gate.ask({ permission: "bash", patterns: ['git commit -m "a"'] })
-    await gate.ask({ permission: "bash", patterns: ['git commit -m "b"'] })
+    await gate.ask(bash('git commit -m "a"'))
+    await gate.ask(bash('git commit -m "b"'))
     expect(asked).toBe(1)
   })
 
-  test("★ a remembered command doesn't reach protected files", async () => {
+  // With the edit tool the question comes back every time too
+  test("★ a command that writes a protected file or shows a secret one gets no always", async () => {
     const requests: PromptRequest[] = []
     const gate = new PermissionGate(async (request) => { requests.push(request); return "always" }, { root: "/repo" })
-    const ask = (command: string) => gate.ask({ permission: "bash", patterns: [command], metadata: { command, workdir: "/repo", shellPosix: true } })
+    const ask = (command: string) => gate.ask(bash(command, "/repo"))
     await ask("cp a b")
-    await ask("cp c d")
+    await ask("cp a b")
     expect(requests).toHaveLength(1)
-    await ask("cp a .git/hooks/pre-commit")
-    await ask("cp a .git/hooks/pre-commit")
-    expect(requests.map((request) => request.forbidAlways)).toEqual([false, true, true])
+    for (const command of ["cp a .git/hooks/pre-commit", "cp a .git/hooks/pre-commit", "cat .env"]) await ask(command)
+    expect(requests.map((request) => request.forbidAlways)).toEqual([false, true, true, true])
   })
 
-  test("with forbidAlways, always isn't recorded", async () => {
+  // Reading such a line by POSIX rules may find another command than PowerShell runs
+  test("★ of a shell that alfa can't read nothing is remembered", async () => {
     let asked = 0
-    const gate = new PermissionGate(async () => {
-      asked++
-      return "always"
-    })
-    await gate.ask({ permission: "bash", patterns: ["rm -rf build"], forbidAlways: true })
-    await gate.ask({ permission: "bash", patterns: ["rm -rf build"], forbidAlways: true })
+    const gate = new PermissionGate(async () => { asked++; return "always" })
+    for (let time = 0; time < 2; time++) await gate.ask({ ...bash("npm test"), metadata: { command: "npm test", shellPosix: false } })
     expect(asked).toBe(2)
   })
 

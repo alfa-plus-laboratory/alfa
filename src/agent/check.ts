@@ -33,12 +33,11 @@
  */
 import { note } from "../prompt/note.ts"
 import type { AccessManager } from "../security/access.ts"
-import { sandboxShell } from "../security/sandbox.ts"
+import { shellFor } from "../security/shell.ts"
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { resolveShell } from "../env/shell.ts"
-import { buildChildEnv } from "../env/whitelist.ts"
 import { streamDecoder } from "../util/decode.ts"
 
 export interface Checker {
@@ -146,7 +145,8 @@ export interface CheckOutcome {
 
 export async function runCheck(
   checker: Checker,
-  options: { root: string; access?: AccessManager; signal?: AbortSignal; timeoutMs?: number },
+  /** @param options.harmless The gate let it pass as a line that only looks */
+  options: { root: string; harmless?: boolean; access?: AccessManager; signal?: AbortSignal; timeoutMs?: number },
 ): Promise<CheckOutcome> {
   if (options.signal?.aborted) return { status: "unavailable", output: "", reason: "interrupted" }
 
@@ -157,11 +157,10 @@ export async function runCheck(
       // that path doesn't exist on Windows, so every end-of-turn check reported
       // "unavailable", and that reads like "this project has no usable check", not like
       // "we picked the wrong shell"
-      const shell = options.access ? sandboxShell(resolveShell(), options.access) : resolveShell()
+      const { shell } = shellFor({ cwd: options.root, root: options.root, harmless: options.harmless === true }, options.access)
       child = spawn(shell.file, shell.argsFor(checker.command), {
         cwd: options.root,
-        // Same allowlist as the bash tool: things like *_TOKEN / *_SECRET aren't passed down
-        env: { ...buildChildEnv().env, ...shell.env },
+        env: shell.env,
         stdio: ["ignore", "pipe", "pipe"],
         // Own process group: on timeout/interrupt the whole group is killed off, leaving no
         // orphans (same rule as the bash tool)

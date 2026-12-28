@@ -1,27 +1,16 @@
 /**
- * The classifier backend that uses a chat model: one tool-less, thinking-off request that
- * answers the rubric as four integers.
+ * The classifier backend that uses a chat model: one request without tools or thinking that
+ * answers the rubric as four integers. No reasons: they made the answers drift, cost tokens on
+ * every call, and nothing in code could use them.
  *
- * ── Why integers and no reasons ──
- * The previous reviewer asked for a sentence of reasoning with each verdict. Reasoning
- * is what made its answers drift (the same `rm` judged differently depending on how the
- * sentence came out), it cost output tokens on every call, and nothing in code could
- * use it. The agent now gets the scores and a fixed explanation of them (policy.ts), so
- * the model only has to name four levels.
+ * A model may wrap its JSON in a fence, say "Sure." first or think aloud, so the **last** complete
+ * object counts, and a value may be a numeric string. A missing dimension or a value outside 0–3 is
+ * refused, because a guess would be a verdict nobody gave.
+ * ⚠ It was the first object once, and the example in the prompt was all zeros, which means
+ *   "allow": a model that only repeated it had approved whatever it was asked about.
  *
- * ── What counts as the answer ──
- * A model may wrap its JSON in a fence, say "Sure." first, or think aloud before it, and
- * failing it for that blocked every operation over a formatting habit. So the **last**
- * complete object counts, after any thinking, and a value may be a numeric string.
- * ⚠ It used to be the first one, and the example in the prompt was all zeros, which means
- *   "allow": a model that repeated the example before answering, or only repeated it, had
- *   approved whatever it was asked about. The example is no valid answer any more.
- * What is still refused: a missing dimension, or a value outside 0–3. A guess filled in for
- * either would be a verdict nobody gave.
- *
- * A cap on the reply only where thinking can be turned off: other models spend part of the
- * output budget before the first visible character, and a tight cap turns them into empty
- * replies. For those a runaway reply is cut off by length below.
+ * The reply is capped only where thinking can be turned off. Other models spend a part of the cap
+ * before the first visible character; their runaway replies are cut off by length below.
  */
 import type { LLMStreamFn, ModelInfo, ModelRef, Tokens } from "../../llm/types.ts"
 import { ClassifierError, oneHot, type Classifier, type ClassifierState, type Scores } from "./classifier.ts"

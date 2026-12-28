@@ -30,23 +30,12 @@ export interface AskInput {
   /** Extra information for the UI to render, e.g. edit's diff. */
   metadata?: Record<string, unknown>
   /**
-   * When true, the user may not pick "always" (e.g. the command contains a subshell, so
-   * the reduction can't be trusted).
+   * The bash tool reads its command. Called once, when the gate decides, and the tool runs the
+   * line by the same reading. ★ Not before: a line may wait minutes behind another question,
+   * and `cat notes.txt` was let through by what notes.txt had been by then.
+   * @param mayRead The gate's rules about files; null where whose files they are doesn't matter
    */
-  forbidAlways?: boolean
-  /**
-   * Override allow rules and force a prompt.
-   *
-   * For the case "the rules seem to allow it, but this call itself is risky": when the bash
-   * splitter finds a subshell / redirect / privilege elevation / network egress, it must
-   * ask even if `git *` is configured as allow — because the danger isn't in the command
-   * name, it is in the structure around it.
-   * (Pipes are **not** on this list: each segment goes through the rule table on its own,
-   * see the note in bash/scan.ts.)
-   * Note: force **cannot** turn a deny into an ask; under default/confirm, deny
-   * short-circuits; auto allows everything wholesale, ahead of the rules.
-   */
-  force?: boolean
+  shell?: (mayRead?: import("../permission/quiet.ts").MayRead | null) => import("../permission/shell.ts").ShellView
   /**
    * Which tool call this prompt belongs to.
    *
@@ -199,6 +188,11 @@ export interface ToolContext {
    */
   ask(input: AskInput): Promise<void>
   /**
+   * For a place that shows only while the call runs, such as the target of a redirect: throws if
+   * a rule of the user forbids it, and asks if one wants that. Not wired = no rules on this path.
+   */
+  askRules?(input: AskInput): Promise<void>
+  /**
    * Stop and ask the user something (see tool/ask.ts).
    *
    * Not wired means **there is no UI on this path** (test fixtures, a future
@@ -256,7 +250,9 @@ export interface ToolContext {
    *
    * @param real Where the file really is, if the tool knows: finding out takes longer than the rest
    */
-  mayRead?(path: string, real?: string): boolean
+  mayRead?: import("../permission/quiet.ts").MayRead
+  /** The user's rule against naming or loading this file, as written. See PermissionGate.closedBy */
+  closedBy?(path: string): string | undefined
   /**
    * To be called with the absolute path right before a tool changes a file, so the change can
    * be undone (see session/checkpoint.ts). Not wired = nothing keeps copies on this path.

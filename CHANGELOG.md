@@ -65,29 +65,46 @@ Undo
 Permissions
 
 - **`default` asks before edits now**, and before every command that does more than look.
-  What it was before is the new mode `acceptEdits`: edits in the workspace run, `mkdir`,
-  `touch`, `cp` and `mv` there included, other commands ask. If `default` was your saved mode,
-  alfa switches you to `acceptEdits` at the first start and says so.
+  What it was before is the new mode `acceptEdits`: edits in the workspace run, commands ask.
+  If `default` was your saved mode, alfa switches you to `acceptEdits` at the first start and
+  says so.
+- What "only looks" is short and strict: commands such as `ls`, `grep`, `head`, `git log` with
+  everyday options, joined by `|`, `&&`, `||` or `;`. Loops, variables, `$(…)`, `xargs`, `awk`
+  and options alfa doesn't know ask like other commands. `mkdir`, `touch`, `cp` and `mv` inside
+  the workspace count as edits. Where nobody can answer, the model is told what stood in the
+  way and what works instead. `docs/terminal.md` has the list.
+- `"permission": "default"` written by hand needs `"permissionModes": 2` next to it. Without
+  it `-p` and hosts say on stderr that they start in `acceptEdits`.
 - Tests and builds ask once, whatever they are written in, and "always" remembers them.
   Before, `npm test` ran without a question and `./gradlew test` asked every time.
 - New modes: `acceptEdits`, `plan` and `bypass`. In `plan` nothing changes until you approve
   the plan. `bypass` runs everything your own rules allow. It is only reached with
   `--permission bypass`, `/permission bypass` or a host program and ends with the session; the
   settings can keep it, after a warning. `--permission dontAsk` refuses what would have asked.
-- "Always allow" names every rule it saves. There is none for commands that delete, publish
-  or change servers, and saved ones from before that allow such a thing, or a whole
-  interpreter like `python3 *`, are asked for again. An approval counts in the workspace only.
+- "Always allow" saves the command as it stands, and the card shows exactly what it saves. Only
+  a few everyday ones, such as `npm test`, `pytest`, `cargo build`, `git commit` and
+  `make lint`, are saved with whatever follows them. There is none for pushing, publishing,
+  throwing uncommitted work away or changing servers. An approval counts in the workspace
+  only, and wider ones saved by an older version are asked for again.
 - Leaving `auto` no longer stops the running turn, subagents and background commands. The new
   mode holds from the next call on.
 - The plan stays in the transcript, and instead of a yes or no you can type what should
   change.
 - An approval card says in one line, in your language, why it asks.
 - Your own rules: `permissions` with `allow`, `ask` and `deny` in `config.json`, for commands,
-  files, web sites and MCP tools. They hold in every mode, also for a command behind `sudo`,
-  `env` or `sh -c`. `/permission` lists them, and a misspelt tool name is an error.
+  files, web sites and MCP tools. They hold in every mode, and `/permission` lists them. In a
+  shell line a rule is matched on the plain text, as a guardrail: with each command of the
+  line, also behind `sudo`, `env` or in `sh -c`, with redirections, and with the files named
+  behind everyday programs. A program can open any file and start any other; the border
+  against that is the sandbox and the rights of your account. A misspelt tool name and a rule
+  that could never apply, such as `Bash(a && b)` or `Read(.env, id_rsa)`, are errors that say
+  how to write it. Rules in a `.alfa/config.json` of the project don't apply, and the start
+  says so.
+- A message from another session that may do less than this one, or that only plans, waits until
+  you write. Before, it could have work done here that it wasn't allowed to do itself.
 - grep never stops to ask. It skips files that may hold secrets and names them.
-- In auto, throwing away uncommitted work, a forced push and publishing a package need your
-  own words. After two failed checks in a row you are asked.
+- In auto, throwing away uncommitted work, a forced push and publishing a package or an image
+  need your own words. After two failed checks in a row you are asked.
   `classifier.timeout` sets how long a check may take.
 - A mode alfa doesn't know, in `config.json`, is taken as `confirm`. It was `auto`.
 
@@ -142,20 +159,27 @@ For scripts and other programs
 
 Security
 
-- Only plain commands that look at something run without a question or a check: known programs
-  with options alfa knows, joined by `|`, `&&` or `;`. Loops, substitutions, `awk`,
-  `find -exec` and package managers are never among them, and those that are see no keys from
-  your environment.
-- "Always" for a command covers what the card showed and no more. Saved approvals that
-  reached further are dropped, so alfa may ask again once.
-- git that only looks starts no program a repository's configuration names, and alfa runs git
-  in a folder only after you trusted it. Project instructions, skills and notes that are links
+- Shell commands are read by a real parser. What runs without a question goes through a second,
+  much stricter reader, and gets an environment without your keys in every mode.
+- A link in a repository that leads to a file which isn't there yet is followed before
+  anything is written. It could create a file outside the workspace, or a git hook, without
+  a question.
+- git that only looks starts no program a repository's configuration names, nor one of its
+  submodules', and alfa runs git in a folder only after you trusted it. Where the configuration
+  names one, and in a linked worktree, `git status` asks. Project instructions, skills and notes that are links
   to files elsewhere are not loaded.
+- alfa starts git, ripgrep and bubblewrap only from outside the workspace, and without your
+  keys. With a folder of the project in `PATH`, a repository could bring its own `rg`, which
+  then ran before you trusted the folder.
+- `webfetch` looks up a host name only after the request is approved. If the name leads into
+  your own network, it asks again.
+- A `check` that only looks runs without your keys and settings, like any such command.
+- What zsh reads differently from bash is taken into account.
 - The approval of a project's MCP server belongs to its exact definition, and `/mcp` shows
   the variables it is started with. If the repository changes it, alfa asks again. **Servers
   you trusted before ask once more.**
 - `webfetch` refuses cloud metadata and other reserved addresses in every mode, and doesn't
-  follow a public page into the local network.
+  follow a public page into the local network, nor any page to a site that a rule denies.
 - With the OS sandbox on, commands can no longer change git hooks, git's configuration or
   `.alfa`, which would run later outside of it. Common tools that failed there work again.
 - Transcripts, keys and tool output can only be read by your own account, existing ones
@@ -175,6 +199,7 @@ Also
   server of your own, and Esc goes back to its beginning.
 - `/help` lists every command. Chinese and Japanese texts were gone through, and menus and
   notices keep their shape on a narrow screen.
+- `ALFA_NO_UPDATE=1` turns off the daily question for a new version.
 - `/view` is gone. `--plain` and `--no-mouse` are accepted and do nothing.
 - A turn that failed no longer runs one more tool, and Ctrl-C or a signal takes background
   jobs and MCP servers down with it, also with `-p`.

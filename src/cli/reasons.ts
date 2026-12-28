@@ -11,16 +11,16 @@ import { uiText } from "../i18n/index.ts"
 
 const nested = () => uiText("runs one command inside another", "命令里嵌套了另一条命令", "コマンドの中で別のコマンドを実行します")
 
-/** `what` is the part after the colon: the command or the option in question */
+/** `what` is the command, option or file in question: the group, or the part after the colon */
 const PLAIN: ReadonlyArray<[RegExp, (what: string) => string]> = [
-  [/^contains a here-doc/, () => uiText("has a block of text in it (<<) that alfa did not check", "含有一段内嵌文本（<<），alfa 没有检查其中的内容", "埋め込みテキスト（<<）を含み、alfa はその中身を確認していません")],
+  [/^contains a block of text/, () => uiText("has a block of text in it (<<) that alfa did not check", "含有一段内嵌文本（<<），alfa 没有检查其中的内容", "埋め込みテキスト（<<）を含み、alfa はその中身を確認していません")],
   [/^contains (?:process|command) substitution/, nested],
   [/could not split into sub-commands/, () => unclear()],
   [/^runs in the background/, () => uiText("keeps running in the background", "会在后台继续运行", "バックグラウンドで動き続けます")],
   [/^contains arithmetic/, () => uiText("has a calculation in it, $((…))", "含有算式 $((…))", "計算式 $((…)) を含みます")],
   [/^contains \$'/, () => uiText("writes characters as codes, $'…'", "用转义码书写字符 $'…'", "文字をコードで書いています（$'…'）")],
   [/^defines a function$/, () => uiText("defines a function", "定义了一个函数", "関数を定義します")],
-  [/^sets the variable (\S+) in a loop/, () => uiText("a loop in it changes a variable that decides what runs", "其中的循环会改动一个影响执行内容的变量", "中のループが、何が実行されるかに関わる変数を変えます")],
+  [/^contains a loop, a condition or a group$/, () => uiText("has a loop, a condition or a group in it", "含有循环、条件或命令组", "ループ・条件・グループを含みます")],
   [/^redirects a file/, () => uiText("reads or writes a file with < or >", "用 < 或 > 读写文件", "< や > でファイルを読み書きします")],
   [/^the command's name is only known/, (what) => uiText(`which command this is shows only when it runs: ${what}`, `运行时才能确定是哪条命令：${what}`, `どのコマンドかは実行時に決まります：${what}`)],
   [/^invoked by path/, (what) => uiText(`runs a program by its path: ${what}`, `按路径运行程序：${what}`, `パスを指定してプログラムを実行します：${what}`)],
@@ -34,6 +34,15 @@ const PLAIN: ReadonlyArray<[RegExp, (what: string) => string]> = [
   [/^package manager write/, (what) => uiText(`installs packages, and their scripts run too: ${what}`, `安装软件包，其中的脚本也会运行：${what}`, `パッケージを導入し、そのスクリプトも実行されます：${what}`)],
   [/is on this machine or this private network$|^this address is on the local machine/, () => uiText("an address on this machine or in your own network", "地址在本机或内网", "このマシンまたは内部ネットワークのアドレスです")],
   [/^unreadable answer/, () => uiText("the check answered in a way alfa can't read", "检查的回答无法识别", "判定の回答を読み取れませんでした")],
+  // The reasons of env/git.ts
+  [/^alfa doesn't know the setting (\S+) /, (what) => uiText(`the repository has a git setting that alfa doesn't know: ${what}`, `仓库里有 alfa 不认识的 git 设置：${what}`, `リポジトリに alfa の知らない git 設定があります：${what}`)],
+  [/^next to another command git runs with your settings/, (what) => uiText(`git may start a program of this repository next to another command: ${what}`, `与其他命令同行时，git 可能启动这个仓库指定的程序：${what}`, `他のコマンドと並ぶと、git がこのリポジトリのプログラムを起動する可能性があります：${what}`)],
+  [/^(?:the repository is not an ordinary one|git finds no repository|alfa can't read the repository)/, () => uiText("this isn't an ordinary repository, so git may look elsewhere", "这不是普通的 git 仓库，git 可能读取别处的内容", "通常のリポジトリではないため、git が別の場所を参照する可能性があります")],
+  [/^git (?:takes too long|doesn't say|would show|shows more)|^a file was renamed in a merge|^it names a commit by/, () => uiText("alfa can't tell which files git would show", "alfa 无法确定 git 会显示哪些文件", "git がどのファイルを表示するか alfa には分かりません")],
+  // The reasons of permission/quiet.ts that are about a file
+  [/^(?:it would also search files, and )?(.+) may hold a secret$/, (what) => uiText(`may hold passwords or keys: ${what}`, `可能含有密码或密钥：${what}`, `パスワードや鍵を含む可能性があります：${what}`)],
+  [/^(?:it would also search files, and )?a rule of the user is about (.+)$/, (what) => uiText(`one of your rules is about this file: ${what}`, `你的规则涉及这个文件：${what}`, `あなたのルールの対象です：${what}`)],
+  [/^(.+) is a file that other programs run or trust$/, (what) => uiText(`other programs run or trust this file: ${what}`, `其他程序会运行或信任这个文件：${what}`, `他のプログラムが実行または信頼するファイルです：${what}`)],
   [/^plain http /, () => uiText("http without encryption: the page can be changed on its way here", "未加密的 http，内容可能在途中被改动", "暗号化されない http です。途中で改変される可能性があります")],
 ]
 
@@ -43,7 +52,7 @@ function unclear(): string {
 
 export function plainReason(reason: string): string {
   const entry = PLAIN.find(([known]) => known.test(reason))
-  return entry ? entry[1](reason.slice(reason.indexOf(": ") + 2)) : reason
+  return entry ? entry[1](entry[0].exec(reason)![1] ?? reason.slice(reason.indexOf(": ") + 2)) : reason
 }
 
 /** A refusal by a mode or a rule, whose text tells the model what to do next */
@@ -79,7 +88,7 @@ export function approvalReason(request: PromptRequest): string {
   )
   const found = findings(request)
   if (found.length) return found.join(uiText("; ", "；", "／"))
-  if (request.cause === "mode") return uiText("confirm mode asks about every step; this is not a warning", "confirm 模式下每一步都会询问，并不表示有风险", "confirm モードでは毎回確認します。警告ではありません")
+  if (request.cause === "mode") return uiText("confirm mode asks about every step", "confirm 模式下每一步都会询问", "confirm モードでは毎回確認します")
   if (request.cause === "structure") return unclear()
   switch (request.permission) {
     case "bash": return uiText("may change something", "可能会改动文件或系统", "ファイルやシステムを変更する可能性があります")

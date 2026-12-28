@@ -1,37 +1,22 @@
 /**
- * Persisting "don't ask again".
+ * Persisting "don't ask again". Until it did, `npm test` was approved anew every day, and whoever
+ * presses the same key ten times a day stops reading the box, which is more dangerous than a rule
+ * that is remembered. Three things keep it safe:
+ *   · per workspace: a `src/*` approved in one repository has nothing to do with another's
+ *   · only allows: the file has no action, so a hand edit can't produce anything else
+ *   · visible: `/permission` lists them, `/permission forget` clears them
  *
- * ── Why the first version deliberately didn't persist, and why it does now ──
- * The reason for not persisting was "forgetting on process exit is safer". Six months
- * in, the real effect of that was: in the same repo, `npm test` had to be re-approved
- * every day, and **after pressing the same y ten times a day, people stop reading the
- * box**. A confirmation box that has been trained into a reflex is far more dangerous
- * than a rule that is remembered.
- *
- * So it persists, but the cost is bought back with three things:
- *   ① Stored per workspace — paths in rules are **relative to the workspace** (see
- *      narrowAlways); mixed together, a `src/*` approved in repo A would take effect
- *      in repo B, and the two src dirs have nothing to do with each other
- *   ② Only allows are stored — the file has no action field, so hand-editing it can
- *      never produce a deny, nor turn an ask into anything else
- *   ③ Visible and deletable — `/permission` lists them, `/permission forget` clears
- *      them. A stored security decision that can't be looked up or revoked is worse
- *      than not storing it at all
- *
- * ── Why dataDir and not configDir ──
- * config.json is the kind of thing that "can go into a dotfiles repo, can be pasted to a
- * colleague" (see config.ts). This file isn't: it is this machine's history of decisions
- * about these particular directories, and carrying it around with you would only end up
- * allowing, on someone else's machine, commands they never looked at.
+ * In dataDir, because config.json may go into a dotfiles repository or to a colleague, and this is
+ * one machine's history of decisions about its folders.
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { ensureDirSync } from "../fs/dir.ts"
 import { dirname, join } from "node:path"
 import { dataDir } from "../util/xdg.ts"
-import { alwaysPattern, mayLast } from "./arity.ts"
+import { tooWide } from "./always.ts"
 import type { Rule, Ruleset } from "./rules.ts"
 
-/** One stored allow. action is always allow, so it isn't in the file — see header ②. */
+/** One stored allow. It has no action, because it can be nothing else */
 export interface ApprovalRecord {
   permission: string
   pattern: string
@@ -126,19 +111,10 @@ function isUsable(record: unknown): record is ApprovalRecord {
   if (value["permission"] === "*") return false
   if (typeof value["pattern"] !== "string" || value["pattern"].length === 0) return false
   if (typeof value["time"] !== "number" || !Number.isFinite(value["time"])) return false
-  return !tooBroad(value["permission"], value["pattern"])
-}
-
-/**
- * Versions before 0.20 saved "always" for `FOO=1 npm test` as `FOO=1 *`, for `python3 -c …` as
- * `python3 *` and for `cd dist; rm -rf old` as `rm *` next to the `cd *` they showed: every
- * command, any program. Such a record is asked for again. It is one that the same command
- * would no longer be saved as.
- */
-function tooBroad(permission: string, pattern: string): boolean {
-  if (permission !== "bash") return false
-  const tokens = pattern.replace(/ \*$/, "").split(" ")
-  return (pattern.endsWith(" *") && alwaysPattern(tokens) !== pattern) || !mayLast(tokens)
+  // Versions before 0.20 saved "always" for `FOO=1 npm test` as `FOO=1 *`, for `python3 -c …` as
+  // `python3 *` and for `cd dist; rm -rf old` as `rm *` next to the `cd *` they showed: every
+  // command, any program. Such a record is asked for again
+  return value["permission"] !== "bash" || !tooWide(value["pattern"])
 }
 
 function same(a: ApprovalRecord, b: ApprovalRecord): boolean {

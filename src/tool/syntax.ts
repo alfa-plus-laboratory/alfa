@@ -14,9 +14,8 @@
  * standard input, with an empty environment, and never by one that lies in the workspace.
  */
 import { spawn } from "node:child_process"
-import { existsSync } from "node:fs"
-import { basename, delimiter, extname, isAbsolute } from "node:path"
-import { within } from "../fs/guard.ts"
+import { basename, extname } from "node:path"
+import { installed, isPlaceholder } from "../env/installed.ts"
 
 export interface SyntaxProblem {
   /** 1-based */
@@ -133,9 +132,7 @@ async function shellProblem(text: string, root: string): Promise<SyntaxProblem |
 }
 
 async function parse(programs: string[], args: string[], text: string, root: string): Promise<{ code: number | null; stdout: string; stderr: string } | undefined> {
-  // Passed, because Bun.which otherwise reads the PATH this program was started with
-  const PATH = (process.env["PATH"] ?? "").split(delimiter).filter((dir) => isAbsolute(dir) && !within(dir, root)).join(delimiter)
-  const file = programs.map((name) => Bun.which(name, { PATH })).find((found) => found && !isPlaceholder(found))
+  const file = programs.map((name) => installed(name, root)).find((found) => found && !isPlaceholder(found))
   if (!file || process.platform === "win32") return undefined
   return new Promise((resolve) => {
     const child = spawn(file, args, { cwd: "/", env: { PATH: "/usr/bin:/bin" }, stdio: ["pipe", "pipe", "pipe"] })
@@ -149,11 +146,6 @@ async function parse(programs: string[], args: string[], text: string, root: str
     child.once("close", (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }) })
     child.stdin.end(text)
   })
-}
-
-/** On a Mac without the developer tools /usr/bin/python3 only opens a window that offers to install them */
-function isPlaceholder(file: string): boolean {
-  return process.platform === "darwin" && file.startsWith("/usr/bin/python") && !existsSync("/Library/Developer/CommandLineTools/usr/bin/python3") && !existsSync("/Applications/Xcode.app")
 }
 
 // ─────────────────────────────────────────────── JSON

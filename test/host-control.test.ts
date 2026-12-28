@@ -1,6 +1,6 @@
 /** What a host changes in a running session, and the work that runs beside its turns */
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync, rmdirSync } from "node:fs"
 import { join } from "node:path"
 import type { StubReply } from "./helpers/cli.ts"
 import { allow, asks, blocks, drive, hostOp, isTitle, lastText, opened, scripted, type DriverProcess, type Wire } from "./helpers/driver.ts"
@@ -326,17 +326,18 @@ test("a session given an endpoint uses that one alone, and its key is nowhere to
 })
 
 test("always allow is remembered for the workspace, beyond the session", async () => {
-  const { bench } = scripted((_body, turn) => turn % 2 === 0 ? { tools: [{ name: "bash", args: { command: `install -d d${turn}` } }] } : { text: "ok" })
+  const { bench } = scripted((_body, turn) => turn % 2 === 0 ? { tools: [{ name: "bash", args: { command: "install -d made" } }] } : { text: "ok" })
   const first = drive(bench)
   first.user("go")
   const request = await first.wait(asks)
   first.send(allow(request, { updatedPermissions: [request["request"].permission_suggestions.find((one: Wire) => one["destination"] === "localSettings")] }))
   await first.result()
   await first.end()
+  rmdirSync(join(bench.root, "made"))
   const second = drive(bench)
   second.user("go")
   await second.result()
   expect(second.lines.some(asks)).toBe(false)
-  expect(existsSync(join(bench.root, "d2"))).toBe(true)
+  expect(existsSync(join(bench.root, "made"))).toBe(true)
   await second.end()
 })

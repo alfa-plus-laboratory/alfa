@@ -294,6 +294,16 @@ describe("config file", () => {
     }
   })
 
+  test("★ rules under another name than \"permissions\" stop the start too: nobody would notice that they don't hold", () => {
+    for (const [wrong, why] of [[{ deny: ["Bash(rm *)"] }, /"deny" belongs into "permissions"/], [{ Allow: ["Bash(ls)"] }, /"allow"/], [{ permisions: { deny: ["Bash(rm *)"] } }, /"permisions" is not a setting/], [{ rules: { ask: [] } }, /called "permissions"/]] as const) {
+      writeFileSync(conf, JSON.stringify(wrong))
+      expect(() => loadConfig(conf)).toThrow(why)
+    }
+    // What a newer version has is still passed over
+    writeFileSync(conf, JSON.stringify({ something: { of: ["its own"] }, permissions: {} }))
+    expect(loadConfig(conf).permissions).toEqual({})
+  })
+
   test("the classifier's time limit is seconds in a sensible range", () => {
     writeFileSync(conf, JSON.stringify({ classifier: { timeout: 90 } }))
     expect(loadConfig(conf).classifier?.timeout).toBe(90)
@@ -316,6 +326,19 @@ describe("config file", () => {
     writeFileSync(path, JSON.stringify({ ...saved(), permission: "default" }))
     expect(renewPermissionMode(path)).toBe(false)
     expect(loadConfig(path).permission).toBe("default")
+  })
+
+  test("★ saving something else doesn't turn that default into acceptEdits behind its author's back", () => {
+    const path = join(dir, "config.json"), saved = () => JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+    writeFileSync(path, JSON.stringify({ permission: "default" }))
+    saveConfig({ ...loadConfig(path), model: "a/b" }, path)
+    expect(saved()).toEqual({ permission: "default", model: "a/b" })
+    // The start in the terminal is what renews it, and says so
+    expect(renewPermissionMode(path)).toBe(true)
+    // Another choice is written down as one
+    writeFileSync(path, JSON.stringify({ permission: "default" }))
+    saveConfig({ ...loadConfig(path), permission: "confirm" }, path)
+    expect(saved()).toEqual({ permission: "confirm", permissionModes: 2 })
   })
 
   test("the update leaves other modes alone, and a default written by hand after it", () => {

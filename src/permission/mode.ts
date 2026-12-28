@@ -53,15 +53,8 @@ interface ModeInfo {
 }
 
 /**
- * Display text for the modes.
- *
- * **Fetched fresh every time**, not made a module-level constant: the UI language can
- * be changed at runtime with /language, and a constant table frozen at import time
- * won't follow — a slip like that only surfaces on some line after the language
- * switch, and is hard to trace back to its cause.
- *
- * The mode names themselves are not translated: they are the
- * argument to `/permission <mode>`, and once translated the user couldn't type them.
+ * Display text for the modes. No constant, because /language can change it while alfa runs. The
+ * names aren't translated: the user types them behind `/permission`.
  */
 export function modeInfo(mode: PermissionMode): ModeInfo {
   switch (mode) {
@@ -101,6 +94,23 @@ export interface ModeChoice {
   mode: PermissionMode
   dontAsk: boolean
 }
+
+/** From the one that lets the least run. In plan nothing is changed at all */
+const LADDER: readonly PermissionMode[] = ["plan", "confirm", "default", "acceptEdits", "auto", "bypass"]
+
+/**
+ * May a message from another session set off work in this one? ★ Not from a session that may do
+ * less itself: what its user keeps it from doing it would have done here.
+ *
+ * @param from Its mode as `modeName` gives it, "" if it is not known
+ */
+export function maySetOff(from: string, to: ModeChoice): boolean {
+  const sender = parseMode(from)
+  return sender !== undefined && !sender.dontAsk && sender.mode !== "plan" && LADDER.indexOf(sender.mode) >= LADDER.indexOf(to.mode)
+}
+
+/** As `parseMode` takes it */
+export const modeName = ({ mode, dontAsk }: ModeChoice): string => (dontAsk ? "dontAsk" : mode)
 
 /** undefined = no such name */
 export function fromWireMode(name: string): ModeChoice | undefined {

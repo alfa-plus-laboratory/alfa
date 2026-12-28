@@ -11,8 +11,26 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { gzipSync } from "node:zlib"
+import { checkForUpdate } from "../src/update/check.ts"
 import { fetchBinary, type UpgradeEvent } from "../src/update/upgrade.ts"
 import { assetName, assetURL, currentPlatform, isNewer, latestRelease, VERSION } from "../src/update/release.ts"
+
+test("★ with ALFA_NO_UPDATE=1 nobody is asked", async () => {
+  const real = globalThis.fetch, before = process.env["ALFA_NO_UPDATE"], asked: string[] = []
+  globalThis.fetch = (async (url: unknown) => { asked.push(String(url)); throw new Error("offline") }) as unknown as typeof fetch
+  try {
+    process.env["ALFA_NO_UPDATE"] = "1"
+    expect(await checkForUpdate({ force: true })).toBeUndefined()
+    expect(asked).toEqual([])
+    delete process.env["ALFA_NO_UPDATE"]
+    await checkForUpdate({ force: true })
+    expect(asked.length).toBeGreaterThan(0)
+  } finally {
+    globalThis.fetch = real
+    if (before === undefined) delete process.env["ALFA_NO_UPDATE"]
+    else process.env["ALFA_NO_UPDATE"] = before
+  }
+})
 
 describe("platform", () => {
   test("the four recognized combinations", () => {
