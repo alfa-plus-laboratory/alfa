@@ -185,9 +185,11 @@ export function toLLMMessages(history: MessageWithParts[], options: ConvertOptio
     // See the note above loopStartIndex
     const thinking = sameModel && (options.keepReasoning === "all" || index > loopStart) && entry.info.timeCreated > stale
     const content = assistantContent(entry.parts, thinking, !!options.model && sameModel)
-    if (content.length === 0) {
+    if (content.every((part) => part.type === "reasoning")) {
       // Some providers 400 on an empty assistant message. Skip the whole thing —
       // its tool results must be skipped too, or they're orphan tool_results (also a 400).
+      // Thinking alone, from a reply that broke off or came to nothing, is no better:
+      // Claude refuses a message that ends with it, and elsewhere it leaves an empty text.
       continue
     }
 

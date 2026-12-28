@@ -391,6 +391,16 @@ describe("toLLMMessages", () => {
       expect(reasoningIn(messages, 3)).toBe(true)
     })
 
+    test("★ a reply of nothing but thinking is not sent, wherever it stands and whatever the model keeps", () => {
+      const only = assistantMessage("a1", [part("a1", { type: "reasoning", text: "hm", signature: "sig" })])
+      const history = [userMessage("u1", "go"), only, think("a2"), userMessage("u2", "on"), only]
+      for (const keepReasoning of ["all", undefined] as const) {
+        const messages = toLLMMessages(history, { keepReasoning })
+        expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "user"])
+        expect(messages[1]!.content.at(-1)).toMatchObject({ type: "text", text: "said-a2" })
+      }
+    })
+
     test("doesn't break when the last message is user (the moment before replying)", () => {
       const messages = toLLMMessages([userMessage("u1", "go"), think("a1"), userMessage("u2", "wait")])
       expect(reasoningIn(messages, 1)).toBe(false)

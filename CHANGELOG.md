@@ -41,6 +41,8 @@ Hosted models
   of 1M tokens. A Claude released later gets the same.
 - A request the provider refuses, and a reply that breaks off, are errors with a reason. They
   looked like a finished answer before.
+- A reply that broke off while the model was still thinking no longer spoils the requests
+  after it.
 
 Long work
 
