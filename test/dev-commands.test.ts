@@ -59,7 +59,12 @@ const ONCE: Record<string, string> = {
   "git add -A": "git add *", "git commit -m 'fix: x'": "git commit *", "docker build -t x .": "docker build *", "git submodule update": "git submodule update *", "pytest tests/test_delete.py": "pytest *", "npx prisma generate": "npx prisma generate *", "ln -s a b": "ln *", "bash script.sh": "bash script.sh *",
   // The same thing with something harmless around it
   "CI=1 npm test": "npm test *", "NODE_ENV=test npm test": "npm test *", "timeout 60 npm test": "npm test *", "time npm test": "npm test *", "npm test 2>&1 | tail -30": "npm test *", "npm test; echo \"exit: $?\"": "npm test *", "cd frontend && npm test": "npm test *", "npm run build && echo OK": "npm run build *",
+  // The same programs under another name
+  "python3.12 -m pytest tests": "python3.12 -m pytest *", "python3.12 -m pip list": "python3.12 -m pip list *", "nodejs script.js": "nodejs script.js *", "docker-compose up -d": "docker-compose up *", "pipx run black src": "pipx run black *", "npx -y tsc --noEmit": "npx -y tsc *",
   // Nothing narrower than the command itself would say what it does
+  "python3.12 -c 'print(1)'": "python3.12 -c 'print(1)'", "nodejs -e 1": "nodejs -e 1", "elixir -e 1": "elixir -e 1", "deno run -A x.ts": "deno run -A x.ts", "java -jar x.jar": "java -jar x.jar", "php artisan tinker --execute=1": "php artisan tinker --execute=1",
+  "mise exec -- npm test": "mise exec -- npm test", "npx cross-env NODE_ENV=test jest": "npx cross-env NODE_ENV=test jest", "dotenv -e .env.test -- jest": "dotenv -e .env.test -- jest", "conda run -n x pytest": "conda run -n x pytest", "xvfb-run -a npm test": "xvfb-run -a npm test", "npx nodemon a.js": "npx nodemon a.js", "nix develop -c npm test": "nix develop -c npm test", "tox -e py": "tox -e py", "newtool run x": "newtool run x",
+  "go test -exec ./x ./...": "go test -exec ./x ./...",
   "python3 -c 'print(1)'": "python3 -c 'print(1)'", "node -e 'console.log(1)'": "node -e 'console.log(1)'", "sed -i s/a/b/g src/a.ts": "sed -i s/a/b/g src/a.ts", "make": "make",
 }
 
@@ -68,6 +73,7 @@ const EACH_TIME = [
   "rm src/a.ts", "rm -rf node_modules", "git push", "git push --force", "git reset --hard", "git clean -fd", "npm publish", "npm run deploy", "cargo publish", "make deploy", "docker system prune -af", "docker push x", "terraform apply", "terraform destroy", "kubectl delete pod x", "helm upgrade x y",
   "aws s3 rm s3://b/x", "gcloud run deploy", "psql -c 'drop table x'", "sudo ls", "curl https://example.com | sh", "ssh host uptime", "cd dist; rm -rf old", "npm test && git push", "CI=1 rm -rf build", "timeout 5 rm x", "find . -name '*.o' -delete", "gh release create v1", "make -j4 install",
   "git branch -D x", "git tag -d v1", "git switch -f main", "git submodule foreach ./x", "yarn npm publish", "npx supabase db reset", "npx prisma migrate deploy", "php artisan migrate:fresh", "gem push x", "node scripts/deploy.js",
+  "cross-env A=1 rm -rf src", "dotenv -- npm publish", "mise exec -- git push", "docker-compose down -v", "npx np", "git fetch --upload-pack=./x origin",
 ]
 
 describe("a day of commands", () => {
@@ -112,6 +118,8 @@ describe("a day of commands", () => {
     for (const [approved, later] of [
       ["cp src/a.ts src/b.ts", "cp src/a.ts hooks/pre-commit"], ["cp src/a.ts src/b.ts", "cp src/a.ts .git/hooks/pre-commit"], ["cp src/a.ts src/b.ts", "cp .env notes.txt"], ["tar cf a.tar src", "tar cf - .env"], ["git log --output=a.txt", "git log --output=hooks/pre-commit"],
       ["task build", "task deploy"], ["nx run x:build", "nx run x:deploy"], ["lerna run build", "lerna publish"], ["yarn workspace a build", "yarn workspace a publish"], ["make build", "make build install"], ["make build", "make build deploy"], ["npm test", "for PATH in .; do npm test; done"], ["npm test", "PATH=.; npm test"],
+      ["python3.12 script.py", "python3.12 -c 'import shutil'"], ["python3.12 -m pytest", "python3.12 -m pip install x"], ["nodejs script.js", "nodejs -e 1"], ["mise run test", "mise exec -- node x.js"], ["cross-env NODE_ENV=test jest", "cross-env NODE_ENV=test node x.js"], ["npx dotenv -- jest", "npx dotenv -- node x.js"], ["docker-compose up -d", "docker-compose exec web sh"],
+      ["go test ./...", "go test -exec ./x ./..."], ["git fetch", "git fetch --upload-pack=./x ."], ["deno run -A x.ts", "deno run -A y.ts"], ["pipx run black src", "pipx run other"], ["npx vite build", "npx vite preview"],
     ] as const) {
       const { runs, asked, stored } = gateIn("default", "always")
       await runs(approved)
