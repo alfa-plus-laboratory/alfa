@@ -5680,7 +5680,10 @@ cache from there on.
 
 What stands in for the folded part holds the user's own words, the project notes, the first
 look at the repository, the unfinished plan and the next step. The summary says what was
-done; what the user wants is never a paraphrase. A second refusal ends the turn as
+done; what the user wants is never a paraphrase. Of what was typed in the running turn, the
+request in force and the last line have the most room: the one typed after the last stop,
+because people stop alfa to write the same thing again in a better form. The stopped one stays
+in what is left, since the line behind a stop may also be only "use tabs". A second refusal ends the turn as
 `context-too-small` instead of trying for ever.
 
 ### Bad replies have a limit and a name
@@ -5781,6 +5784,14 @@ side. The ids of the lines are derived from the stored parts, so stream and tran
 without storing anything new. A driven session writes no global configuration. An "always"
 given there is kept for the folder like one given in the terminal: the button says so.
 
+A background command that ends wakes the session at once only if nobody has spoken since it was
+started. Each wake-up reads the whole history again, so otherwise the news waits a few seconds
+for a message to go along with, and longer while one is being typed.
+
+What a server of the user's own says about itself (its window, whether it takes images) is
+never written down as a choice of the user: started another way, it would be believed over
+the server. `configure` stores what the caller passed, and not a window above the server's.
+
 `alfa host <op>` is everything outside a session. A key goes in and never comes out; an address
 that changes loses its key, so a stored key can't be sent to another server by editing a field.
 
@@ -5791,6 +5802,9 @@ needs what happened, in their language, once. They were one string, so a card ex
 permission system and a refusal printed the instructions to the model. Now the model's sentence
 is the stored one, `cli/reasons.ts` has the person's version of it, and nothing decides by
 reading either back: kinds of errors and a subagent's report are fields.
+
+The person may sit in front of another program. `env/reader.ts` knows who reads, and a text
+names a slash command only where one can be typed.
 
 `-p` in a pipe can't take back what it wrote, and whether a text is the answer shows only behind
 it. So a pipe gets the answer in one piece when the run is over. First only 400 characters

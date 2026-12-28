@@ -33,7 +33,9 @@ doesn't: give it `XDG_DATA_HOME` and `XDG_CONFIG_HOME`, or it uses your real ses
 
 Run `typecheck` and `test` before opening a pull request. There is no linter; please
 don't add one in the same change. CI also runs these on macOS, and on Linux it runs a few
-grep-based architecture guards (`.github/workflows/ci.yml` explains each one).
+grep-based architecture guards (`.github/workflows/ci.yml` explains each one). Tests that need
+ripgrep, zsh or a bubblewrap that works skip themselves where one is missing. The Linux runner
+has all three.
 
 ## Where the reasons are
 
@@ -74,7 +76,8 @@ test is doing its job.
 
 ## Commits and pull requests
 
-Commit messages are in English and start with `feat:`, `fix:`, `docs:` or `release:`.
+Commit messages are in English and start with `feat:`, `fix:`, `docs:`, `test:`,
+`refactor:` or `release:`.
 The subject says what changed and why. A change users will notice also gets a line in
 [CHANGELOG.md](CHANGELOG.md).
 

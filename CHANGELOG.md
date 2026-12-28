@@ -28,15 +28,17 @@ Local models
 - While the server reads a long prompt, the running line shows how far it is. A server that
   is still loading its model is waited for, one that isn't there is an error within seconds.
 - A tool call with a wrong name or a number written as text is put right and run. The same
-  call again and again, an empty reply, a call written as text, an answer cut off half-way:
-  alfa tells the model, and after a few tries ends the turn and says why. Commands are
-  always run; only the same result many times in a row ends the turn, so waiting for a
-  build is fine.
+  call again and again, a call that is never valid, an empty reply, a call written as text, an
+  answer cut off half-way: alfa tells the model, and after a few tries ends the turn and says
+  why. Commands are always run; only the same result many times in a row ends the turn, so
+  waiting for a build is fine.
+- alfa also asks whether the server takes images. One that doesn't gets a note in place of an
+  image; before, every later message of that session failed.
 
 Hosted models
 
-- Claude and GPT models get back what they thought before each tool call. Current Claude
-  models return it without readable text, and alfa dropped it as empty.
+- Claude and GPT models keep what they thought from one tool call to the next. With current
+  Claude models it was lost.
 - Claude Opus 5.6, Sonnet 5.6 and 5.5, Haiku 5.5 and Fable 5.2 are known with their window
   of 1M tokens. A Claude released later gets the same.
 - A request the provider refuses, and a reply that breaks off, are errors with a reason. They
@@ -48,8 +50,9 @@ Long work
 
 - Room is made whenever a request would not fit, also in the middle of a turn, with `-p`, in
   a pipe and in subagents. Old tool results go first; only then is the older part
-  summarised. Your own words, the plan and the project notes stay.
-- The model can read back what a summary left out.
+  summarised. The request being worked on stays as you wrote it (a very long one is cut in the
+  middle), and so do the plan and the project notes.
+- The model can look up what a summary left out.
 - No single tool result fills the window any more. The rest of a long one is in a file that
   the model can search.
 
@@ -62,9 +65,9 @@ Undo
 Permissions
 
 - **`default` asks before edits now**, and before every command that does more than look.
-  What it was before is the new mode `acceptEdits`: edits in the workspace run, commands ask.
-  If `default` was your saved mode, alfa switches you to `acceptEdits` at the first start and
-  says so.
+  What it was before is the new mode `acceptEdits`: edits in the workspace run, `mkdir`,
+  `touch`, `cp` and `mv` there included, other commands ask. If `default` was your saved mode,
+  alfa switches you to `acceptEdits` at the first start and says so.
 - Tests and builds ask once, whatever they are written in, and "always" remembers them.
   Before, `npm test` ran without a question and `./gradlew test` asked every time.
 - New modes: `acceptEdits`, `plan` and `bypass`. In `plan` nothing changes until you approve
@@ -98,8 +101,9 @@ Tools
   once about a syntax error that wasn't there before.
 - A command returns when it ends, even if it leaves a server running. That server becomes a
   background job you can read and stop. The result has the exit code of every part of a pipe.
-- When a background command ends, the model hears of it and can go on or tell you. Closing
-  the terminal window ends background commands; a run under nohup stays.
+- When a background command ends, the model hears of it and can go on or tell you. If you
+  have gone on to something else, it hears of it with your next message, or after a few
+  seconds. Closing the terminal window ends background commands; a run under nohup stays.
 - Searching a large repository no longer freezes the program. ripgrep is used when it is
   installed. grep says when it searched no file at all, takes `*.ts,*.tsx` and `!*.md` as a
   filter and searches a folder that git ignores when it is asked for that folder. glob finds
@@ -119,19 +123,17 @@ MCP and skills
   in it as long as they fit. The others are behind `more_tools`.
 - `/<skill-name>` runs one of your skills. New built-in skill: `alfa-sandbox`. A skill's
   description may go over several lines.
-- A project in a folder called secret-something keeps its `AGENTS.md`, and a skill or a note
-  may have such a name too.
 
 For scripts and other programs
 
-- **`-p` prints only the answer on stdout**, while the model writes it. Tool lines and notices
-  go to stderr. What was written stays when you interrupt it. The exit code is not 0 when the
-  turn failed, was interrupted, ran into a limit or gave no answer.
+- **`-p` writes only the final answer to stdout.** In a pipe or a file it comes in one piece at
+  the end; what the model says on the way, tool lines and notices go to stderr. A run you stop
+  writes the answer as far as it had come. The exit code is not 0 when the turn failed, was
+  interrupted, ran into a limit or gave no answer.
 - Text piped into `alfa -p "…"` is added to the prompt.
 - `--input-format stream-json --output-format stream-json` drives a whole session over stdin
   and stdout, in the format of Claude Code. `alfa host <op>` looks after servers and stored
-  sessions, `alfa host transcript_image` returns an image that a page of the history left
-  out. See `docs/host.md`.
+  sessions. See `docs/host.md`.
 - New options: `--output-format json`, `--session-id`, `--resume <id>`, `--fork-session`,
   `--append-system-prompt`, `--max-turns`, `--trust`, `--endpoint-stdin`,
   `--permission-mode`. An option or a word alfa doesn't know is an error now, and so is
@@ -140,14 +142,15 @@ For scripts and other programs
 
 Security
 
-- Shell commands are read by a real parser, so what asks, what is refused and what counts as
-  harmless follows what the shell will run.
+- Only plain commands that look at something run without a question or a check: known programs
+  with options alfa knows, joined by `|`, `&&` or `;`. Loops, substitutions, `awk`,
+  `find -exec` and package managers are never among them, and those that are see no keys from
+  your environment.
 - "Always" for a command covers what the card showed and no more. Saved approvals that
   reached further are dropped, so alfa may ask again once.
 - git that only looks starts no program a repository's configuration names, and alfa runs git
   in a folder only after you trusted it. Project instructions, skills and notes that are links
   to files elsewhere are not loaded.
-- What zsh reads differently from bash is taken into account.
 - The approval of a project's MCP server belongs to its exact definition, and `/mcp` shows
   the variables it is started with. If the repository changes it, alfa asks again. **Servers
   you trusted before ask once more.**
@@ -161,15 +164,15 @@ Security
 
 Also
 
-- The program loads in about 40 ms instead of 190 and uses less memory. Downloads are less
-  than half the size.
+- The program starts faster (on Linux about 40 ms instead of 190) and uses less memory.
+  Downloads are about half the size.
 - The status line shows the tokens this session has spent. `/think` and `/effort` are one
   setting now: `/think off` holds until you choose an effort again, and the line shows either
   at once.
 - An answer to a question may begin with a digit. A digit only moves the cursor; Enter
   chooses.
 - The first setup knows llama.cpp, Ollama, LM Studio and vLLM by name, needs no key for a
-  server of your own, and Esc goes back a step.
+  server of your own, and Esc goes back to its beginning.
 - `/help` lists every command. Chinese and Japanese texts were gone through, and menus and
   notices keep their shape on a narrow screen.
 - `/view` is gone. `--plain` and `--no-mouse` are accepted and do nothing.
