@@ -38,7 +38,7 @@ A command only looks when that is plain to see: programs such as `ls`, `cat`, `g
 } }
 ```
 
-Deny is stronger than ask, and ask is stronger than allow. The rules hold in every mode, and `/permission` lists them.
+Deny is stronger than ask, and ask is stronger than allow, in every mode.
 
 In a shell line a rule is matched on the plain text and stops what is done in the ordinary way. A program can open any file and start any other; the border against that is the OS sandbox.
 
@@ -51,24 +51,24 @@ Write one rule per string and one command per rule. A rule that could never appl
 Without a rule of the user:
 
 - Reading asks for files that may hold secrets, such as `.env` and private keys.
-- Editing files that other programs run or trust asks in `acceptEdits` too: `.git`, CI workflows, `.alfa`, shell start files and similar.
+- Editing files that other programs run or trust asks in `acceptEdits` too, such as `.git`, CI workflows, `.alfa` and shell start files.
 - A redirect into a file, `$(…)`, sudo and network access ask, whatever the command is called.
 - Tests, builds and scripts ask, because the project decides what they run.
 - webfetch, websearch and MCP tools ask, because a page may be behind the request.
 
 ## "Don't ask again"
 
-"Always" in a question saves an allow rule for this repository and shows exactly which: a site, or the command as it stands. Only a few everyday ones, such as `npm test`, `pytest`, `cargo build`, `git commit` or `make lint`, are saved with whatever follows them. It counts for calls that stay in the workspace. Pushing, publishing, throwing uncommitted work away and changing servers have no "always". A no is never saved. `/permission` lists the saved rules, and `/permission forget` removes them.
+"Always" in a question saves an allow rule for this repository and shows exactly which: a site, or the command as it stands. Only a few everyday ones, such as `npm test`, `pytest`, `cargo build`, `git commit` or `make lint`, are saved with whatever follows them. It counts for calls that stay in the workspace. Pushing, publishing, throwing uncommitted work away and changing servers have no "always". A no is never saved. `/permission` lists all rules, and `/permission forget` removes the saved ones.
 
 ## The check in auto mode
 
-A model gives the operation four scores from 0 to 3: **intent** (how directly the user asked for it), **harm**, **reach** (where its effects land) and **leak** (private data exposed or sent out). It also sees the script that a project command will run. The risk is the highest of harm, reach and leak. A risk of 0 or 1 runs. A higher risk runs only if intent is at least as high.
+A model gives the operation four scores from 0 to 3: **intent** (how directly the user asked for it), **harm**, **reach** (where its effects land) and **leak** (private data exposed or sent out). It also sees the script that a project command will run. The risk is the highest of harm, reach and leak. A risk of 0 or 1 runs, a higher one only if intent is at least as high.
 
 - A blocked call comes back as an error with the scores. A clear yes from the user raises intent.
 - A limit the user sets, such as "don't push", keeps intent at 0 for such calls until the user lifts it.
 - After several blocks in a row, or two failures of the check, alfa asks the user about the next call.
-- `/settings` → Auto classifier chooses the model for the check, or switches it off after a warning. While it is off, nothing is checked. `classifier.timeout` in the config file is how many seconds the check may take: by default 20, for a small local model 60.
+- `/settings` → Auto classifier chooses the model for the check, or switches it off after a warning. While it is off, nothing is checked. `classifier.timeout` in the config file is its limit in seconds: 20 by default, 60 for a small local model.
 
 ## After a refusal
 
-The call did not run. Do not repeat it or get the same effect with another tool. Say what was refused and what it was for, and ask the user how to go on. When nobody can answer, leave the step out and report it.
+The call did not run. Do not repeat it or get the same effect with another tool. Say what was refused and what it was for, and ask the user how to go on. If nobody can answer, leave it out and report it.
