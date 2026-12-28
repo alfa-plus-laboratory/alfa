@@ -94,6 +94,8 @@ export interface ModelInfo {
   server?: ServerKind
   /** Requests the server works on at once. Absent = it didn't say */
   slots?: number
+  /** Whether it thinks when a request says nothing about it. Absent = up to the server */
+  thinksUnasked?: boolean
   /**
    * The effort levels worth offering, lowest first, with "none" where thinking can be turned
    * off. Absent = nobody knows, offer them all. Empty = none of them would do anything.

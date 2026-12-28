@@ -1244,7 +1244,7 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
           setClassifierEnabled: on => deps.models.setClassifierEnabled(on),
           models: () => deps.models.choices(),
           setLimit: limit => deps.models.setLimit(limit),
-          state: () => ({ sandbox: deps.access.sandboxEnabled, limit: deps.models.limit(), model: deps.spec(), classifier: deps.models.classifier(), classifierOff: !deps.models.classifierEnabled(), permission: deps.gate.permissionMode, trust: deps.trust.state(), interface: deps.language.interface, reply: deps.language.reply, check: deps.check.enabled(), thinking: deps.thinking(), effort: deps.effort(), agentflow: deps.agentflow(), autoCompact: deps.autoCompact(), theme: currentTheme(), toolOutput, animation, reasoning: reasoningDisplay }),
+          state: () => ({ sandbox: deps.access.sandboxEnabled, limit: deps.models.limit(), model: deps.spec(), classifier: deps.models.classifier(), classifierOff: !deps.models.classifierEnabled(), permission: deps.gate.permissionMode, trust: deps.trust.state(), interface: deps.language.interface, reply: deps.language.reply, check: deps.check.enabled(), thinking: deps.thinking() ?? deps.models.thinksUnasked(), effort: deps.effort(), agentflow: deps.agentflow(), autoCompact: deps.autoCompact(), theme: currentTheme(), toolOutput, animation, reasoning: reasoningDisplay }),
           appearance: (key, value) => {
             const config = loadConfig()
             config.appearance = { ...config.appearance, [key]: value }
@@ -1306,7 +1306,7 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
     return deps.asCommand(() => slashCommand(text, deps, done).catch((error): SlashOutcome => {
       deps.reply(describe(error))
       return true
-    }))
+    })).finally(() => shell.paint())
   }
 
   /**

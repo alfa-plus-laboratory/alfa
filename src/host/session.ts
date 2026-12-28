@@ -50,7 +50,7 @@ import { chooseProfile, parseModelRef, resolveTypedModel, type LLMRegistry } fro
 import { streamWithRetry } from "../llm/retry.ts"
 import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import { stream } from "../llm/stream.ts"
-import { NoCredentialsError, UnknownModelError, type LLMRequest, type ModelInfo, type ModelProfile, type ModelRef, type ReasoningEffort } from "../llm/types.ts"
+import { NoCredentialsError, UnknownModelError, type LLMRequest, type ModelInfo, type ModelProfile, type ModelRef, type EffortLevel, type ReasoningEffort } from "../llm/types.ts"
 import { observeUsage, type UsageRecord } from "../llm/usage.ts"
 import { loadMcpConfig, type McpServerConfig } from "../mcp/config.ts"
 import { McpManager, MCP_SERVER_PERMISSION, serverApproval } from "../mcp/manager.ts"
@@ -161,19 +161,27 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   }
   setInterfaceLanguage(language.interface)
   /**
-   * Extended thinking. **Mutable** — `/think` changes it on the spot, effective next turn.
+   * Thinking and how hard, read live by every request. undefined = send nothing: never
+   * chosen is not the same as off, and a model that thinks on its own goes on doing so.
    *
-   * The option is only this run's initial value; without it, the one stored in config.
+   * ★ One setting with two handles, `/think` and `/effort`: "none" is thinking off, and a
+   *   level is a wish to think. The one touched last wins. Kept apart, they contradicted each
+   *   other, and the screen showed a level that no request had.
    */
-  // Never chosen is not the same as off: a model that thinks on its own goes on doing so
   let thinking = options.thinking ?? config.thinking
-  /**
-   * Reasoning effort. **Mutable** — `/effort` changes it, effective from the next request.
-   * undefined = send nothing (each provider's default). Same precedence as thinking: the
-   * option for this run, otherwise what config remembers; null overrides a remembered
-   * level for one run without forgetting it.
-   */
-  let effort: ReasoningEffort | undefined = options.effort === null ? undefined : options.effort ?? config.effort
+  let effort: EffortLevel | undefined
+  const chooseEffort = (value: ReasoningEffort | undefined): void => {
+    if (value === "none") thinking = false
+    else {
+      effort = value
+      if (thinking === false) thinking = undefined
+    }
+  }
+  if (config.effort === "none") thinking = options.thinking ?? false
+  else effort = config.effort
+  // For this run, over what config remembers; null = the model's default
+  if (options.effort !== undefined) chooseEffort(options.effort ?? undefined)
+  const currentEffort = (): ReasoningEffort | undefined => thinking === false ? "none" : effort
   /** Self-compact when nearly full. **On by default** — see autoCompact in config.ts */
   let autoCompact = config.autoCompact !== false
   /**
@@ -921,7 +929,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     openingLines: (info = model.info, all) => openingLines(sessionState(true), all ? "full" : profileOf(info)),
     resolveModel: resolveSubagentModel,
     // Read live, like model: a subagent started after /effort follows the new level
-    effort: () => effort,
+    effort: currentEffort,
     language: () => language.reply,
     makeToolContext: (job, call) => makeToolContext(job.sessionID, call, { subagent: job.id }),
     memory: projectMemory,
@@ -1827,15 +1835,15 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       if (mode !== "plan") save(() => rememberPermission(mode))
       gate.setMode(mode, options)
     },
-    thinking: () => thinking === true,
+    thinking: () => thinking,
     setThinking: (value) => {
       thinking = value
       save(() => rememberThinking(value))
     },
-    effort: () => effort,
+    effort: currentEffort,
     setEffort: (value) => {
-      effort = value
-      save(() => rememberEffort(value))
+      chooseEffort(value)
+      save(() => { rememberEffort(effort); rememberThinking(thinking) })
     },
     autoCompact: () => autoCompact,
     setAutoCompact: (value) => {
@@ -1907,6 +1915,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       reload: () => { if (persist) config = loadConfig(); registry = capped(buildRegistry({ config, auth: auth() })); view.modelsChanged?.(registry.catalog()); model = { ...model, info: registry.resolve(model.spec).info }; meter.retarget(model.info); remeasure(); void refreshModel() },
       choices: () => registry.catalog(),
       supportsThinking: () => model.info.supportsThinking,
+      thinksUnasked: () => model.info.thinksUnasked,
       // The only reason it can't be remembered. The environment variable overrides config
       // at startup (see defaultModelSpec in llm/setup.ts) — quietly writing a config that
       // won't stick means the next start mysteriously switches back

@@ -279,6 +279,7 @@ export function anthropicProvider(
           ...window,
           profile: chooseProfile(options.models?.[modelID]?.profile, { local: false, context: limit.context }),
           supportsThinking: true,
+          thinksUnasked: generation.thinking === "always",
           promptTemplate: official || CLAUDE_NAME.test(modelID) ? "anthropic" : "default",
           // ★ This field describes the convention **as it reaches us**, not the raw
           //   Anthropic API's.

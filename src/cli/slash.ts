@@ -431,7 +431,7 @@ function clearCommand(deps: InteractiveDeps): void {
  */
 function thinkCommand(arg: string, deps: InteractiveDeps): void {
   let next: boolean
-  if (arg.length === 0) next = !deps.thinking()
+  if (arg.length === 0) next = !(deps.thinking() ?? deps.models.thinksUnasked())
   else if (arg === "on") next = true
   else if (arg === "off") next = false
   else {
@@ -440,7 +440,8 @@ function thinkCommand(arg: string, deps: InteractiveDeps): void {
   }
   deps.setThinking(next)
   const line = theme.dim("  ") + theme.bold(next ? t.thinkingOn : t.thinkingOff)
-  deps.reply(`${line}\n${theme.dim(`  ${next ? t.thinkingHint : t.thinkingRemembered}`)}`)
+  const hint = next && !deps.models.supportsThinking() ? theme.yellow(`  ${t.modelNoThinking(deps.spec())}`) : theme.dim(`  ${next ? t.thinkingHint : t.thinkingRemembered}`)
+  deps.reply(`${line}\n${hint}`)
 }
 
 /**

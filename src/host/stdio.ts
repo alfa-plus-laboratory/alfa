@@ -519,7 +519,7 @@ export class Driver {
       if (!known) throw new Error(`Unknown effort level "${String(level)}".`)
       const { session } = this.options
       if (this.host) setEffort(this.host, level ?? undefined)
-      else Object.assign(session, { effort: level ?? null, ...(level === "none" ? { thinking: false } : {}) })
+      else session.effort = level ?? null
     }
     const permissions = asRecord(settings["permissions"])
     if (["ask", "allow", "deny"].some((key) => Array.isArray(permissions[key]))) {
@@ -941,11 +941,10 @@ export class Driver {
 
 // ─────────────────────────────────────────────── Helpers
 
-/** "none" turns thinking off; a level is a wish to think that hard; nothing = the default */
+/** Some models take a level as a wish to think, others have to be told */
 function setEffort(host: HostSession, level: ReasoningEffort | undefined): void {
   host.setEffort(level)
-  if (level === "none") host.setThinking(false)
-  else if (level && host.models.supportsThinking()) host.setThinking(true)
+  if (level && level !== "none" && host.models.supportsThinking()) host.setThinking(true)
 }
 
 export function contextUsage(host: HostSession): Json {

@@ -35,9 +35,9 @@ export interface SettingsState {
   interface: string
   reply: string
   check: boolean
-  thinking: boolean
-  /** Absent = the provider's default */
-  effort?: string
+  /** Absent = the model's default */
+  thinking?: boolean | undefined
+  effort?: string | undefined
   agentflow: number | false
   autoCompact: boolean
   theme: ThemeName
@@ -86,7 +86,7 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
         { value: "toolOutput", label: tr("Tool output", "工具输出", "ツール出力"), current: s.toolOutput, description: tr("Compact shows a preview; expanded prints full output.", "精简显示输出摘要；展开显示完整输出。", "要約または完全な出力を表示。") },
         { value: "animation", label: tr("Animation", "动画", "アニメーション"), current: s.animation, description: tr("The moving alfa mark and turn clock while it works. Off keeps the line still.", "运行时会动的 alfa 标志和回合计时。关闭后运行行保持静止。", "実行中に動く alfa マークと経過時間。オフで静止表示。") },
         { value: "reasoning", label: tr("Thinking display", "思考显示", "思考の表示"), current: s.reasoning, description: tr("Preview shows the live tail and a receipt; full streams it into the transcript.", "预览显示实时尾巴和一行回执；全文写进对话记录。", "プレビューは末尾と記録1行、全文は記録に流します。") },
-        { value: "thinking", label: tr("Thinking", "扩展思考", "思考"), current: enabled(s.thinking) },
+        { value: "thinking", label: tr("Thinking", "扩展思考", "思考"), current: s.thinking === undefined ? tr("Model's default", "模型默认", "モデルの既定") : enabled(s.thinking) },
         { value: "effort", label: tr("Reasoning effort", "推理强度", "推論の深さ"), current: s.effort ?? tr("Provider default", "厂商默认", "プロバイダー既定"), description: tr("How hard the model thinks. Subagents follow it unless their task says otherwise.", "模型思考的深度。子代理默认跟随，除非任务另行指定。", "モデルが考える深さ。サブエージェントもタスクで指定がなければこれに従います。") },
         { value: "permission", label: tr("Permissions", "权限模式", "権限モード"), current: s.permission },
         { value: "classifier", label: tr("Auto classifier", "auto 分类器", "auto 分類器"), current: s.classifierOff ? tr("Off", "关闭", "オフ") : s.classifier ?? tr("Same as model", "同主模型", "モデルと同じ"), description: tr("The model that scores risky operations in auto mode, or off.", "auto 模式下给有风险的操作打分的模型，也可以关闭。", "auto モードで危険な操作を採点するモデル。オフにもできます。") },
@@ -152,7 +152,7 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
       } else {
         const menus: Record<string, { title: string; items: Choice[]; current?: string; command: string }> = {
           sandbox: { title: tr("OS sandbox (experimental)", "沙盒（功能不完整）", "OS サンドボックス（実験的機能）"), items: onOff(), current: s.sandbox ? "on" : "off", command: "/sandbox" },
-          thinking: { title: tr("Thinking", "扩展思考", "思考"), items: onOff(), current: s.thinking ? "on" : "off", command: "/think" },
+          thinking: { title: tr("Thinking", "扩展思考", "思考"), items: onOff(), current: s.thinking === false ? "off" : "on", command: "/think" },
           effort: { title: tr("Reasoning effort", "推理强度", "推論の深さ"), items: [entry("default", tr("Provider default", "厂商默认", "プロバイダー既定"), tr("Send nothing; each model uses its provider's default.", "不发送，各模型使用厂商默认值。", "何も送らず、各モデルはプロバイダーの既定値を使います。")), ...["none", "low", "medium", "high", "xhigh", "max"].map(level => entry(level, level))], current: s.effort ?? "default", command: "/effort" },
           permission: { title: tr("Permissions", "权限模式", "権限"), items: [entry("confirm", "confirm", tr("Ask before each operation", "每次操作都询问", "操作ごとに確認")), entry("default", "default", tr("Follow the permission rules", "遵循权限规则", "権限ルールに従う")), entry("acceptEdits", "acceptEdits", modeInfo("acceptEdits").hint), entry("plan", "plan", modeInfo("plan").hint), entry("auto", "auto", tr("Work automatically; major risks are blocked", "自动工作；重大风险会被拦截", "自動で作業し、重大リスクはブロック")), entry("bypass", "bypass", modeInfo("bypass").hint)], current: s.permission, command: "/permission" },
           trust: { title: tr("Project trust", "项目信任", "プロジェクトの信頼"), items: [...onOff(), entry("check", tr("Review project instructions", "审查项目说明", "プロジェクト指示を確認"))], current: s.trust === "trusted" ? "on" : "off", command: "/trust" },

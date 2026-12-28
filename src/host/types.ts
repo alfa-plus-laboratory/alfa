@@ -323,11 +323,11 @@ export interface HostSession {
    * nothing has changed.
    */
   setPermissions(rules: PermissionRules): void
-  /** Is extended thinking on right now. Read by `/think` */
-  thinking(): boolean
+  /** What the next request says about extended thinking; undefined = nothing, the model decides */
+  thinking(): boolean | undefined
   /** Toggle extended thinking and remember it. Effective next turn — no restart needed */
   setThinking(value: boolean): void
-  /** Reasoning effort; undefined = provider default. Read and written by `/effort` */
+  /** Reasoning effort; undefined = the model's default, "none" exactly when thinking is off */
   effort(): ReasoningEffort | undefined
   setEffort(value: ReasoningEffort | undefined): void
   /**
@@ -363,6 +363,8 @@ export interface HostSession {
      * while /think is on must be called out on the spot
      */
     supportsThinking(): boolean
+    /** Whether the model thinks when nothing was chosen. undefined = nobody knows */
+    thinksUnasked(): boolean | undefined
     /**
      * The reason it can't be saved (the environment variable overrides config at
      * startup). undefined if it can be saved

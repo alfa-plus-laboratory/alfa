@@ -47,8 +47,9 @@ export interface FooterInput {
   speed?: { rate: number; estimated: boolean }
   /** Tokens this session has spent in all; 0 or absent draws nothing */
   spent?: number
-  thinking: boolean
-  effort?: string
+  /** undefined = nothing chosen, the model decides */
+  thinking?: boolean | undefined
+  effort?: string | undefined
 }
 
 export function footerLines(input: FooterInput, width: number): string[] {
@@ -58,7 +59,7 @@ export function footerLines(input: FooterInput, width: number): string[] {
   const cache = input.cache === undefined ? undefined
     : theme.muted("cache ") + (input.cache === null ? theme.muted("—") : cacheColor(input.cache)(`${Math.round(input.cache * 100)}%`))
   const speed = input.speed ? theme.muted(`${input.speed.estimated ? "~" : ""}${formatRate(input.speed.rate)} tok/s`) : undefined
-  const flags = [input.thinking ? "thinking" : "", input.effort ? `effort ${input.effort}` : ""].filter(Boolean).map(flag => theme.muted(flag))
+  const flags = [input.thinking === false ? "thinking off" : input.thinking ? "thinking" : "", input.thinking !== false && input.effort ? `effort ${input.effort}` : ""].filter(Boolean).map(flag => theme.muted(flag))
 
   const spent = input.spent ? theme.muted(`${compact(input.spent)} tokens`) : undefined
 
