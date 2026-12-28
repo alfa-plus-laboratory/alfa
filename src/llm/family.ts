@@ -61,3 +61,13 @@ export function familyOf(modelID: string, template = ""): Family | undefined {
 export function familyByID(id: string | undefined): Family | undefined {
   return id === undefined ? undefined : FAMILIES.find((one) => one.id === id)
 }
+
+/**
+ * Models that only their makers serve, or only machines nobody has at home: behind an address
+ * in one's own network such a name means a gateway, not a small local model. A size in the
+ * name (`deepseek-r1-7b`) says that it is one after all.
+ */
+const HOSTED = /(?:^|[/._:-])(?:claude|gpt-(?!oss)|chatgpt|o[1-9](?![a-z\d])|gemini|grok|deepseek|kimi|moonshot|glm|minimax|qwen[\w.]*-(?:max|plus))/i
+export function isHostedName(modelID: string): boolean {
+  return HOSTED.test(modelID) && !/\d+b\b/i.test(modelID)
+}

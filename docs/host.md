@@ -21,7 +21,7 @@ Text that is piped in follows the prompt. The exit code is 0 for a finished turn
 alfa --input-format stream-json --output-format stream-json [options]
 ```
 
-Both directions are JSON, one object per line, in the shapes of Claude Code's `stream-json`, so a program that drives Claude Code this way can drive alfa. Lines are at most 7 MB. stderr is for people; its last lines say why a process ended.
+Both directions are JSON, one object per line, in the shapes of Claude Code's `stream-json`, so a program that drives Claude Code this way can drive alfa. Lines are at most 7 MB. stderr is for people; its last lines say why a process ended. `not_configured: …` there means that no model is set up that could be used.
 
 | Option | |
 |---|---|
@@ -78,3 +78,5 @@ Arguments as JSON on stdin, one line `{"ok":true,"data":…}` or `{"ok":false,"e
 | `usage_scan` | `budget_ms` | tokens per session, hour and model |
 
 A key can go in and never comes out: `key_set` says whether there is one. `discover` never sends a stored key, and `configure` forgets it when the address changes.
+
+`context` is a choice of the user. Without it nothing is stored: alfa asks a server of the user's own at every start, and `probe` then says `"context_source":"server"`. If the server can't be asked, `configure` answers with the reason (`unreachable`, `auth_failed`, …); `need_context` means that it answered and doesn't know.

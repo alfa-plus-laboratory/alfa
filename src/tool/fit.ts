@@ -1,25 +1,17 @@
 /**
  * Cutting text to what one tool result may take of the window.
  *
- * Counted in estimated tokens, not in bytes: 3.1 characters per token is what code with
- * line numbers and command output come to, and Chinese, Japanese and Korean take about one
- * token per character. Counted in characters alone, a Chinese page would be three times
- * its share.
+ * Counted in estimated tokens (util/tokens.ts), not in bytes or characters: by those a
+ * Chinese page would be more than twice its share.
  */
 import { randomUUID } from "node:crypto"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { DENSE_CHARS, estimateTokens } from "../util/tokens.ts"
 import { toolOutputDir } from "../util/xdg.ts"
 
-const CHARS_PER_TOKEN = 3.1
-
-/** Kana, Han, Hangul and full-width forms, all in the two ranges that hold little else */
-const WIDE = /[\u2e80-\ud7ff\uf900-\uffef]/g
-
-export function resultTokens(text: string): number {
-  const wide = text.match(WIDE)?.length ?? 0
-  return Math.ceil(wide + (text.length - wide) / CHARS_PER_TOKEN)
-}
+/** Code with line numbers and command output are denser than prose */
+export const resultTokens = (text: string): number => estimateTokens(text, DENSE_CHARS)
 
 export interface Fitted {
   text: string
@@ -39,7 +31,7 @@ export function fitLines(text: string, tokens: number, keep: "start" | "end"): F
   let left = tokens
   for (const line of order) {
     // The line break counts too, or a thousand empty lines cost nothing
-    left -= resultTokens(line) + 1 / CHARS_PER_TOKEN
+    left -= resultTokens(line) + 1 / DENSE_CHARS
     if (left < 0) break
     taken.push(line)
   }

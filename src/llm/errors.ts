@@ -77,15 +77,25 @@ const OVERFLOW: RegExp[] = [
   /input length and `?max_tokens`? exceed/i,
   /range of input length should be/i, // DashScope
   /too many (input )?tokens/i,
+  /input token count \(?\d+\)? exceeds/i, // Gemini
+  /input tokens exceed the configured limit/i, // OpenAI
+  /input is too long for/i, // Bedrock
+  /maximum prompt length is \d+/i, // xAI
 ]
 
-/** How each server words the two numbers. `prompt` is the input alone, never input plus output */
-const SIZES: Array<{ at: RegExp; prompt?: number; context?: number }> = [
+/** How each server words the two numbers. `prompt` is the input alone, never input plus output; two = the first less the second */
+const SIZES: Array<{ at: RegExp; prompt?: number | [number, number]; context?: number }> = [
   { at: /request \((\d+) tokens\) exceeds the available context size \((\d+)/i, prompt: 1, context: 2 }, // llama.cpp
   { at: /(\d+) tokens > (\d+) maximum/i, prompt: 1, context: 2 }, // Anthropic
   { at: /exceed context limit: (\d+) \+ \d+ > (\d+)/i, prompt: 1, context: 2 }, // Anthropic, output included
   { at: /\((\d+) tokens\) (?:is longer|exceeds) [^(]*\((\d+) tokens\)/i, prompt: 1, context: 2 }, // SGLang
   { at: /(\d+) tokens from the input messages/i, prompt: 1 }, // SGLang
+  { at: /requested about (\d+) tokens \([^)]*?(\d+) in the output/i, prompt: [1, 2] }, // OpenRouter
+  { at: /input token count \(?(\d+)\)? exceeds [^(]*\(?(\d+)/i, prompt: 1, context: 2 }, // Gemini
+  { at: /maximum prompt length is (\d+) but the request contains (\d+)/i, prompt: 2, context: 1 }, // xAI
+  { at: /configured limit of (\d+) tokens/i, context: 1 }, // OpenAI
+  { at: /exceeded model token limit: (\d+)/i, context: 1 }, // Kimi
+  { at: /range of input length should be \[\d+, *(\d+)\]/i, context: 1 }, // DashScope
   { at: /\((\d+) in the messages/i, prompt: 1 }, // vLLM and OpenAI
   { at: /(?:resulted in|request has|contains at least) (\d+)/i, prompt: 1 },
   { at: /maximum context length (?:is|of) (\d+)/i, context: 1 },
@@ -98,7 +108,7 @@ export function overflowSizes(text: string): { promptTokens?: number; contextTok
   for (const { at, prompt, context } of SIZES) {
     const found = at.exec(plain)
     if (!found) continue
-    if (prompt !== undefined) promptTokens ??= number(found[prompt])
+    if (prompt !== undefined) promptTokens ??= typeof prompt === "number" ? number(found[prompt]) : Number(found[prompt[0]]) - Number(found[prompt[1]])
     if (context !== undefined) contextTokens ??= number(found[context])
   }
   return { ...(promptTokens !== undefined ? { promptTokens } : {}), ...(contextTokens !== undefined ? { contextTokens } : {}) }
@@ -112,7 +122,7 @@ function number(text: string | undefined): number | undefined {
 
 /** Bun's names next to the ones of the operating system */
 const UNREACHABLE = /\b(econnrefused|connectionrefused|enotfound|ehostunreach|enetunreach|eai_again)\b|unable to connect|dns_/i
-const BROKEN = /\b(econnreset|epipe|connectionclosed)\b|connection was closed|premature close/i
+const BROKEN = /\b(econnreset|epipe|connectionclosed)\b|connection was closed|premature close|ended without a finish reason/i
 const REFUSED = /\b(econnrefused|connectionrefused)\b|unable to connect/i
 const TLS = /\b(self.signed|unable_to_(verify|get)|cert_|certificate|err_tls)/i
 

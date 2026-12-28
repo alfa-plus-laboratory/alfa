@@ -12,7 +12,7 @@ import { answerText } from "../src/agent/answer.ts"
 import { isSettled } from "../src/agent/loop.ts"
 import { EMPTY_NOTE, EndlessWatch, LEAKED_NOTE, NO_STEPS_LEFT, RepeatGuard, truncatedNote } from "../src/agent/recovery.ts"
 import { findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
-import { ContextOverflowError } from "../src/llm/types.ts"
+import { ContextOverflowError, type ModelInfo } from "../src/llm/types.ts"
 import { moreTools } from "../src/tool/more_tools.ts"
 import type { ToolContext, ToolDef } from "../src/tool/types.ts"
 import { INFO, MODEL, scripted, tool, type Reply, type Scripted } from "./helpers/scripted.ts"
@@ -28,28 +28,71 @@ const call = (name: string, args: unknown = {}): Reply => ({ calls: [{ tool: nam
 describe("the same call again", () => {
   test("★ told the second time, refused from the third, over at the fifth", async () => {
     let ran = 0
-    const h = setup([call("bash", { command: "make" })], [tool("bash", () => { ran++; return "make: *** no rule" })])
+    const h = setup([call("todo", { todos: [] })], [tool("todo", () => { ran++; return "no plan" })])
     const result = await h.run()
     expect(result).toMatchObject({ verdict: "loop", steps: 5 })
     expect(ran).toBe(2)
     const [first, second, ...rest] = h.results()
-    expect(first).toBe("make: *** no rule")
-    expect(second).toBe("make: *** no rule\n\n(You made this same call before, and the result is the same. Use it, or change the call.)")
+    expect(first).toBe("no plan")
+    expect(second).toBe("no plan\n\n(You made this same call before, and the result is the same. Use it, or change the call.)")
     expect(rest).toHaveLength(3)
     for (const output of rest) expect(output).toContain("Not run: you have made this exact call before")
     expect(h.recoveries()).toEqual(["repeat 1/4", "repeat 2/4", "repeat 3/4", "repeat 4/4"])
     expect(findUnpairedToolCalls(toLLMMessages(h.history(), { model: MODEL }))).toEqual([])
   })
 
+  test("★ a command is run every time and its result compared; only ten times the same, with nothing in between, is a loop", async () => {
+    for (const [name, args] of [["bash", { command: "make" }], ["mcp_ci_status", { run: 7 }]] as const) {
+      let ran = 0
+      const h = setup([call(name, args)], [tool(name, () => { ran++; return "make: *** no rule" })])
+      expect(await h.run()).toMatchObject({ verdict: "loop", steps: 10 })
+      expect(ran).toBe(10)
+      expect(h.results()[0]).toBe("make: *** no rule")
+      for (const output of h.results().slice(1)) expect(output).toBe("make: *** no rule\n\n(You made this same call before, and the result is the same. If you are waiting for something, sleep before you look again; if not, use the result, or change the call.)")
+      expect(h.recoveries()).toEqual(["repeat 1/4"])
+    }
+  })
+
+  test("★ looking at a build until it is done: the change is seen, whenever it comes", async () => {
+    const states = [...Array.from({ length: 6 }, () => "build pending"), "build success"]
+    for (const command of ["gh pr checks 12", "sleep 60; gh pr checks 12"]) {
+      let at = 0
+      const h = setup([(request) => {
+        const last = request.messages.at(-1)!
+        return last.role === "tool" && last.content.at(-1)!.output.includes("success") ? { text: "CI is green" } : call("bash", { command })
+      }], [tool("bash", () => states[Math.min(at++, states.length - 1)]!)])
+      expect(await h.run()).toMatchObject({ verdict: "answered", steps: 8 })
+      if (command.startsWith("sleep")) expect(h.results().join()).not.toContain("same call before")
+    }
+  })
+
+  test("★ who waits between two looks isn't going in circles, however long it takes", async () => {
+    const sleeps = setup([...Array.from({ length: 60 }, (_, i) => call("bash", { command: i % 2 ? "sleep 30" : "curl -s localhost:80/health" })), { text: "it never came up" }], [tool("bash", () => "")])
+    expect((await sleeps.run()).verdict).toBe("answered")
+    expect(sleeps.recoveries()).toEqual([])
+    let clock = 0
+    const guard = new RepeatGuard(undefined, () => clock), look = guard.wrap(tool("mcp_deploy_status", () => "running"))
+    const ask = async (after: number) => { clock += after; return (await look.execute({}, { callID: "1", abortSignal: new AbortController().signal } as ToolContext)).output }
+    for (let i = 0; i < 30; i++) expect(await ask(60_000)).toBe("running")
+    expect(await ask(3_000)).toContain("same call before")
+    expect(guard.looped).toBe(false)
+  })
+
+  test("two commands in turns, whose results do change, are left alone", async () => {
+    let ran = 0
+    const h = setup([...Array.from({ length: 20 }, (_, i) => call("bash", { command: i % 2 ? "gh pr checks 1" : "gh pr checks 2" })), { text: "ok" }], [tool("bash", () => `step ${ran++}`)])
+    expect((await h.run()).verdict).toBe("answered")
+    expect(ran).toBe(20)
+  })
+
   test("a call that fails the same way counts, and the order of its arguments doesn't matter", async () => {
     let ran = 0
     const h = setup([
-      call("mcp_db", { table: "a", where: { x: 1, y: 2 } }), call("mcp_db", { where: { y: 2, x: 1 }, table: "a" }), call("mcp_db", { table: "a", where: { x: 1, y: 2 } }), { text: "no such table" },
+      call("mcp_db", { table: "a", where: { x: 1, y: 2 } }), call("mcp_db", { where: { y: 2, x: 1 }, table: "a" }), { text: "no such table" },
     ], [tool("mcp_db", () => { ran++; throw new Error("no such table: a") })])
     expect((await h.run()).verdict).toBe("answered")
     expect(ran).toBe(2)
-    expect(h.results()[1]).toContain("(You made this same call before")
-    expect(h.results()[2]).toContain("Not run:")
+    expect(h.results()[1]).toContain("no such table: a\n\n(You made this same call before")
   })
 
   test("times in the output don't make it another result", async () => {
@@ -107,7 +150,7 @@ describe("the same call again", () => {
   })
 
   test("★ a result that was cleared may be asked for again", async () => {
-    const guard = new RepeatGuard(), look = guard.wrap(tool("webfetch", () => "PAGE"))
+    const guard = new RepeatGuard(), look = guard.wrap(tool("recall", () => "PAGE"))
     const ask = async (callID: string) => (await look.execute({ url: "u" }, { callID, abortSignal: new AbortController().signal } as ToolContext)).output
     expect(await ask("1")).toBe("PAGE")
     expect(await ask("2")).toContain("same call before")
@@ -154,6 +197,8 @@ describe("a tool call written as text", () => {
     expect(await h.run()).toMatchObject({ verdict: "answered", steps: 2 })
     expect(asked).toEqual(["ls", "pwd"])
     expect(h.results()).toEqual(["ran ls", expect.stringContaining("the user said no")])
+    // The only form of an id that every chat template takes
+    for (const { callID } of h.requests[1]!.messages.flatMap((message) => message.role === "tool" ? message.content : [])) expect(callID).toMatch(/^[A-Za-z0-9]{9}$/)
     // Only the call is left: its own mistake in the history would be an example to follow
     expect(JSON.stringify(h.requests[1]!.messages)).not.toContain("<tool_call>")
     expect(h.recoveries()).toEqual([])
@@ -232,8 +277,8 @@ test("limits are counted in a row: a step that got somewhere starts them over", 
 })
 
 test("a provider's refusal isn't asked for again", async () => {
-  const h = setup([{ finish: "content-filter" }])
-  expect((await h.run()).steps).toBe(1)
+  const h = setup([{ finish: "content-filter", late: new Error("The provider refused this request.") }])
+  expect(await h.run()).toMatchObject({ verdict: "error", steps: 1 })
 })
 
 // ─────────────────────────────────────────────── Cut off by the output limit
@@ -263,6 +308,14 @@ test("★ a call cut off says so and why, its neighbour that it only has to be s
   // Half a file sent back would fill the window with what never happened
   expect(JSON.stringify(h.requests[1]!.messages)).not.toContain("xxxxx")
   expect(h.recoveries()).toEqual(["cut-call 1/3", "cut-call 2/3", "cut-call 3/3"])
+})
+
+test("★ calls that never run, for a reason nobody knows yet, end the turn after a few and not after a hundred", async () => {
+  let ran = 0
+  const h = setup([{ ...call("bash", { command: "ls" }), finish: "some_new_word" }], [tool("bash", () => String(ran++))])
+  expect(await h.run()).toMatchObject({ verdict: "truncated", steps: 4 })
+  expect(ran).toBe(0)
+  expect(h.results()[0]).toBe('This call did not run. Nothing changed. The reply had ended with "some_new_word".')
 })
 
 // ─────────────────────────────────────────────── Thinking without an end
@@ -364,6 +417,68 @@ describe("the server refuses the request as too long", () => {
     const nothing = setup([refused(9_000, 8_192)], [], { relieve: async () => "nothing" })
     expect((await nothing.run()).verdict).toBe("context-too-small")
     expect(nothing.requests).toHaveLength(1)
+    // Two equal numbers, or a smaller first one, would contradict what they explain
+    for (const refusal of [refused(), refused(undefined, 32_768), refused(20_000, 32_768)]) {
+      expect((await setup([refusal], [], { relieve: async () => "nothing" }).run()).error?.message).toMatch(/^This server refuses the request of about \d+ tokens as too long\. Start the server/)
+    }
+  })
+
+  test("★ too long by the estimate alone is still sent: only the server knows. Except to Ollama, which would drop the start", async () => {
+    const text = "字".repeat(50_000)
+    const h = setup([{ text: "read it" }], [], { relieve: async () => "nothing" })
+    expect(await h.run({ text })).toMatchObject({ verdict: "answered", steps: 1 })
+    const ollama = setup([{ text: "read half of it" }], [], { relieve: async () => "nothing" }, { ...INFO, server: "ollama" })
+    expect(await ollama.run({ text })).toMatchObject({ verdict: "context-too-small", steps: 0 })
+  })
+
+  test("★ the server's count corrects the estimate", async () => {
+    const asked: number[] = []
+    const relieve = async ({ promptTokens }: { promptTokens: number }) => { asked.push(promptTokens); return "nothing" as const }
+    const text = "word ".repeat(16_000)
+    await setup([{ text: "ok" }], [], { relieve }, { ...INFO, tokenRatio: 0.7 }).run({ text })
+    expect(asked).toEqual([])
+    await setup([{ text: "ok" }], [], { relieve }, { ...INFO, tokenRatio: 1.2 }).run({ text })
+    expect(asked[0]).toBeGreaterThan(26_000)
+  })
+
+  test("★ a turn that ended because the window is too small has the server asked again before the next one", async () => {
+    let context = 8_192, asked = 0
+    const h = setup([(request) => request.messages.length < 3 && context < 10_000 ? refused(9_000, context) : { text: "done" }], [], {
+      info: () => ({ ...INFO, limit: { context, output: 4_096 } }), relieve: async () => "nothing",
+      ready: async (outgrown) => { if (outgrown) { asked++; context = 65_536 } return undefined },
+    })
+    expect((await h.run()).verdict).toBe("context-too-small")
+    expect(asked).toBe(0)
+    expect((await h.run()).verdict).toBe("answered")
+    expect((await h.run()).verdict).toBe("answered")
+    expect(asked).toBe(1)
+  })
+
+  test("★ what a refusal without numbers let us guess holds for that turn only", async () => {
+    const windows: unknown[] = []
+    const big = { prompt: 21_000, ...call("bash", { command: "a" }) }
+    const h = setup([refused(), { text: "ok" }, big, { text: "ok" }], [tool("bash", () => "x".repeat(9_000))], {
+      relieve: async ({ window }) => { windows.push(window); return "freed" },
+    })
+    await h.run({ text: "word ".repeat(8_000) })
+    await h.run()
+    expect(windows[0]).toBeLessThan(12_000)
+    expect(windows.at(-1)).toBeUndefined()
+  })
+
+  test("★ a guessed window folds no session that was there before, nor one the server took", async () => {
+    const guess: ModelInfo = { ...INFO, limitSource: "default" }
+    const asked: string[] = []
+    const relieve = async ({ reason }: { reason: string }) => { asked.push(reason); return "freed" as const }
+    const long = setup([{ ...call("bash", { command: "a" }), prompt: 190_000 }, { ...call("bash", { command: "b" }), prompt: 191_000 }, { text: "still here", prompt: 192_000 }], [tool("bash", () => "ok")], { relieve }, guess)
+    await long.run({ text: "word ".repeat(150_000) })
+    expect(asked).toEqual([])
+    // Refused, it is made shorter, and from there on it is a small window like any other
+    await setup([refused(190_000, 32_768), { text: "ok" }], [], { relieve }, guess).run({ text: "word ".repeat(150_000) })
+    expect(asked).toEqual(["overflow"])
+    // One that grew into it here is kept below the line, as with a window the server told
+    await setup([{ ...call("bash", { command: "a" }), prompt: 25_000 }, { text: "ok" }], [tool("bash", () => "ok")], { relieve }, guess).run()
+    expect(asked).toEqual(["overflow", "pressure"])
   })
 
   // Ollama drops what doesn't fit without a word; what it has loaded shows only behind the reply

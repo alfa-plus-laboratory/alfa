@@ -56,11 +56,16 @@ export const cutSibling = (tool: string): string => `${tool} did not run, becaus
 // ─────────────────────────────────────────────── Repeated calls
 
 const SAME_RESULT = "(You made this same call before, and the result is the same. Use it, or change the call.)"
+const SAME_AGAIN = "(You made this same call before, and the result is the same. If you are waiting for something, sleep before you look again; if not, use the result, or change the call.)"
 const NOT_AGAIN = "Not run: you have made this exact call before, and the result does not change. Use what you have, or try something else: another file or range, another pattern, or say what stops you."
 const BACK_AND_FORTH = "Not run: your last calls went back and forth between the same two without changing anything. Say in one sentence what you still need to know, then find it another way."
 
 /** The same call this many times in all is the end of the turn */
 const MAX_ATTEMPTS = 5
+/** For a command or somebody else's tool, which are run each time: this many times the same result, one right after the other */
+const MAX_SAME = 10
+/** Between two looks, long enough for something to have happened. More than a slow model needs for a short call */
+const A_WHILE_MS = 60_000
 const WINDOW = 8
 
 /** Waiting is what it is for: the same question to a running job has a new answer each time */
@@ -68,12 +73,17 @@ const EXEMPT = new Set(["job"])
 const EDITS = new Set(["edit", "write", "apply_patch"])
 /** Cheap and harmless to run once more, so a third time is checked and not assumed */
 const LOOKS = new Set(["read", "grep", "glob"])
+/** Nothing but our own calls changes what these return, so a third time needs no look */
+const OURS = new Set([...EDITS, "todo", "skill", "recall", "context", "environment", "memory", "ask", "exit_plan", "task", "message"])
+const WAITS = /(?:^|[\s;&|(])(?:sleep|watch|wait|until)(?=\s|$)|--(?:watch|wait|follow)\b/
 
 interface Call {
   /** Whose result the model has in front of it. Forgotten when that one is cleared */
   callID: string
   result: string
-  /** How often this very result came back, up to two */
+  /** When it came */
+  at: number
+  /** How often in a row this very result came back */
   same: number
   refused: number
   running?: Promise<ToolResult>
@@ -86,6 +96,11 @@ interface Call {
  * ★ What counts as "something changed": a successful edit, and any other call that can change
  *   something and wasn't made before in this turn. Tests that fail the same way after three
  *   different attempts at a fix are work, not a loop, also when the fix was a `sed`.
+ *
+ * ★ A command or an MCP tool looks at a world that moves without us: a build, a deployment, a
+ *   server coming up. It is always run, and only a result that really was the same counts.
+ *   Refused unread, as it once was, the third look at a CI run was told "the result does not
+ *   change" while it had, and the fifth ended the turn.
  */
 export class RepeatGuard {
   private calls = new Map<string, Call>()
@@ -93,7 +108,7 @@ export class RepeatGuard {
   private wentBackAndForth = false
   private over = false
 
-  constructor(private readonly onRepeat?: (attempt: number) => void) {}
+  constructor(private readonly onRepeat?: (attempt: number) => void, private readonly now: () => number = Date.now) {}
 
   /** The model keeps making the same call whatever it is told */
   get looped(): boolean {
@@ -118,13 +133,18 @@ export class RepeatGuard {
       const result = await seen.running
       return { ...result, output: `${result.output}\n\n${SAME_RESULT}` }
     }
-    this.checkBackAndForth(key)
-    this.recent = [...this.recent, key].slice(-WINDOW)
+    const look = LOOKS.has(def.id), outside = !look && !OURS.has(def.id)
+    if (outside) this.recent = []
+    else {
+      this.checkBackAndForth(key)
+      this.recent = [...this.recent, key].slice(-WINDOW)
+    }
 
-    const again = seen !== undefined && seen.same + seen.refused >= 2
-    if (again && !LOOKS.has(def.id)) throw this.refuse(seen)
+    const again = !outside && seen !== undefined && seen.same + seen.refused >= 2
+    if (again && !look) throw this.refuse(seen)
 
-    const call: Call = seen ?? { callID: ctx.callID, result: "", same: 0, refused: 0 }
+    const waited = outside && (waits(args) || (seen !== undefined && this.now() - seen.at >= A_WHILE_MS))
+    const call: Call = seen ?? { callID: ctx.callID, result: "", at: 0, same: 0, refused: 0 }
     this.calls.set(key, call)
     const running = def.execute(args, ctx)
     call.running = running
@@ -133,33 +153,38 @@ export class RepeatGuard {
       result = await running
     } catch (error) {
       if (ctx.abortSignal.aborted || !(error instanceof Error)) throw error
-      if (!this.sameAgain(call, ctx.callID, `error ${normal(error.message)}`)) throw error
+      if (!this.sameAgain(call, ctx.callID, `error ${normal(error.message)}`, waited)) throw error
       if (again) throw this.refuse(call)
-      this.onRepeat?.(2)
-      error.message = `${error.message}\n\n${SAME_RESULT}`
+      error.message = `${error.message}\n\n${this.repeated(call, outside)}`
       throw error
     } finally {
       delete call.running
     }
-    if (!this.sameAgain(call, ctx.callID, normal(result.output))) {
-      if (EDITS.has(def.id) || (seen === undefined && this.changes(def, args, ctx))) this.reset(key)
-      return result
-    }
+    const same = this.sameAgain(call, ctx.callID, normal(result.output), waited)
+    if (waited || (!same && (EDITS.has(def.id) || (seen === undefined && this.changes(def, args, ctx))))) this.reset(key)
+    if (!same) return result
     if (again) throw this.refuse(call)
-    this.onRepeat?.(2)
-    return { ...result, output: `${result.output}\n\n${SAME_RESULT}` }
+    return { ...result, output: `${result.output}\n\n${this.repeated(call, outside)}` }
   }
 
-  /** Books the result. True when it is the one that is already there */
-  private sameAgain(call: Call, callID: string, result: string): boolean {
-    const repeated = call.same > 0 && call.result === result
-    // Refusals count on from two, however often a look was run once more to check
-    Object.assign(call, { callID, result, same: repeated ? 2 : 1, refused: repeated ? call.refused : 0 })
+  /** Books the result. True when it is the one that is already there, and nothing had the time to change it */
+  private sameAgain(call: Call, callID: string, result: string, waited: boolean): boolean {
+    const repeated = !waited && call.same > 0 && call.result === result
+    Object.assign(call, { callID, result, at: this.now(), same: repeated ? call.same + 1 : 1, refused: repeated ? call.refused : 0 })
     return repeated
+  }
+
+  /** What stands behind a result that came again */
+  private repeated(call: Call, outside: boolean): string {
+    if (call.same === 2) this.onRepeat?.(2)
+    if (outside && call.same >= MAX_SAME) this.over = true
+    return outside ? SAME_AGAIN : SAME_RESULT
   }
 
   private refuse(call: Call): RepeatedCallError {
     call.refused++
+    // However often a look was run once more to check
+    call.same = 2
     const attempt = 2 + call.refused
     this.onRepeat?.(attempt)
     if (attempt >= MAX_ATTEMPTS) this.over = true
@@ -191,6 +216,8 @@ export class RepeatGuard {
     this.recent = [except]
   }
 }
+
+const waits = (args: unknown): boolean => WAITS.test(String((args as { command?: unknown }).command ?? ""))
 
 /** Change nothing that a later call could see */
 const QUIET = new Set(["read", "grep", "glob", "webfetch", "websearch", "recall", "context", "environment", "todo", "skill", "ask"])

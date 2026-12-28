@@ -6,9 +6,10 @@
  * DeepSeek, Ollama, vLLM etc. configs all at once.
  * ★ Requests set `store: false` explicitly: alfa holds the full session itself and has no
  *   need for the server to keep another copy of the state.
- * ⚠ A reasoning summary can't be fed back as text alone the way Anthropic's signed blocks
- * can; without item metadata the SDK drops it with a warning, so the loop currently uses
- * none as well, and tool calls and results are still sent with the full history.
+ * ⚠ So the model's reasoning has to travel with the history. It comes back encrypted (the SDK
+ * asks for it whenever nothing is stored) and is sent again with every later request, as the
+ * API documents it; without it a reasoning model starts to think anew after each tool call.
+ * What a model doesn't use, or can't after a change to the history, the API leaves out itself.
  *
  * ── effort → `reasoning.effort` ──
  * The scale maps one to one except `max`, which Responses doesn't have: it becomes
@@ -23,7 +24,9 @@
  */
 import { captureOpenAIRequest } from "../request-metrics.ts"
 import { createOpenAI } from "@ai-sdk/openai"
+import { wrapLanguageModel } from "ai"
 import type { ModelConfig, ModelLimit } from "../../config/config.ts"
+import { settledFinish } from "../finish-reason.ts"
 import { chooseProfile, decideLimit, type Provider, type ResolvedModel } from "../registry.ts"
 import { HOSTED_PATIENCE, patientFetch } from "../transport.ts"
 import { DEFAULT_CONTEXT_LIMIT } from "../types.ts"
@@ -75,8 +78,8 @@ export function openAIProvider(options: {
       })
 
       return {
-        model: client.responses(modelID),
-        replayReasoning: "none",
+        model: wrapLanguageModel({ model: client.responses(modelID), middleware: settledFinish }),
+        replayReasoning: "encrypted",
         replayResponses: true,
         singleSystem: true,
         providerOptions: {
@@ -91,6 +94,7 @@ export function openAIProvider(options: {
           ...window,
           profile: chooseProfile(options.models?.[modelID]?.profile, { local: false, context: window.limit.context }),
           supportsThinking: true,
+          keepReasoning: "all",
           promptTemplate: "default",
           promptProfile: options.models?.[modelID]?.promptProfile ?? "generic",
           cacheInInput: true,

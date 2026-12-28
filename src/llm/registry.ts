@@ -21,16 +21,18 @@ import { NoCredentialsError, UnknownModelError } from "./types.ts"
  *   "signed" — replay only the signed ones. The Anthropic way: an unsigned thinking block
  *              is something it simply can't accept (the SDK drops the whole block and
  *              emits a warning).
+ *   "encrypted" — the same for Responses, where the encrypted item takes the signature's
+ *              place. The summary alone can't be sent back.
  *   "text"   — replay the plain text verbatim. OpenAI Chat Completions-compatible
  *              endpoints serialize it as `reasoning_content` (see the assistant branch
  *              in @ai-sdk/openai-compatible).
- *   "none"   — replay nothing. For Responses (can't be replayed without item metadata),
- *              and for the compatible endpoints that 400 outright on `reasoning_content`.
+ *   "none"   — replay nothing. For the compatible endpoints that 400 outright on
+ *              `reasoning_content`.
  *
  * ⚠ How far back thinking goes is decided before it gets here: only that of the current tool
  *   loop, or all of it (see ModelInfo.keepReasoning and agent/to-model-messages.ts).
  */
-export type ReasoningReplay = "signed" | "text" | "none"
+export type ReasoningReplay = "signed" | "encrypted" | "text" | "none"
 
 export interface ResolvedModel {
   model: LanguageModel
@@ -73,7 +75,7 @@ export interface ResolvedModel {
   /** Some models (reasoning models) reject temperature; undefined means don't send it */
   temperature?: number
   /** How the server wants tool calls numbered. See callIDs in to-model-messages.ts */
-  callIDs?: "kimi"
+  callIDs?: "kimi" | "short"
   /** Its reports on reading the prompt only exist in the raw stream */
   rawChunks?: boolean
   /** Where what the server says about this model is kept (llm/probe.ts); absent = nowhere */

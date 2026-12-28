@@ -14,16 +14,33 @@ import { ContextOverflowError } from "./types.ts"
 /** Less than this isn't a reply. The prompt itself is what is too long then */
 const MIN_REPLY = 512
 
+export interface Sent {
+  baseURL?: string
+  modelID: string
+  /** Asked for, and what the prompt was estimated at */
+  maxOutput: number
+  promptTokens: number
+  /** Earlier thinking went along */
+  thinking: boolean
+}
+
+/**
+ * A signature or an encrypted item that can't be read, or belongs to another conversation: the
+ * session was taken up again with other tools, or a gateway passed it to another account.
+ */
+const THINKING_REFUSED = /signature[^.]{0,20}thinking|bound to a different conversation|encrypted[_ ]content/i
+
 /** undefined = nothing to change, the error stands */
-export function adjust(failure: unknown, sent: { baseURL?: string; modelID: string }): { maxOutput?: number } | undefined {
+export function adjust(failure: unknown, sent: Sent): { maxOutput?: number; withoutThinking?: true } | undefined {
   const error = toError(failure), { baseURL, modelID } = sent
+  if (sent.thinking && statusOf(error) === 400 && THINKING_REFUSED.test(messageOf(error))) return { withoutThinking: true }
   const overflow = explain(error)
   if (overflow instanceof ContextOverflowError) {
-    const { promptTokens, contextTokens } = overflow
+    const { promptTokens = sent.promptTokens, contextTokens } = overflow
     if (contextTokens === undefined) return undefined
     if (baseURL !== undefined) learn(baseURL, modelID, { context: contextTokens })
-    const room = promptTokens === undefined ? 0 : contextTokens - promptTokens
-    return room >= MIN_REPLY ? { maxOutput: room - 16 } : undefined
+    const maxOutput = contextTokens - promptTokens - 16
+    return maxOutput >= MIN_REPLY && maxOutput < sent.maxOutput ? { maxOutput } : undefined
   }
   if (baseURL === undefined) return undefined
 

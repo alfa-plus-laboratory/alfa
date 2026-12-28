@@ -39,7 +39,7 @@ import { checkForUpdate } from "../update/check.ts"
 import { performReset, type ResetTarget } from "./reset.ts"
 import { loadConfig, saveConfig, InvalidProviderTypeError } from "../config/config.ts"
 import { setInterfaceLanguage, t, uiText } from "../i18n/index.ts"
-import { loadAuth } from "../config/auth.ts"
+import { loadAuth, readableByOthers } from "../config/auth.ts"
 import { authCommand, authUsage } from "./auth.ts"
 import { parseModelRef } from "../llm/registry.ts"
 import { isReasoningEffort, NoCredentialsError, REASONING_EFFORTS, UnknownModelError, type ModelInfo, type ModelRef } from "../llm/types.ts"
@@ -351,6 +351,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const ownAuth = flags["endpoint-stdin"] === true ? auth : undefined
   let registry = buildRegistry({ config, auth })
   let spec = flags.model ?? defaultModelSpec({ config, auth })
+  /** A person is told the command. A program gets a word it knows: it has a page of its own for this */
+  const notConfigured = (why: string, ...more: string[]): number => {
+    if (driven || outputFormat !== "text") process.stderr.write(`not_configured: ${why}\n`)
+    else process.stderr.write(theme.red(`${why}\n`) + theme.dim(`\n${more.join("\n")}\n`))
+    return 1
+  }
   /**
    * Nothing is configured.
    *
@@ -361,11 +367,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    *   on a prompt waiting for input is much harder to debug than an error message.
    */
   if (!spec) {
-    if (!canPrompt()) {
-      process.stderr.write(theme.red("No model configured.\n"))
-      process.stderr.write(theme.dim(`\nRun: ${programName()} auth login\n`))
-      return 1
-    }
+    if (!canPrompt()) return notConfigured("No model configured.", `Run: ${programName()} auth login`)
     const result = await onboard("no-model")
     if (!result.spec) {
       if (!result.hinted) process.stdout.write(manualSetupHint())
@@ -412,10 +414,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           return result.cancelled ? 0 : 1
         }
       } else {
-        process.stderr.write(theme.red(`${error.message}\n`))
-        process.stderr.write(theme.dim(`\nConfigured providers: ${registry.ids().join(", ") || "(none)"}\n`))
-        process.stderr.write(theme.dim(`Add one with: ${programName()} auth login\n`))
-        return 1
+        return notConfigured(error.message, `Configured providers: ${registry.ids().join(", ") || "(none)"}`, `Add one with: ${programName()} auth login`)
       }
     } else {
       throw error
@@ -449,6 +448,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     title: !oneShot,
     // A -p run is gone before anyone could read a reply
     reachable: !oneShot,
+    // Whoever sits in front of it can choose another model there
+    openAnyway: canPrompt(),
     ...(flags.report ? { report: flags.report } : {}),
   }
 
@@ -592,6 +593,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     const paint = quiet || tone === "info" ? theme.dim : tone === "good" ? theme.green : tone === "warn" ? theme.yellow : theme.red
     return paint(`  ${mark ? `${mark} ` : ""}${text}`)
   }
+  /** Said before the screen is cleared for the banner, and printed below it. See boxed */
+  const exposed = readableByOthers()
+  let early: Notice[] | undefined = canPrompt() ? exposed ? [{ tone: "warn", mark: "⌁", text: exposed }] : [] : undefined
   const activity = new Activity()
   const compacting = (event: Extract<UIEvent, { type: "compaction.start" | "compaction.end" }>): void => {
     // Mid-turn the turn already holds busy; dropping it here would show an idle box while the
@@ -627,7 +631,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     },
     permission,
     ask: inquire,
-    notice: (one) => receipt(noticeLine(one)),
+    notice: (one) => { if (early) early.push(one); else receipt(noticeLine(one)) },
     reply: (text, tone) => reply(tone === undefined ? text : (tone === "bad" ? theme.red : tone === "warn" ? theme.yellow : tone === "good" ? theme.green : theme.dim)(text)),
     turnStart: () => renderer.reset(),
     // Which models `/model` lists on tab
@@ -721,6 +725,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       onResize = handler
     },
     notices: { staleSessions: 0 },
+    sayEarly: () => {
+      for (const one of early?.splice(0) ?? []) receipt(noticeLine(one))
+      early = undefined
+    },
     reset: (targets) => {
       pendingReset = targets
     },
@@ -1014,6 +1022,7 @@ function banner(deps: InteractiveDeps): void {
   if (remembered > 0) {
     renderer.line(theme.dim(`  ${t.bannerRemembered(remembered)} · /permission`))
   }
+  deps.sayEarly()
   renderer.line("")
 }
 
@@ -1252,8 +1261,8 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
           // ⚠ Must remember, the same as `/model <spec>`. Bare `/model` opens this screen,
           //   so it is where most switches happen; it once passed remember=false, and the
           //   pick silently reverted on the next launch with nothing on screen to say so
-          switch: spec => {
-            const failure = deps.models.switch(spec)
+          switch: async spec => {
+            const failure = await deps.models.switch(spec)
             if (!failure) deps.settleContext()
             return failure
           },

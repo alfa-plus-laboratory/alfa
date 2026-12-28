@@ -103,18 +103,19 @@ describe("probe", () => {
     expect(data).toMatchObject({ installed: true, configured: false, error: expect.stringMatching(/^config_unparseable: /) })
   })
 
-  test("the window the server runs with counts, and a server that is off doesn't undo the setup", async () => {
+  test("★ the window the server runs with counts, whether it has more or less since, and a server that is off doesn't undo the setup", async () => {
     const server = serve(llamaCpp(32_768)), bench = home()
     await bench.op("configure", { provider: { id: "desk", base_url: `${server.url}/v1`, no_key: true }, model: "small" })
-    // Restarted with less
-    const smaller = serve(llamaCpp(16_384))
-    writeFileSync(bench.config, readFileSync(bench.config, "utf8").replace(server.url, smaller.url))
+    const smaller = serve(llamaCpp(16_384)), larger = serve(llamaCpp(65_536))
+    writeFileSync(bench.config, readFileSync(bench.config, "utf8").replace(server.url, larger.url))
+    expect((await bench.op("probe")).data).toMatchObject({ context: 65_536, context_source: "server" })
+    writeFileSync(bench.config, readFileSync(bench.config, "utf8").replace(larger.url, smaller.url))
     expect((await bench.op("probe")).data).toMatchObject({
       configured: true, provider: "desk", provider_type: "openai-chat", base_url: `${smaller.url}/v1`, key_set: false, model: "desk/small", models: ["desk/small"],
       context: 16_384, context_source: "server", vision: true, error: "",
     })
     writeFileSync(bench.config, readFileSync(bench.config, "utf8").replace(smaller.url, "http://127.0.0.1:9"))
-    expect((await bench.op("probe")).data).toMatchObject({ configured: true, context: 32_768, context_source: "config", error: expect.stringMatching(/^unreachable: /) })
+    expect((await bench.op("probe")).data).toMatchObject({ configured: true, context: 32_768, context_source: "default", error: expect.stringMatching(/^unreachable: /) })
   })
 })
 
@@ -154,7 +155,7 @@ describe("discover", () => {
 describe("configure", () => {
   const read = (path: string): Wire => JSON.parse(readFileSync(path, "utf8")) as Wire
 
-  test("stores what the server said, the key apart, and leaves the rest alone", async () => {
+  test("stores what was chosen, the key apart, and leaves the rest alone: the window of a server of one's own is no choice", async () => {
     const server = serve(llamaCpp(32_768), KEY)
     const bench = home({ language: { interface: "ja" }, providers: { other: { type: "openai-chat", baseURL: "http://localhost:1/v1", models: { m: {} } } } })
     const { data } = await bench.op("configure", { provider: { id: "desk", type: "openai-chat", base_url: server.url, api_key: KEY }, model: "small", max_output: 4_096 })
@@ -162,8 +163,9 @@ describe("configure", () => {
     const config = read(bench.config)
     expect(config).toMatchObject({
       language: { interface: "ja" }, model: "desk/small",
-      providers: { other: { models: { m: {} } }, desk: { type: "openai-chat", baseURL: `${server.url}/v1`, models: { small: { limit: { context: 32_768, output: 4_096 }, images: true } } } },
+      providers: { other: { models: { m: {} } }, desk: { type: "openai-chat", baseURL: `${server.url}/v1`, models: { small: { limit: { output: 4_096 }, images: true } } } },
     })
+    expect(config["providers"].desk.models.small.limit).not.toHaveProperty("context")
     expect(JSON.stringify(config)).not.toContain(KEY)
     expect(read(bench.auth)).toMatchObject({ desk: { apiKey: KEY } })
     expect((await bench.op("probe")).data).toMatchObject({ configured: true, key_set: true, error: "" })
@@ -184,10 +186,19 @@ describe("configure", () => {
 
   test("a server that is off is configured with a warning, if the window is given", async () => {
     const bench = home(), provider = { id: "desk", base_url: "http://127.0.0.1:9/v1", no_key: true }
-    expect((await bench.op("configure", { provider, model: "x" })).error).toStartWith("need_context")
+    expect((await bench.op("configure", { provider, model: "x" })).error).toStartWith("unreachable")
     expect(existsSync(bench.config)).toBe(false)
     expect((await bench.op("configure", { provider, model: "x", context: 32_768, vision: false })).data).toMatchObject({ model: "desk/x", warning: expect.stringMatching(/^unreachable/) })
     expect(read(bench.config)["providers"].desk.models.x).toEqual({ limit: { context: 32_768, output: 8_192 }, images: false })
+  })
+
+  test("★ a window is asked for only where one would help: a wrong key or address is named instead", async () => {
+    const locked = serve(plain([{ id: "x" }]), "another key"), silent = serve(plain([{ id: "x" }])), listless = serve({}), bench = home()
+    const code = async (base_url: string, extra: Wire = {}) => (/^\w+/.exec((await bench.op("configure", { provider: { id: "desk", base_url, ...extra }, model: "x" }))["error"]) ?? [])[0]
+    expect(await Promise.all([
+      code(`${locked.url}/v1`, { api_key: KEY }), code("http://127.0.0.1:9/v1", { no_key: true }), code(`${silent.url}/v1`), code(`${listless.url}/v1`),
+    ])).toEqual(["auth_failed", "unreachable", "need_context", "need_context"])
+    expect(existsSync(bench.config)).toBe(false)
   })
 
   test("more than the server has is cut down, and what can't work is refused with nothing written", async () => {
@@ -210,6 +221,16 @@ describe("configure", () => {
     expect((await bench.op("configure", { provider: { id: "desk", base_url: "http://127.0.0.1:9/v1", no_key: true }, model: "x", context: 32_768 })).error).toStartWith("config_unparseable")
     expect(readFileSync(bench.config, "utf8")).toBe(broken)
   })
+})
+
+test("★ a session that can't start for want of a model ends with a word a host knows, a person gets the command", async () => {
+  const driven = ["--input-format", "stream-json", "--output-format", "stream-json"]
+  for (const config of [{}, { model: "gone/m" }, { model: "bare/m", providers: { bare: { type: "openai-chat", baseURL: "http://localhost:9/v1" } } }]) {
+    const { dir } = home(config)
+    const [host, prompt, person] = await Promise.all([run(dir, driven), run(dir, ["-p", "hi", "--output-format", "json"]), run(dir, ["-p", "hi"])])
+    for (const { exit, stderr } of [host, prompt]) expect([exit, stderr.trim().split("\n")]).toEqual([1, [expect.stringMatching(/^not_configured: \S/)]])
+    expect([person.exit, person.stderr]).toEqual([1, expect.stringMatching(/auth login\n$/)])
+  }
 })
 
 describe("sessions", () => {

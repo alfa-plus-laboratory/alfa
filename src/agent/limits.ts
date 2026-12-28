@@ -5,6 +5,9 @@
  * window a single read could fill what was left, and the reserve for compaction was larger
  * than the window.
  */
+import { PRODUCT } from "../env/program.ts"
+import { uiText } from "../i18n/index.ts"
+import type { ModelInfo, ServerKind } from "../llm/types.ts"
 
 export interface ContextLimits {
   context: number
@@ -27,6 +30,27 @@ export interface ContextLimits {
 
 /** Below this the system prompt, one tool result and a reply don't fit together */
 export const MIN_CONTEXT = 16_384
+
+/** How each kind of server is started with a window there is room to work in */
+export const LARGER_WINDOW: Partial<Record<ServerKind, string>> = {
+  "llama.cpp": "llama-server -c 32768",
+  ollama: "OLLAMA_CONTEXT_LENGTH=32768 ollama serve",
+  lmstudio: "lms load <model> --context-length 32768",
+  vllm: "vllm serve <model> --max-model-len 32768",
+  sglang: "python -m sglang.launch_server --model-path <model> --context-length 32768",
+}
+
+/** A sentence for the user if the model's window can't hold a session at all */
+export function windowTooSmall(spec: string, info: Pick<ModelInfo, "limit" | "limitSource" | "server">): string | undefined {
+  const { limit: { context }, limitSource, server } = info
+  if (context >= MIN_CONTEXT) return undefined
+  const how = limitSource === "server" && server ? LARGER_WINDOW[server] : undefined
+  return uiText(
+    `${spec} has a context window of ${context} tokens. ${PRODUCT} needs at least ${MIN_CONTEXT}.`,
+    `${spec} 的上下文窗口为 ${context} tokens，${PRODUCT} 至少需要 ${MIN_CONTEXT}。`,
+    `${spec} のコンテキストウィンドウは ${context} トークンです。${PRODUCT} には ${MIN_CONTEXT} 以上が必要です。`,
+  ) + (limitSource === "server" ? uiText(" Start the server with a larger one", "请用更大的窗口启动服务器", "より大きなウィンドウでサーバーを起動してください") + (how ? uiText(`: ${how}`, `：${how}`, `：${how}`) : uiText(".", "。", "。")) : "")
+}
 
 /** From here on the numbers are the ones alfa always had */
 const HOSTED_CONTEXT = 200_000

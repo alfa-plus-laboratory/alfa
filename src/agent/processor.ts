@@ -57,6 +57,8 @@ export interface ProcessorOutcome {
   /** Some of the text was a progress note, not an answer. See TextPart.responses */
   commentary: boolean
   reasoning: string
+  /** It made calls and not one of them ran, for a reason only the provider knows */
+  unrun: boolean
   /** It was going round in circles, or thinking without an end, and reading stopped there */
   endless: boolean
 }
@@ -80,6 +82,7 @@ export class Processor {
   private interrupted = false
   private toolCalls = 0
   private endless = false
+  private unrun = false
   private done = false
   /** Every text and thinking block of this message, ended ones too */
   private written: Array<TextPart | ReasoningPart> = []
@@ -146,6 +149,7 @@ export class Processor {
         // The signature must be stored. If it's missing when fed back next turn, Anthropic
         // rejects the whole thinking block.
         if (event.signature) part.signature = event.signature
+        if (event.redacted) part.redacted = true
         if (part.time) part.time.end = Date.now()
         this.save(part)
         this.emitter.emit({ type: "part.end", part })
@@ -365,6 +369,7 @@ export class Processor {
     for (const part of this.tools.values()) {
       if (part.state.status === "completed" || part.state.status === "error") continue
       const start = startOf(part)
+      if (reason === "done" && this.started.size === 0) this.unrun = true
       part.state = {
         status: "error",
         input: inputOf(part),
@@ -378,7 +383,7 @@ export class Processor {
             ? `The connection to the model failed while ${part.tool} was running, so its result is lost. It may have taken effect: check before you call it again.`
             : reason === "error"
             ? `${part.tool} did not run, because the connection to the model failed. Nothing changed. Send it again if it is still needed.`
-            : NEVER_RAN,
+            : `${NEVER_RAN} The reply had ended with "${this.finishReason ?? "nothing"}".`,
         metadata: { interrupted: reason === "interrupted" },
         time: { start, end: now },
       }
@@ -504,6 +509,7 @@ export class Processor {
       text: this.said((part) => part.type === "text" && part.responses?.phase !== "commentary"),
       commentary: this.written.some((part) => part.type === "text" && part.responses?.phase === "commentary"),
       reasoning: this.said((part) => part.type === "reasoning"),
+      unrun: this.unrun,
       endless: this.endless,
     }
   }

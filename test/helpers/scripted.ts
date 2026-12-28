@@ -1,6 +1,6 @@
 /**
  * A loop whose model is a script. Its tools run through the same wrapping and the same tool
- * context as from the SDK, and like the SDK it doesn't run them behind a reply that was cut off.
+ * context as from the SDK, and like the SDK it runs them only behind "stop" and "tool-calls".
  */
 import { z } from "zod"
 import { Emitter, type UIEvent } from "../../src/agent/events.ts"
@@ -99,7 +99,7 @@ async function* play(reply: Reply, request: LLMRequest, index: number): AsyncGen
     if (call.half) yield { type: "tool-error", callID: call.callID, tool: call.tool, error: "Invalid input: JSON parsing failed" }
   }
   const finish = reply.finish ?? (calls.length > 0 ? "tool-calls" : "stop")
-  if (finish !== "length") {
+  if (finish === "stop" || finish === "tool-calls") {
     yield* await Promise.all(calls.filter((call) => !call.half).map(async (call): Promise<LLMEvent> => {
       const about = { callID: call.callID, tool: call.tool }
       try {

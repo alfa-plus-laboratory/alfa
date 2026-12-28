@@ -30,7 +30,7 @@ import { Runner } from "../agent/runner.ts"
 import { createSessionTitler } from "../agent/session-title.ts"
 import { SubagentJobs } from "../agent/subagent.ts"
 import { liveHistory } from "../agent/to-model-messages.ts"
-import { contextLimits, MIN_CONTEXT } from "../agent/limits.ts"
+import { contextLimits, windowTooSmall } from "../agent/limits.ts"
 import { billedFromHistory, WARN_AT } from "../agent/tokens.ts"
 import { appendUserMessage, type Attachment } from "../agent/user-message.ts"
 import { loadAuth } from "../config/auth.ts"
@@ -97,17 +97,6 @@ import { collectImages, hasDataImage, imageReferences, saveDataImages, type Imag
 import { settleTrustReview, TRUST_AGENT_NAME, trustConcernNote, trustReadyText, trustReviewPrompt } from "./trust.ts"
 import { ContextTooSmallError, SessionExistsError, SessionInUseError, UnknownSessionError, type HostOptions, type HostSession, type HostView, type LimitCaps, type Notice, type TurnInput, type TurnOutcome } from "./types.ts"
 
-/** A sentence for the user if the model's window can't hold a session at all */
-function windowTooSmall(spec: string, info: Pick<ModelInfo, "limit">): string | undefined {
-  const { context } = info.limit
-  if (context >= MIN_CONTEXT) return undefined
-  return uiText(
-    `${spec} has a context window of ${context} tokens. ${PRODUCT} needs at least ${MIN_CONTEXT}. For Ollama: OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
-    `${spec} 的上下文窗口为 ${context} tokens，${PRODUCT} 至少需要 ${MIN_CONTEXT}。Ollama 可这样启动：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
-    `${spec} のコンテキストウィンドウは ${context} トークンです。${PRODUCT} には ${MIN_CONTEXT} 以上が必要です。Ollama の場合：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
-  )
-}
-
 function capLimit(limit: ModelInfo["limit"], caps: LimitCaps): ModelInfo["limit"] {
   const context = Math.min(limit.context, caps.context ?? Infinity)
   return {
@@ -121,7 +110,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   // First of all what can be refused before anything is open
   const probed = await options.registry.probe(options.model.spec)
   const small = windowTooSmall(options.model.spec, probed)
-  if (small) throw new ContextTooSmallError(small)
+  if (small && !options.openAnyway) throw new ContextTooSmallError(small)
   const tools = registerBuiltins(new ToolRegistry())
   const builtinTools: ReadonlySet<string> = new Set(tools.ids())
   for (const tool of options.tools ?? []) tools.register(tool)
@@ -1106,6 +1095,12 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     store,
     emitter,
     info: () => model.info,
+    ready: async (outgrown) => {
+      const { info, spec } = model
+      // It may have been started, or started anew, since it was asked
+      if (outgrown || (info.local && !info.server) || windowTooSmall(spec, info)) await refreshModel()
+      return windowTooSmall(model.spec, model.info)
+    },
     relieve: relief.relieve,
     verify: async ({ touched, abortSignal }) => {
       if (!checker || checkOff) return undefined
@@ -1173,18 +1168,29 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     sayWindow()
   }
   let saidWindow = ""
-  /** Once per model and window: the configuration promises more than the server has */
+  /** Once per model and window: it is too small, less than the configuration promises, or assumed */
   const sayWindow = (): void => {
-    const { declaredContext, limit } = model.info, said = `${model.spec} ${limit.context}`
-    if (declaredContext === undefined || said === saidWindow) return
+    const { declaredContext, limit, limitSource, local, server } = model.info, said = `${model.spec} ${limit.context}`
+    if (said === saidWindow) return
+    const small = windowTooSmall(model.spec, model.info)
+    // Ollama says it with the first reply, once the model is loaded, and a server that isn't up
+    // yet will be asked again before the first turn
+    const assumed = local && limitSource === "default" && (server ? server !== "ollama" : meter.real !== undefined)
+    if (!small && !assumed && declaredContext === undefined) return
     saidWindow = said
+    if (small) return notice({ tone: "bad", mark: "✗", text: options.openAnyway ? `${uiText("This model can't be used, /model chooses another one.", "此模型无法使用，可用 /model 选择其他模型。", "このモデルは使えません。/model で別のモデルを選べます。")} ${small}` : small })
+    if (assumed) return notice({ tone: "warn", mark: "⌁", text: uiText(
+      `The window of ${model.spec} is not known, ${limit.context} tokens are assumed. Set the real one in /settings → Model window.`,
+      `无法得知 ${model.spec} 的窗口大小，暂按 ${limit.context} tokens 计算。可在 /settings → 模型窗口中设置实际值。`,
+      `${model.spec} のウィンドウの大きさが不明なため、${limit.context} トークンと仮定します。実際の値は /settings → モデル上限で設定できます。`,
+    ) })
     notice({ tone: "warn", mark: "⌁", text: uiText(
       `The server runs ${model.spec} with a window of ${limit.context} tokens, not the configured ${declaredContext}. Using ${limit.context}.`,
       `服务器以 ${limit.context} tokens 的窗口运行 ${model.spec}，而不是配置的 ${declaredContext}。按 ${limit.context} 使用。`,
       `サーバーは ${model.spec} を ${limit.context} トークンのウィンドウで実行しています（設定は ${declaredContext}）。${limit.context} を使用します。`,
     ) })
   }
-  /** /model and a changed configuration switch at once; what the server says follows */
+  /** A changed configuration holds at once; what the server says follows */
   const refreshModel = async (): Promise<void> => {
     const { spec } = model
     const info = await registry.probe(spec).catch(() => undefined)
@@ -1911,14 +1917,15 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       // at startup (see defaultModelSpec in llm/setup.ts) — quietly writing a config that
       // won't stick means the next start mysteriously switches back
       rememberBlockedBy: () => envNameInUse("MODEL"),
-      switch: (next, remember = true) => {
+      switch: async (next, remember = true) => {
         let info: ModelInfo
         try {
           // ★ Resolve first, then switch. If resolving fails (unknown provider, no key for
           //   it) not a single field may change — a half-switched model is far worse than
           //   none: spec shows the new one while every turn's request still goes to the
-          //   old one, or every turn reports the same credential error
-          info = registry.resolve(next).info
+          //   old one, or every turn reports the same credential error. Its server is asked
+          //   first: what the receipt says and what is saved must hold for the next turn
+          info = await registry.probe(next)
         } catch (error) {
           if (error instanceof NoCredentialsError || error instanceof UnknownModelError) return error.message
           throw error
@@ -1931,7 +1938,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         // counted by the previous model
         meter.retarget(info)
         remeasure()
-        void refreshModel()
+        sayWindow()
         return undefined
       },
       classifier: () => classifierSpec,
@@ -2111,7 +2118,7 @@ function recoveryLine(kind: RecoveryKind): string {
     case "thinking": return uiText("thinking didn't come to an end; asking again without it", "思考没有结束，关闭思考后重试", "思考が終わらないため、思考なしで再試行します")
     case "empty": return uiText("the reply was empty; asked again", "回复为空，已重新请求", "空の応答だったため、再度求めました")
     case "truncated": return uiText("the reply hit the output limit; asked for the rest", "回复达到输出上限，已要求继续", "応答が出力上限に達したため、続きを求めました")
-    case "cut-call": return uiText("a tool call hit the output limit and didn't run", "工具调用达到输出上限，未执行", "ツール呼び出しが出力上限に達し、実行されませんでした")
+    case "cut-call": return uiText("a tool call was cut off and didn't run", "工具调用被截断，未执行", "ツール呼び出しが途中で切れ、実行されませんでした")
   }
 }
 

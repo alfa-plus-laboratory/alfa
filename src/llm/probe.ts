@@ -214,6 +214,8 @@ export interface ServerFacts extends Partial<ServerProbe> {
   refuses?: readonly string[]
   /** Prompt tokens it counted per token we estimated, from its last reply */
   tokenRatio?: number
+  /** It took a prompt longer than the window we believed in, so the small guess is off the table */
+  outgrown?: boolean
 }
 
 const known = new Map<string, ServerFacts>()
@@ -226,6 +228,11 @@ export function serverFacts(baseURL: string, modelID: string): ServerFacts | und
 export function learn(baseURL: string, modelID: string, facts: ServerFacts): void {
   const key = keyOf(baseURL, modelID)
   known.set(key, { ...known.get(key), ...facts })
+}
+
+export function forgetWindow(baseURL: string, modelID: string): void {
+  const { context: _, ...facts } = known.get(keyOf(baseURL, modelID)) ?? {}
+  known.set(keyOf(baseURL, modelID), { ...facts, outgrown: true })
 }
 
 const asking = new Map<string, Promise<void>>()
@@ -241,13 +248,14 @@ export function refreshFacts(input: ProbeInput): Promise<void> {
         known.set(key, known.get(key) ?? {})
         return
       }
-      const { refuses, tokenRatio, effortLevels } = known.get(key) ?? {}
+      const { refuses, tokenRatio, effortLevels, outgrown } = known.get(key) ?? {}
       known.set(key, {
         // Learned from a refusal, so it holds for servers that don't list their levels
         ...(effortLevels ? { effortLevels } : {}),
         ...found,
         ...(refuses ? { refuses } : {}),
         ...(tokenRatio !== undefined ? { tokenRatio } : {}),
+        ...(outgrown ? { outgrown } : {}),
       })
     })
     .finally(() => asking.delete(key))

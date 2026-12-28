@@ -113,6 +113,11 @@ export interface HostOptions {
   appendSystemPrompt?: string
   /** Model requests per turn at most. Default MAX_STEPS */
   maxTurns?: number
+  /**
+   * Open even if the model's window is too small to work in. Every turn then fails with the
+   * reason, until another model is chosen or the server has more. Default: ContextTooSmallError
+   */
+  openAnyway?: boolean
 }
 
 export interface LimitCaps {
@@ -372,9 +377,10 @@ export interface HostSession {
     /**
      * Switch over. **Either everything switches or not a single field changes** — a
      * returned sentence means it didn't switch, and says why (unknown provider / no key
-     * for it).
+     * for it, a window too small to work in). Its server is asked first, which may take a
+     * moment.
      */
-    switch(spec: string, remember?: boolean): string | undefined
+    switch(spec: string, remember?: boolean): Promise<string | undefined>
     /** auto mode's classifier model; undefined = the conversation's model */
     classifier(): string | undefined
     /**

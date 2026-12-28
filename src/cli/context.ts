@@ -146,7 +146,7 @@ export function renderContextReport(report: ContextReport, model: string): strin
   // written separately, someone who switched models would read this report with the
   // previous model in mind
   lines.push(theme.dim(`  ${model} · ${t.ctxWindow(compact(report.limit), compact(report.budget))}`))
-  if (report.limitSource === "default") lines.push(theme.dim(`  ${t.ctxWindowGuessed}`))
+  if (report.limitSource === "default") lines.push(theme.dim(`  ${t.ctxWindowGuessed(compact(report.limit))}`))
   lines.push(theme.dim(`  ${t.ctxMessages(report.messages)}${report.folded > 0 ? ` · ${t.ctxFolded(report.folded)}` : ""}`))
   // Spend: **not the same kind of thing** as the numbers above, so it gets its own line,
   // with an on-the-spot explanation of why it's so large. Without one, a number ten times

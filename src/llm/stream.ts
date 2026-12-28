@@ -25,11 +25,12 @@ import { createRequestMetrics, withRequestMetrics, finishRequestMetrics, capture
 import type { CacheUsage } from "./cache/index.ts"
 import { reportUsage } from "./usage.ts"
 import { streamText, wrapLanguageModel, type LanguageModelMiddleware, type ModelMessage, type TextStreamPart, type ToolSet } from "ai"
-import { contextLimits } from "../agent/limits.ts"
+import { contextLimits, LARGER_WINDOW } from "../agent/limits.ts"
 import { adaptTools } from "./adapt-tools.ts"
-import { adjust } from "./adjust.ts"
+import { adjust, type Sent } from "./adjust.ts"
+import { LLMError } from "./errors.ts"
 import { estimatePrompt } from "./estimate.ts"
-import { learn, serverFacts } from "./probe.ts"
+import { forgetWindow, learn, serverFacts } from "./probe.ts"
 import type { LLMRegistry } from "./registry.ts"
 import { toInstructions, toModelMessages } from "./to-model-messages.ts"
 import { cutOffCall, explainBadCall, newCallID, repairCall, resolveToolName } from "./tool-call.ts"
@@ -116,11 +117,19 @@ export function stream(registry: LLMRegistry, request: LLMRequest): StreamHandle
       }
       log.warn("request changed after a refusal", { model: request.model, reason: String(failure.error).slice(0, 300) })
       maxOutput = change.maxOutput ?? maxOutput
+      if (change.withoutThinking) forgetful.add(memoryKey(request))
       current = attempt(registry, request, maxOutput)
     }
   }
   return { info: first.info, events: events(), toolsStarted: () => current.toolsStarted() }
 }
+
+/**
+ * Sessions whose earlier thinking was refused, by model. It stays in the history, so sent
+ * again it would be refused again at every step.
+ */
+const forgetful = new Set<string>()
+const memoryKey = ({ execution, model }: LLMRequest): string => `${execution?.sessionId ?? ""} ${model.providerID}/${model.modelID}`
 
 /** What the estimate of a prompt may be short by */
 const ESTIMATE_MARGIN = 256
@@ -129,7 +138,7 @@ const MIN_OUTPUT = 1_024
 
 interface Attempt extends StreamHandle {
   toolsStarted(): boolean
-  target: { baseURL?: string; modelID: string }
+  target: Sent
 }
 
 function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number | undefined): Attempt {
@@ -141,8 +150,9 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
   // Servers that add the two up refuse a prompt that fits, if the reply asked for doesn't.
   // ⚠ Not where the window is only a guess: past it the replies would get shorter for nothing
   const estimate = estimatePrompt(request)
-  const guessed = before.limitSource === "default" && !before.local
-  const room = guessed ? Infinity : before.limit.context - Math.ceil(estimate * (facts?.tokenRatio ?? 1)) - ESTIMATE_MARGIN
+  const guessed = before.limitSource === "default" && (!before.local || estimate > before.limit.context)
+  const promptTokens = Math.ceil(estimate * (facts?.tokenRatio ?? 1)) + ESTIMATE_MARGIN
+  const room = guessed ? Infinity : before.limit.context - promptTokens
   const maxOutput = Math.min(corrected ?? Math.max(MIN_OUTPUT, room), contextLimits(before.limit).maxOutput, request.maxOutputTokens ?? Infinity)
 
   const noToolCalls = request.activeTools?.length === 0 && request.tools.length > 0
@@ -172,7 +182,7 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
   })
 
   const messages: ModelMessage[] = toModelMessages(request.messages, {
-    replay: resolved.replayReasoning ?? "signed",
+    replay: forgetful.has(memoryKey(request)) ? "none" : resolved.replayReasoning ?? "signed",
     replayResponses: resolved.replayResponses === true,
     nativeApplyPatch,
     images: resolved.info.images !== false,
@@ -264,6 +274,8 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
    * drops what doesn't fit without a word.
    */
   async function settle(address: string, tokens: Tokens): Promise<Error | undefined> {
+    // A guess, or what a refusal said before the server was started anew
+    if (tokens.input > (facts?.context ?? resolved.info.limit.context)) forgetWindow(address, request.model.modelID)
     // Of a short prompt the server's own additions are a large part
     if (tokens.input > 0 && estimate > 1_000) learn(address, request.model.modelID, { tokenRatio: Math.min(2, Math.max(0.6, tokens.input / estimate)) })
     if (resolved.info.server !== "ollama" || facts?.context !== undefined) return undefined
@@ -272,9 +284,9 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
     if (context === undefined || estimate * 0.8 <= context || tokens.input > context) return undefined
     return new ContextOverflowError(
       uiText(
-        `The server loaded the model with a window of ${context} tokens and dropped the start of the conversation. Start it with a larger one: OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
-        `服务器加载模型时的窗口只有 ${context} tokens，并丢弃了对话开头。请用更大的窗口启动：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
-        `サーバーは ${context} トークンのウィンドウでモデルを読み込み、会話の先頭を破棄しました。より大きいウィンドウで起動してください：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
+        `The server loaded the model with a window of ${context} tokens and dropped the start of the conversation. Start it with a larger one: ${LARGER_WINDOW.ollama}`,
+        `服务器加载模型时的窗口只有 ${context} tokens，并丢弃了对话开头。请用更大的窗口启动：${LARGER_WINDOW.ollama}`,
+        `サーバーは ${context} トークンのウィンドウでモデルを読み込み、会話の先頭を破棄しました。より大きいウィンドウで起動してください：${LARGER_WINDOW.ollama}`,
       ),
       { promptTokens: estimate, contextTokens: context },
     )
@@ -283,7 +295,7 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
   return {
     info: resolved.info, toolsStarted: () => toolsStarted,
     events: request.restartable && resolved.replayReasoning === "text" ? closeThinking(measured()) : measured(),
-    target: { modelID: request.model.modelID, ...(baseURL !== undefined ? { baseURL } : {}) },
+    target: { modelID: request.model.modelID, maxOutput, promptTokens, thinking: messages.some((one) => Array.isArray(one.content) && one.content.some((part) => part.type === "reasoning")), ...(baseURL !== undefined ? { baseURL } : {}) },
   }
 }
 
@@ -358,6 +370,7 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
    *   piece of thinking in history.
    */
   let pendingSignature: string | undefined
+  let redacted: true | undefined
 
   for await (const part of fullStream) {
     switch (part.type) {
@@ -386,7 +399,8 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
 
       case "reasoning-start":
         currentReasoning = part.id || nextID("rsn")
-        pendingSignature = undefined
+        pendingSignature = redactedThinking(part.providerMetadata)
+        redacted = pendingSignature !== undefined || undefined
         yield { type: "reasoning-start", id: currentReasoning }
         break
       case "reasoning-delta": {
@@ -404,7 +418,7 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
         yield {
           type: "reasoning-end",
           id: part.id || currentReasoning || nextID("rsn"),
-          ...(signature ? { signature } : {}),
+          ...(signature ? { signature, ...(redacted ? { redacted } : {}) } : {}),
         }
         currentReasoning = undefined
         pendingSignature = undefined
@@ -465,6 +479,8 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
         }
         options.onRawUsage?.(part.usage.raw, part.usage.inputTokens, observedCacheUsage(part.usage), part.usage.outputTokens)
         yield { type: "step-finish", finishReason: part.finishReason, tokens: toTokens(part.usage) }
+        // Whatever came before it, nobody may take this for an answer
+        if (part.finishReason === "content-filter") yield { type: "error", error: refused(part.providerMetadata) }
         break
 
       case "error":
@@ -479,6 +495,14 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
   }
 }
 
+/** The provider's safety filter ended the reply. Anthropic says which rule it was */
+function refused(metadata: unknown): Error {
+  const details = (metadata as { anthropic?: { stopDetails?: { category?: string; explanation?: string } } } | undefined)?.anthropic?.stopDetails
+  const why = [details?.category && `(${details.category})`, details?.explanation].filter(Boolean).join(" ")
+  // The explanation can hold any words, "try again later" too
+  return Object.assign(new LLMError(uiText(`The provider refused this request. ${why}`, `服务商拒绝了该请求。${why}`, `プロバイダーがこのリクエストを拒否しました。${why}`).trim(), "invalid_request"), { isRetryable: false })
+}
+
 /** llama.cpp, when asked with `return_progress` */
 function promptProgress(raw: unknown): LLMEvent | undefined {
   const progress = isRecord(raw) ? raw["prompt_progress"] : undefined
@@ -488,13 +512,21 @@ function promptProgress(raw: unknown): LLMEvent | undefined {
   return { type: "prefill", processed, total, cached: typeof cache === "number" ? cache : 0 }
 }
 
-/** Anthropic's thinking signature. Must go back verbatim when replaying history, or 400. */
+interface ReasoningMetadata {
+  anthropic?: { signature?: unknown; redactedData?: unknown }
+  openai?: { reasoningEncryptedContent?: unknown }
+}
+
+/** See ReasoningPart.signature. Must go back verbatim when replaying history, or 400. */
 function extractSignature(metadata: unknown): string | undefined {
-  if (!metadata || typeof metadata !== "object") return undefined
-  const anthropic = (metadata as Record<string, unknown>)["anthropic"]
-  if (!anthropic || typeof anthropic !== "object") return undefined
-  const signature = (anthropic as Record<string, unknown>)["signature"]
-  return typeof signature === "string" ? signature : undefined
+  const { anthropic, openai } = (metadata ?? {}) as ReasoningMetadata
+  const signature = anthropic?.signature ?? openai?.reasoningEncryptedContent
+  return typeof signature === "string" && signature.length > 0 ? signature : undefined
+}
+
+function redactedThinking(metadata: unknown): string | undefined {
+  const data = ((metadata ?? {}) as ReasoningMetadata).anthropic?.redactedData
+  return typeof data === "string" ? data : undefined
 }
 
 /** Missing SDK fields remain unknown in diagnostics, even though legacy billing uses zero. */
