@@ -67,8 +67,8 @@ export function createTurns({ options, settings, models, view, store, emitter, s
       notice({ tone: "warn", mark: "⌁", text: line })
     }
     // Kept even so: switching to a model that takes images later makes them visible, and
-    // this one gets a note saying an image was there (see toModelMessages). Only shown
-    // when the user set false themselves — the default is yes
+    // this one gets a note saying an image was there (see toModelMessages). False comes from
+    // the configuration or from the server itself — the default is yes
     if (images.length > 0 && models.current.info.images === false) {
       const line = t.imageTextOnly(models.current.spec)
       notice({ tone: "warn", mark: "⌁", text: line })
@@ -213,7 +213,7 @@ function verdictLine(verdict: Verdict): string | undefined {
   switch (verdict) {
     case "empty": return uiText("stopped: the model gave no answer", "已停止：模型没有给出回答", "停止しました：モデルが回答を返しませんでした")
     case "truncated": return uiText("stopped: the reply was cut off by the output limit", "已停止：回复被输出上限截断", "停止しました：応答が出力上限で途切れました")
-    case "loop": return uiText("stopped: the model kept making the same calls", "已停止：模型一直重复相同的调用", "停止しました：モデルが同じ呼び出しを繰り返しました")
+    case "loop": return uiText("stopped: the model kept making the same calls, or invalid ones", "已停止：模型一直重复相同或无效的调用", "停止しました：モデルが同じ呼び出し、または無効な呼び出しを繰り返しました")
     case "leaked-tool-call": return uiText(
       "stopped: the model's tool calls arrive as text. The server may need --jinja (llama.cpp) or --tool-call-parser (vLLM)",
       "已停止：模型的工具调用以文本形式返回。服务器可能需要 --jinja（llama.cpp）或 --tool-call-parser（vLLM）",

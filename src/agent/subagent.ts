@@ -64,6 +64,7 @@
  * ⚠ The tool list is **filtered, never reordered**: it is the earliest cache prefix, and
  *   the registry's sorted order is what makes it stable (see tool/registry.ts).
  */
+import { atPrompt } from "../env/reader.ts"
 import { forgetReads } from "../fs/freshness.ts"
 import { killAll as killProcessJobs } from "../tool/bash/jobs.ts"
 import { appendOutput, cursor, drain, exited, waitForChange, wake, type JobOutput } from "../tool/job-output.ts"
@@ -261,7 +262,7 @@ export class TooManyAgentsError extends Error {
     super(
       `Not started: ${limit} subagents are queued or running, and that is the limit. Send this one when a report has come in, ` +
         `or stop one you no longer need with ${callHint("job")}, action kill.` +
-        (flow ? "" : " If the work really has more parts, the user can raise the limit with /agentflow."),
+        (flow ? "" : atPrompt(" If the work really has more parts, the user can raise the limit with /agentflow.", "")),
     )
     this.name = "TooManyAgentsError"
   }

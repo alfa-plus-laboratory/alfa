@@ -100,7 +100,10 @@ for (const stage of ["fixture-check", "model", "recovery", "acceptance-check"] a
     .replace('const cli = resolve(import.meta.dir, "../src/cli/main.ts")', `const cli = ${JSON.stringify(stub)}`)
     .replace(/from "\.\/(.*?)"/g, (_match, name: string) => `from ${JSON.stringify(name === "tasks.ts" ? taskFile : resolve(import.meta.dir, "../eval", name))}`)
   writeFileSync(runner, fixtureRunner)
-  const acceptance = stage === "fixture-check" ? 'await new Promise(() => {}); export {}' : 'import {existsSync} from "node:fs"; if (existsSync("completed")) await new Promise(() => {}); throw new Error("fixture not fixed");'
+  // ⚠ A promise nobody settles is not enough: Bun ends then, and the stage was over after 20 ms.
+  // Whether the loop below saw it was luck
+  const forever = "await new Promise((resolve) => setTimeout(resolve, 60_000))"
+  const acceptance = stage === "fixture-check" ? `${forever}; export {}` : `import {existsSync} from "node:fs"; if (existsSync("completed")) ${forever}; throw new Error("fixture not fixed");`
   writeFileSync(taskFile, `export const tasks = ${JSON.stringify([{ id: "stub-task", prompt: "fixture", files: {}, oracle: {}, acceptance }])}`)
   writeFileSync(prices, JSON.stringify({ "stub/model": { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } }))
   writeFileSync(stub, `
@@ -108,7 +111,7 @@ import { writeFileSync } from "node:fs"
 const args = process.argv.slice(2)
 const stage = ${JSON.stringify(stage)}
 if (stage === "model" || args.includes("--continue")) {
-  await new Promise(() => {})
+  ${forever}
 } else {
   if (stage === "recovery") writeFileSync(args[args.indexOf("--report") + 1]!, ${JSON.stringify(JSON.stringify(knownReport))})
   writeFileSync("completed", "done")

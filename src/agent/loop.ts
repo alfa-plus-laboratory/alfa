@@ -24,6 +24,7 @@
  * ── Why the exit test ignores finishReason ──
  * See needsAnotherRound(). This is the easiest place in this file to get wrong.
  */
+import { atPrompt } from "../env/reader.ts"
 import { uiText } from "../i18n/index.ts"
 import {
   ContextOverflowError,
@@ -49,7 +50,7 @@ import { fixedTokens, promptSize, type PromptSize } from "./context.ts"
 import { Emitter, type RecoveryKind, type UIEvent } from "./events.ts"
 import { contextLimits } from "./limits.ts"
 import { Processor, type ProcessorOutcome } from "./processor.ts"
-import { EMPTY_NOTE, EndlessWatch, GIVEN_UP, LEAKED_NOTE, NO_STEPS_LEFT, RECOVERY_LIMITS, RepeatGuard, THINKING_OFF_AFTER, truncatedNote } from "./recovery.ts"
+import { EMPTY_NOTE, EndlessWatch, GIVEN_UP, invalidAgain, InvalidCalls, LEAKED_NOTE, NO_STEPS_LEFT, RECOVERY_LIMITS, RepeatGuard, THINKING_OFF_AFTER, truncatedNote } from "./recovery.ts"
 import { liveHistory, toLLMMessages } from "./to-model-messages.ts"
 import { accumulateBilled, emptyTokens } from "./tokens.ts"
 import { appendUserMessage, type Attachment, type UserMessageInput } from "./user-message.ts"
@@ -194,7 +195,7 @@ export type Verdict =
   | "truncated"
   /** The model wrote a tool call as text */
   | "leaked-tool-call"
-  /** The same calls over and over */
+  /** The same calls over and over, or calls that are never valid */
   | "loop"
   | "step-limit"
   /** Even relieved, the history doesn't fit */
@@ -279,6 +280,7 @@ export class Loop {
     let told = false
     const guard = new RepeatGuard((attempt) => emitter.emit({ type: "recovery", kind: "repeat", attempt: attempt - 1, limit: RECOVERY_LIMITS.repeat }))
     const offered = tools.map((tool) => guard.wrap(tool))
+    const invalid = new InvalidCalls()
 
     while (true) {
       if (input.abortSignal.aborted) {
@@ -503,6 +505,16 @@ export class Loop {
         const text = slip === "leaked-call" ? LEAKED_NOTE : slip === "empty" ? EMPTY_NOTE : slip === "truncated" ? truncatedNote(again) : undefined
         if (text) this.append({ sessionID: input.sessionID, text, synthetic: true })
       }
+      const wrong = slip === undefined ? invalid.add(final) : undefined
+      if (wrong && wrong.times > 1) {
+        const attempt = wrong.times - 1, limit = RECOVERY_LIMITS["invalid-call"]
+        emitter.emit({ type: "recovery", kind: "invalid-call", attempt, limit })
+        if (attempt >= limit) {
+          gaveUp = GIVEN_UP["invalid-call"]
+          break
+        }
+        if (attempt > 1) this.append({ sessionID: input.sessionID, text: invalidAgain(wrong.tool, wrong.times), synthetic: true })
+      }
       if (guard.looped) {
         gaveUp = GIVEN_UP.repeat
         break
@@ -657,7 +669,7 @@ export class Loop {
 // ─────────────────────────────────────────────── What a reply was worth
 
 /** What went wrong with a finished reply, if anything did */
-function judge(reply: ProcessorOutcome, request: LLMRequest, info: ModelInfo | undefined): Exclude<RecoveryKind, "repeat" | "thinking"> | undefined {
+function judge(reply: ProcessorOutcome, request: LLMRequest, info: ModelInfo | undefined): Exclude<RecoveryKind, "repeat" | "thinking" | "invalid-call"> | undefined {
   // Without a limit on calls that don't run, a word nobody knows yet costs a hundred requests
   if (reply.tools > 0) return reply.finishReason === "length" || reply.unrun ? "cut-call" : undefined
   // A progress note ends nothing, and the loop goes on by itself (isSettled)
@@ -803,10 +815,18 @@ function toError(value: unknown): Error {
 
 /** Context overflow, and the user wants to make room themselves: a line they can act on */
 function describe(error: Error): Error {
-  const hint = new ContextOverflowError(
-    `Context window exceeded. Run /compact to fold this session into a summary and keep going, ` +
-      `or /clear to start fresh. (${error.message})`,
-  )
+  const hint = new ContextOverflowError(atPrompt(
+    uiText(
+      "The context window is full. Fold this session into a summary with /compact, or begin a new one with /clear.",
+      "上下文窗口已满。可用 /compact 把本会话折叠成摘要，或用 /clear 开始新会话。",
+      "コンテキストウィンドウがいっぱいです。/compact でこのセッションを要約するか、/clear で新しいセッションを始めてください。",
+    ),
+    uiText(
+      "The context window is full. Compact this session, or start a new one.",
+      "上下文窗口已满。请压缩本会话，或开始新会话。",
+      "コンテキストウィンドウがいっぱいです。このセッションを圧縮するか、新しいセッションを始めてください。",
+    ),
+  ) + ` (${error.message})`)
   hint.cause = error
   return hint
 }
@@ -818,9 +838,9 @@ function tooSmall(promptTokens: number, context: number): Error {
     ? [`The request needs about ${n} tokens, but this server gives ${context}.`, `该请求约需 ${n} tokens，但此服务器只提供 ${context}。`, `このリクエストには約 ${n} トークンが必要ですが、このサーバーの上限は ${context} です。`]
     : [`This server refuses the request of about ${n} tokens as too long.`, `该请求约 ${n} tokens，服务器认为过长并拒绝了它。`, `約 ${n} トークンのリクエストは長すぎるとして、サーバーに拒否されました。`]
   return new ContextOverflowError(uiText(
-    `${en} Start the server with a larger context, or use /clear to begin a new session.`,
-    `${zh}请用更大的上下文启动服务器，或用 /clear 开始新会话。`,
-    `${ja}より大きなコンテキストでサーバーを起動するか、/clear で新しいセッションを始めてください。`,
+    `${en} Start the server with a larger context, or ${atPrompt("use /clear to begin a new session", "start a new session")}.`,
+    `${zh}请用更大的上下文启动服务器，或${atPrompt("用 /clear ", "")}开始新会话。`,
+    `${ja}より大きなコンテキストでサーバーを起動するか、${atPrompt("/clear で", "")}新しいセッションを始めてください。`,
   ))
 }
 

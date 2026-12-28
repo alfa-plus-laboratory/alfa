@@ -56,6 +56,8 @@ export type RecoveryKind =
   | "truncated"
   /** A tool call cut off by the output limit */
   | "cut-call"
+  /** Calls of one tool that never run, because their arguments are wrong each time */
+  | "invalid-call"
 
 export interface CompactionInfo {
   sessionID: string

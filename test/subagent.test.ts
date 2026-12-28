@@ -15,7 +15,8 @@ import { MAX_ALIVE_JOBS, MAX_FLOW_ALIVE_JOBS } from "../src/agent/flow.ts"
 import { MAX_STEPS } from "../src/prompt/max-steps.ts"
 import { Store } from "../src/session/store.ts"
 import { newSessionID } from "../src/session/id.ts"
-import { __resetNamesForTest, reserveName } from "../src/tool/background.ts"
+import { reserveName } from "../src/tool/background.ts"
+import { __resetForTest } from "../src/tool/bash/jobs.ts"
 import type { LLMEvent, LLMRequest, ModelInfo } from "../src/llm/types.ts"
 import type { ToolContext } from "../src/tool/types.ts"
 import { JobTool } from "../src/tool/job.ts"
@@ -76,7 +77,8 @@ interface HarnessOptions {
 }
 
 function harness(options: HarnessOptions = {}) {
-  __resetNamesForTest()
+  // Commands of a file that ran before this one are still in the table
+  __resetForTest()
   let letGo = () => {}
   const held = new Promise<void>((resolve) => {
     letGo = resolve

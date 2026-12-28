@@ -2,13 +2,16 @@
  * The session as a host program gets it: openSession, the options a driver needs, and the
  * actions that change the session. No terminal, no child process.
  */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { z } from "zod"
+import { Emitter, type UIEvent } from "../src/agent/events.ts"
 import { clearSession, compactSession, resumeSession } from "../src/host/actions.ts"
 import { TurnQueue } from "../src/host/queue.ts"
+import { createInbox } from "../src/host/session-inbox.ts"
 import { SessionExistsError, SessionInUseError, UnknownSessionError } from "../src/host/types.ts"
 import { maxStepsPrompt } from "../src/prompt/max-steps.ts"
+import { Store } from "../src/session/store.ts"
 import type { ToolDef } from "../src/tool/types.ts"
 import { stubServer, type StubReply, type StubServer } from "./helpers/cli.ts"
 import { hostBench, type HostBench } from "./helpers/host.ts"
@@ -95,6 +98,68 @@ test("★ a background command that ends wakes the idle model, and it can tell t
   expect(lastText(server.requests.at(-1))).toMatch(/Background command "(sleep\S*)" has ended with exit code 1\. It was: sleep 0\.8; echo 3 failed; exit 1\nIts output is not read yet: `job`, action output, id \1\. Go on with what waited for it, or tell the user how it went\./)
   await queue.idle()
   expect(server.requests).toHaveLength(3)
+})
+
+test("★ once the user has gone on to something else, that a command has ended goes along with what they say next", async () => {
+  reply = (body) => body.messages.at(-1).role === "user" && lastText(body).includes("serve") ? { tools: [{ name: "bash", args: { command: "sleep 1; echo gone", background: true } }] } : { text: "ok" }
+  const host = await bench.open(), queue = new TurnQueue(host)
+  const say = async (text: string): Promise<void> => { queue.submit({ text }); await queue.idle() }
+  await say("serve")
+  await say("what is a monad?")
+  await until(() => bench.notices.some((one) => /^sleep\S* finished/.test(one.text)))
+  const before = server.requests.length
+  await say("and a functor?")
+  expect(server.requests).toHaveLength(before + 1)
+  expect(JSON.stringify(server.requests.at(-1).messages.slice(-2))).toMatch(/Background command [^ ]+ has ended with exit code 0\. .*and a functor\?/)
+  expect(JSON.stringify(server.requests.at(-1).messages)).not.toContain("Go on with what waited for it")
+})
+
+describe("news that can wait", () => {
+  const session = { id: "s" }
+  function inbox(options: { writing?: () => boolean } = {}) {
+    const store = new Store(":memory:"), said: string[] = []
+    let woken = 0, closing = false
+    const emitter = new Emitter<UIEvent>()
+    emitter.on((event) => { if (event.type === "message.user") said.push(event.parts.map((part) => part.type === "text" ? part.text : "").join()) })
+    const box = createInbox({ store, emitter, session, cwd: "/tmp", busy: () => false, closing: () => closing, soonMs: 30, ...options })
+    box.onWake(() => { woken++ })
+    return { box, said, woken: () => woken, close: () => { closing = true; store.close() } }
+  }
+  const news = (n: number) => ({ along: `job ${n} ended`, alone: `job ${n} ended. Tell the user.` })
+
+  test("★ nobody speaks: after a moment it is worth a request, one for all there is", async () => {
+    const { box, said, woken, close } = inbox()
+    box.soon(news(1))
+    expect([said, woken()]).toEqual([[], 0])
+    await until(() => woken() === 1)
+    expect([said, box.take()]).toEqual([["job 1 ended. Tell the user."], []])
+    close()
+  })
+
+  test("★ somebody is writing: it waits for them, and goes along with the message", async () => {
+    let writing = true
+    const { box, said, woken, close } = inbox({ writing: () => writing })
+    box.soon(news(1))
+    await Bun.sleep(100)
+    expect([said, woken()]).toEqual([[], 0])
+    expect(box.take()).toEqual(["job 1 ended"])
+    writing = false
+    await Bun.sleep(1_100)
+    expect([said, woken()]).toEqual([[], 0])
+    close()
+  })
+
+  test("not in another session, and not into a store that is closed", async () => {
+    const one = inbox(), other = inbox()
+    one.box.soon(news(1))
+    session.id = "t"
+    other.box.soon(news(2))
+    other.close()
+    await Bun.sleep(100)
+    expect([one.said, one.woken(), one.box.take(), other.said]).toEqual([[], 0, [], []])
+    session.id = "s"
+    one.close()
+  })
 })
 
 test("what a finished command left behind is only mentioned with the next message", async () => {

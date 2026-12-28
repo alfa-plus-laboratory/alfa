@@ -47,6 +47,8 @@ export interface InteractiveDeps extends HostSession {
   ui: {
     preview(label: string, text: string): void
     clearPreview(): void
+    /** See HostView.writing */
+    writing(): boolean
   }
   /** The main agent's phase, turn clock and writing speed (cli/activity.ts) */
   activity: Activity

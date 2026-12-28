@@ -16,10 +16,13 @@ import { note } from "./note.ts"
 
 export const MAX_STEPS = 100
 
+const NO_MORE_CALLS = "and no more tool calls will run in it"
+export const isMaxStepsNote = (text: string): boolean => text.includes(NO_MORE_CALLS)
+
 /**
  * A message at the end of the conversation, not a part of the system prompt: system text and
  * tool list stay as they were, and with them the server's cache of the whole history.
  */
 export const maxStepsPrompt = (limit: number): string => note(
-  `This turn has used all of its ${limit} steps, and no more tool calls will run in it. End it with a message: what is done, what is left unfinished and where you stopped, and the next step. The work can go on from there in the next turn.`,
+  `This turn has used all of its ${limit} steps, ${NO_MORE_CALLS}. End it with a message: what is done, what is left unfinished and where you stopped, and the next step. The work can go on from there in the next turn.`,
 )

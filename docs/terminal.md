@@ -1,6 +1,8 @@
-# Terminal interaction
+# alfa in the terminal
 
-One chronological transcript uses native terminal scrollback. Answers, edits, errors and approval receipts are permanent; only the current action and input are repainted. `/detail` retrieves tool records, `/jobs` and `/agents` retrieve background work. This avoids an application-owned history viewport and preserves terminal selection, SSH and tmux behavior.
+The conversation goes into the terminal's own scrollback and stays there: answers, diffs, errors, and what you approved. Only the last rows, with the current action and your input, are drawn again. So scrolling, selecting and copying work as they always do, also over SSH and in tmux. `/detail` shows a tool call in full, `/jobs` and `/agents` the background work.
+
+The pictures below are sketches: the wording depends on your language and the width of the terminal.
 
 Idle:
 ```text
@@ -21,22 +23,23 @@ While it works:
 anthropic/claude-opus-5 · ▓▓▓░░░░░ 41% ctx · cache 96% · 1.2M tokens · 48 tok/s
 ```
 
-The alfa mark on the running line moves while a turn runs: a brightness sweep while
-thinking, the α writing itself while writing, a gap running round its loop while a tool
-runs, still and yellow while a retry waits. The
-phase and turn clock follow it. Thinking shows as a two-row tail that is not kept; a
+The running line shows what alfa is doing and for how long; its mark stands still and turns
+yellow while a retry waits. Thinking shows as a two-row tail that is not kept; a
 `∴ thought 8.2s` receipt stays for blocks over a second. Settings → Thinking display
 switches to the full thinking in the transcript, or off; Settings → Animation stops the
-mark and the clock. Idle draws nothing.
+mark and the clock.
 
 The pinned rows show the plan's progress (one row, not the checklist), every subagent not
-yet closed — running, queued, or suspended (finished, and wakeable by the main agent with
-its memory) — and background processes still running. `/agents <id> kill` stops one and
+yet closed (running, queued, or suspended: finished, and a message from the main agent wakes
+it with its memory) and background commands still running. `/agents <id> kill` stops one and
 `/agents kill` all of them; they keep their conversation, and the main agent can wake them.
-The footer shows the context bar, the actual cache hit rate (`/cache-hit`,
-first requests excluded; `—` when unknown), the tokens this session has spent, subagents
-included, and the latest output speed (`~` while estimating). At launch the empty input box shows one tip behind a `tip` label; once
-the first message is sent the box stays empty.
+The footer shows how full the context is, how much of the prompts came from the provider's
+cache (`—` when unknown), the tokens this session has spent, subagents included, and the
+latest output speed (`~` while estimating). At launch the empty input box shows a tip.
+
+When a background command ends, alfa hears of it. If nothing was said since it was started,
+alfa goes on with the result at once. Otherwise the news waits a few seconds and goes along
+with your next message if you are writing one.
 
 Consecutive tools:
 ```text
@@ -47,7 +50,7 @@ Tests passed.
 ›
 ```
 
-Diff (including default-allowed edits):
+A change to a file:
 ```text
 edit src/config.ts +1 -1
 - if (!value) return fallback
@@ -147,11 +150,8 @@ n fallback
 › 次のテストも確認してください
 ```
 
-These are interaction wireframes, not exact localized output snapshots. Actual wording depends on language and terminal width. Replies and diffs are committed as whole lines and left to the terminal's own wrapping, so a terminal that reflows on resize reflows them too. No alternate screen, mouse capture or permanent columns is used, and nothing animates while idle.
-
-Resizing automatically clears and rebuilds the current viewport at the new dimensions.
-Native scrollback is not cleared; the current streamed tail and input draft are retained.
-`Ctrl-L` remains available for manual recovery.
+When the window changes its size, the last rows are drawn again; the scrollback is left alone.
+Ctrl-L draws them again by hand.
 
 ## Going back
 
@@ -194,13 +194,9 @@ Bash results show the last six output lines in compact mode. Truncation includes
 Expanded mode prints full output. Nonzero exits and HTTP errors are marked as
 failures even when the tool call itself completed normally.
 
-The input uses horizontal separators, with working directory, model and context
-usage underneath. Menus, completion and session selection use a consistent
-selection highlight. This interaction design draws on
-[Pi](https://github.com/badlogic/pi-mono); alfa keeps its own terminal implementation.
+The look owes much to [Pi](https://github.com/badlogic/pi-mono).
 
-Three keys are easier to miss, because they belong to one situation each. They can be written
-into `config.json` by hand:
+Three settings that are easy to miss, as they are written in `config.json`:
 
 | Key | |
 | --- | --- |
@@ -210,36 +206,27 @@ into `config.json` by hand:
 
 ## Runtime and SSH
 
-Ask alfa about its current sandbox or permissions to inspect live runtime facts.
-The `environment` tool reports the backend, path grants, temporary directory and
-supported controls. The saved sandbox preference applies in every permission mode, `/permission auto` included.
+Ask alfa what it may do right now, and it looks: which mode holds, whether the sandbox is on,
+which folders are open to it.
 
-For a saved SSH alias, ask “inspect pc1, then test the connection with true”.
-The `ssh` tool uses host OpenSSH and existing config, keys and agent. First access to each host
-shows an approval. Auto applies its silent risk check instead, and bypass connects at
-once; neither creates remembered grants. Press Enter/y for one call or s to allow
-that exact host alias for the current conversation, including subagents; configured local SSH helpers are
-included in that approval. `/ssh` lists grants; `/ssh revoke HOST|all` revokes them
-and cancels active calls. Switching conversations or exiting clears the grants.
-Configuration inspection does not connect. Strict
-host-key checking remains enabled, and this tool does not provide an interactive
-terminal. Ordinary shell commands follow the selected sandbox setting.
+For a host in your SSH configuration, ask “inspect pc1, then test the connection with true”.
+alfa uses your own OpenSSH with its configuration, keys and agent. The first connection to
+each host asks: Enter or y for one call, s for every call to that host in this conversation,
+subagents included. In `auto` the silent check decides instead, and in `bypass` nothing does.
+`/ssh` lists what you allowed; `/ssh revoke HOST|all` takes it back and stops running calls.
+Host keys are checked strictly, and there is no interactive terminal on the other side.
 
-
-Settings → OS sandbox (experimental) toggles shell filesystem isolation.
-Default is off because platform support is incomplete. It is absent from the slash-command
-menu. Startup reports the setting only when enabled; it applies in auto mode too.
-Changing it stops active commands and subagents first. Off runs shell commands with host filesystem access.
-Tool approvals and file-tool path authorization remain separate.
+Settings → OS sandbox (experimental) keeps shell commands inside the workspace, in every
+permission mode. It is off by default, because not every system supports it. Switching it
+stops running commands and subagents first. Approvals and the rules for the file tools are
+separate from it.
 
 Settings → Model window edits the current model's context and maximum output
-limits in tokens. Empty input retains the current effective value. Saving updates
-the context meter, compaction budget and subsequent requests immediately, and
-survives restart. A local server is asked for the window it runs with, and a larger
+limits in tokens. Empty input keeps the current value. A change holds at once and after a
+restart. A local server is asked for the window it runs with, and a larger
 number here is not used. If it doesn't say, 32K tokens are assumed and a line below the banner
 says so; the names of known hosted models keep their full window. Below 16K setup and
 `/model` don't take a model. A start with one still opens, so that another can be chosen.
-
 
 `/permission auto` is alfa's autonomous mode, and the one a session starts in
 unless `--permission` or a previously saved choice says otherwise. Reads and edits in
@@ -259,10 +246,9 @@ Approvals stay in a fixed card above the draft. The card shows
 the operation, one line that says why it asks ("uses the network: curl") and the choices; background output
 scrolls above it. ↑/↓ move between the choices and ⏎ takes the one under the cursor —
 it starts on allow once, so ⏎ alone still allows once; digits and y/s/a/n pick directly.
-Press d for full details, where ↑/↓ scroll (PgUp/PgDn scroll anywhere). Tab switches
-between the card and the preserved draft, which only shows when it has text. If a draft already exists, typing continues there
-until Tab selects the card; Enter does not submit it during approval. Esc rejects.
-The original editor and cursor are restored after approval or cancellation.
+Press d for full details, where ↑/↓ scroll (PgUp/PgDn scroll anywhere). Esc rejects. If you
+were typing when the card came, your keys still go into the draft until Tab selects the card,
+and Enter does not send it meanwhile.
 
 "Session" and "always" name every rule they store, for example `npm test *`. There is
 neither for commands that delete, publish or reach machines, for a line whose parts can't
@@ -274,6 +260,11 @@ names and everyday options, and asks again for one that takes a program
 (`npm audit fix` after `npm audit`). What is stored counts for
 a command that stands by itself or in a row, not inside a loop, a condition or a group.
 
+A command that only looks runs without a question if it is plain: `git status`, `rg name src`,
+`ls | head`. With loops, variables, substitutions, or options alfa doesn't know, it asks, and
+so does every program that can run others, such as `npm`, `find -exec` or `awk`. The plain
+ones get no keys from your environment.
+
 Shift-Tab goes through confirm, default, acceptEdits, plan and auto. The choice is kept
 for the next start, except `plan` and `bypass`. A switch ends nothing that runs, neither
 the turn nor a background command: the next call goes by the new mode, and a line names
@@ -283,7 +274,7 @@ what goes on. When the terminal is closed, background commands end with alfa.
 | --- | --- | --- |
 | `confirm` | nothing but questions to you | every gated call, reads included |
 | `default` | reading, searching and commands that only look | edits, all other commands, network, MCP |
-| `acceptEdits` | like `default`, and edits in the workspace | all other commands, network, MCP, edits of protected files |
+| `acceptEdits` | like `default`, and edits in the workspace, `mkdir`, `touch`, `cp` and `mv` there included | all other commands, network, MCP, edits of protected files |
 | `plan` | only what changes nothing | the finished plan; approving it ends plan mode |
 | `auto` | reads and edits in the workspace; the rest after a silent check | after repeated blocks or failed checks, and before the first read outside the workspace |
 | `bypass` | everything your rules allow | what your rules say asks |
@@ -297,8 +288,8 @@ both when you write the file by hand. Without the sign `-p` and hosts start in
 `bypass` is reached with `--permission bypass`, `/permission bypass` or from a host
 program, never with Shift-Tab, and lasts for that session. `/settings` → Permissions can
 start with it every time, after a warning. It stands in red in the banner and the status
-line. `--permission dontAsk` is `default` with a refusal in place of each question, which is
-also what every run without a keyboard does.
+line. `--permission dontAsk` is `default` with a refusal in place of each question. A run
+where nobody can answer refuses what its mode would ask as well.
 
 Protected files are those that other programs run or trust: `.git`, CI workflows,
 `.alfa`, `.husky`, shell start files and similar. Reading a file that may hold secrets
@@ -409,51 +400,20 @@ rules outside of `permissions`. `?` stands for a comma that belongs to a name. O
 that never applies is left alone. Rules in a `.alfa/config.json` of the project don't apply,
 because alfa has no settings of a project, and the start says so.
 
-confirm does not offer session/always choices for generic tool approvals because it
-asks again even for allow rules. It doesn't put an approval in front of the `ask` tool:
-the question itself is the thing you answer. Path and SSH host grants are separate from
-it. Not every internal tool invokes the permission gate.
+`confirm` offers no "session" and no "always", because it asks again even for what a rule
+allows.
 
-Auto does not print automatic-approval receipts. The agent receives a blocked tool
-result with the reason, and chooses a safer approach or asks you in the conversation.
+In `auto` nothing is said about what passed. A call that is blocked shows with its reason;
+alfa reads the same reason and tries something safer, or asks you.
 
-References: [Pi extension UI](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/extensions.md)
-provides confirm dialogs and custom overlays; [OpenCode permissions](https://opencode.ai/docs/permissions/)
-documents once/always/reject choices. Alfa retains its own single-column renderer.
+## Prompt cache
 
-## Cache debugger
+Providers and local servers keep what they have read of a prompt and charge or compute less
+for it the next time. `/cache-hit` shows how much of the recent requests came from there, by
+model and effort: what was read from the cache, and what could have been at most. `—` means
+that the provider doesn't say, `~` that the number is an estimate.
 
-`/cache-hit` prints a compact recent-cache overview and returns immediately to the
-conversation. `/debugger` → Cache opens the detailed menu: Overview, Request details, Models & task types, and Adapter & limitations.
-`/context` keeps its existing session statistics and adds only the `/cache-hit` link
-after the provider/local-estimate explanation, before the `/compact` hint.
-
-The cache overview groups by provider/model and final transmitted effort, and shows
-actual cache reads, structural ceiling, and retrospective
-ceiling utilization (paired actual reads / structural ceiling). Unknown values use a
-dash and estimates use `~`. Omitted effort is labeled provider default, never inferred
-from the model name or thinking toggle. Thinking modes and token budgets are kept separate
-as well. Each group has its own token-weighted rates and coverage. Browsing never sends
-model requests.
-
-Diagnostics start with the process and retain the latest 500 completed requests across
-conversations and agent roles. Active requests appear when they finish. Restarting clears
-the history. No prompt bodies or credentials are retained. `--report PATH` writes a full
-invocation report on exit when explicitly requested.
-
-Responses, Chat Completions and Anthropic all capture final requests for compatible
-candidate comparison. Raw streaming usage preserves fields the SDK can discard or replace
-with zero. Chat input includes cached tokens; Anthropic totals add ordinary input, cache
-reads and cache writes. Unknown fields and ambiguous server-side iterations stay unknown.
-Anthropic records explicit cache breakpoint positions. Moving a breakpoint does not
-change content fingerprints; cache-control policies remain isolated. Its measured prefix
-excludes the uncached suffix and remains usable if content through that boundary matches.
-
-Hit rates use paired token-weighted counters. Contradictory observations are excluded
-from aggregates and remain visible in detail. Growing histories reuse completed input measurements when an older request remains a
-full prefix, or a measured Anthropic cache boundary still matches. An older usable
-measurement takes precedence over a longer unmeasured or pending branch. The debugger
-reports the measurement basis and boundary. Partial changed segments without measured
-boundaries, model-specific eligibility and retention remain unverified. A compatible protocol is not a promise of provider cache
-support. Fingerprints, mismatch positions and reason codes are evidence, not proof of a
-provider cache miss.
+`/debugger` → Cache has every request of this run, the latest 500: which part of the prompt
+was the same as before, and where it began to differ. That is a hint and no proof of why the
+provider missed. Nothing in there makes a request, and prompts and keys are not kept.
+`--report <file>` writes the figures of a run when it ends.

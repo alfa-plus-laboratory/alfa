@@ -108,6 +108,26 @@ describe("a turn", () => {
     expect((await d.end()).exit).toBe(1)
   })
 
+  // A host has no place to type one, and "works in the terminal only" was the answer there
+  test("★ nothing a host or a script gets to read tells it to type a slash command", async () => {
+    const refusal = { error: { code: 400, message: "request (60000 tokens) exceeds the available context size (32768 tokens), try increasing it", type: "exceed_context_size_error", n_prompt_tokens: 60_000, n_ctx: 32_768 } }
+    const { server, bench } = scripted(() => Response.json(refusal, { status: 400 }))
+    writeFileSync(join(bench.root, "AGENTS.md"), "Use tabs.")
+    const config = join(bench.dir, "config", "alfa", "config.json")
+    writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), folders: { [bench.root]: { trust: "untrusted", seenAt: "2026-01-01" } } }))
+    const d = drive(bench)
+    d.user("hi")
+    expect(await d.result()).toMatchObject({ is_error: true, result: expect.stringMatching(/^The request needs about 60000 tokens, but this server gives 32768\. Start the server with a larger context, or start a new session\.$/) })
+    const { stderr } = await d.end(), command = /(?:^|[\s"'`])\/[a-z]+(?=[\s.;,"'`]|$)/
+    expect(`${d.raw.filter((line) => !line.includes('"subtype":"init"')).join("\n")}\n${stderr}`.replaceAll(bench.dir, "")).not.toMatch(command)
+    const told = JSON.stringify(server.requests.find((body) => !isTitle(body)).messages.at(-1))
+    expect(told).toContain("This folder is not trusted yet")
+    expect(told).not.toContain("/trust")
+    const run = await bench.run(["-p", "hi"])
+    expect([run.exit, run.stderr.replaceAll(bench.dir, "")]).toEqual([1, expect.stringContaining("start a new session")])
+    expect(run.stderr.replaceAll(bench.dir, "")).not.toMatch(command)
+  })
+
   test("★ an answer cut off at the output limit is one result; a call written as text is shown as the call it is", async () => {
     const { bench } = scripted((_body, turn) => [
       { text: '<tool_call>\n{"name": "bash", "arguments": {"command": "echo hi"}}\n</tool_call>' },

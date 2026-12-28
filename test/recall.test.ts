@@ -5,6 +5,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { compactionMessage, withHistoryIndex } from "../src/agent/compact.ts"
+import { maxStepsPrompt } from "../src/prompt/max-steps.ts"
 import type { MessageWithParts, Part } from "../src/session/schema.ts"
 import { editedFiles, renderTurn, searchTurns, splitTurns } from "../src/session/turns.ts"
 import { RecallTool } from "../src/tool/recall.ts"
@@ -192,6 +193,37 @@ describe("what stands in for the folded history", () => {
     for (const kept of ["1. TASK", "hint 39", "from earlier are not listed"]) expect(text).toContain(kept)
     expect(text).not.toContain("hint 3 ")
     expect(text.length).toBeLessThan(9_000)
+  })
+
+  // Stopping a request and writing it again in a better form is what people do. The abandoned
+  // one was kept whole, and forty rules of the valid one became twenty-two, whatever the window
+  test("★ after a stopped request the new one is kept whole, also when a remark came behind it", () => {
+    const ending = (finish: string, ...before: MessageWithParts[]) => {
+      const reply = replied("I had begun to")
+      Object.assign(reply.info, { finish })
+      return [...before, reply]
+    }
+    const rules = Array.from({ length: 40 }, (_, i) => `Rule ${i + 1}: keep to this point number ${i + 1} exactly.`)
+    const ends = { interrupted: ending("interrupted"), error: ending("error"), length: ending("length"), steps: ending("stop", note(maxStepsPrompt(100))) }
+    for (const [how, end] of Object.entries(ends)) for (const context of [16_384, 32_768, 65_536, 200_000]) {
+      const history = [
+        said("old idea ".repeat(8_000)), ran("bash", {}, "ok"), ...end,
+        said(`TASK ${rules.join(" ")}`), ran("bash", {}, "ok"), said("use tabs please"), ran("bash", {}, "ok"),
+      ]
+      const text = compactionMessage(history, { text: "GOAL: x" }, { limit: { context, output: 32_000 }, ...(context < 200_000 ? { profile: "compact" as const } : {}) })
+      expect({ how, context, missing: rules.filter((rule) => !text.includes(rule)) }).toEqual({ how, context, missing: [] })
+      expect(text).toMatch(/1\. old idea [^\n]+ …\(\d+ characters left out\)… [^\n]+\n2\. TASK [^\n]+\n3\. use tabs please\n<\/user-messages>/)
+    }
+  })
+
+  test("★ what was typed in between uses the room there is, and a stopped request may be the real task", () => {
+    const long = Array.from({ length: 60 }, (_, i) => `Point ${i} is one of many points.`).join(" ")
+    const stopped = message("assistant", { type: "text", text: "I will" })
+    Object.assign(stopped.info, { finish: "interrupted" })
+    for (const history of [
+      [said("TASK"), ran("bash", {}, "ok"), said(long), ran("bash", {}, "ok"), said("use tabs"), ran("bash", {}, "ok")],
+      [said(long), ran("bash", {}, "ok"), stopped, said("use tabs"), ran("bash", {}, "ok")],
+    ]) expect(compactionMessage(history, { text: "GOAL: x" }, full)).toContain(long)
   })
 
   test("★ of a long message its end stays: the task stands under what was pasted", () => {

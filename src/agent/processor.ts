@@ -59,6 +59,10 @@ export interface ProcessorOutcome {
   reasoning: string
   /** It made calls and not one of them ran, for a reason only the provider knows */
   unrun: boolean
+  /** Tools whose calls were turned down before they ran: wrong arguments, or no such tool */
+  invalid: string[]
+  /** Tools that did run */
+  ranTools: string[]
   /** It was going round in circles, or thinking without an end, and reading stopped there */
   endless: boolean
 }
@@ -73,6 +77,7 @@ export class Processor {
   private toolMetadata = new Map<string, Record<string, unknown>>()
   /** Calls whose executor really began. "running" only says the arguments are complete */
   private started = new Set<string>()
+  private turnedDown = new Set<string>()
   /** When a streaming part was last saved. See saveSoon */
   private savedAt = new Map<string, number>()
   private finishReason: string | undefined
@@ -201,6 +206,7 @@ export class Processor {
       case "tool-error": {
         const part = this.openTool(event.callID, event.tool)
         const start = startOf(part)
+        if (!this.started.has(event.callID)) this.turnedDown.add(event.callID)
         part.state = {
           status: "error",
           input: inputOf(part),
@@ -299,6 +305,7 @@ export class Processor {
     this.text.clear()
     this.reasoning.clear()
     this.tools.clear()
+    this.turnedDown.clear()
     this.written = []
     this.toolCalls = 0
     // The same words again aren't a reply that goes round in circles
@@ -510,8 +517,14 @@ export class Processor {
       commentary: this.written.some((part) => part.type === "text" && part.responses?.phase === "commentary"),
       reasoning: this.said((part) => part.type === "reasoning"),
       unrun: this.unrun,
+      invalid: this.toolsOf(this.turnedDown),
+      ranTools: this.toolsOf(this.started),
       endless: this.endless,
     }
+  }
+
+  private toolsOf(calls: ReadonlySet<string>): string[] {
+    return [...new Set([...calls].flatMap((callID) => this.tools.get(callID)?.tool ?? []))]
   }
 
   private said(which: (part: TextPart | ReasoningPart) => boolean): string {

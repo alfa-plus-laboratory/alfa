@@ -263,6 +263,7 @@ export async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<
   deps.onBusy((busy) => shell.setBusy(busy))
   deps.ui.preview = (label, text) => shell.setPreview(label, text)
   deps.ui.clearPreview = () => shell.clearPreview()
+  deps.ui.writing = () => shell.writing()
   deps.onResize(() => shell.paint())
   /**
    * The picker is drawn in the live area, where the input box is drawn too — after

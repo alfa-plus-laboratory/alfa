@@ -60,6 +60,8 @@ export interface HostView {
   /** A longer answer to the user, not from the model */
   reply(text: string, tone?: NoteTone): void
   turnStart?(): void
+  /** Somebody is writing the next message at this moment, or one waits for its turn. News that can wait goes along with it */
+  writing?(): boolean
   /** What `/model` can switch to, at the start and whenever it changes */
   modelsChanged?(choices: string[]): void
 }

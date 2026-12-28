@@ -143,6 +143,8 @@ test("★ setup tests the window behind the test request: Ollama only knows it o
     }, undefined, { startup: true })).toBe("fixture/tiny")
     expect(said.join("\n")).toContain("fixture/tiny has a context window of 4096 tokens. alfa needs at least 16384. Start the server with a larger one: OLLAMA_CONTEXT_LENGTH=32768 ollama serve")
     expect(loadConfig().model).toBe("fixture/tiny")
+    // Neither the window nor whether it takes images: nobody chose that, and the server is asked at every start
+    expect(loadConfig().providers!["fixture"]!.models).toEqual({ tiny: { disabled: false } })
   } finally {
     server.stop()
     for (const [key, value] of [["XDG_CONFIG_HOME", before.config], ["XDG_DATA_HOME", before.data]] as const) value === undefined ? delete process.env[key] : process.env[key] = value

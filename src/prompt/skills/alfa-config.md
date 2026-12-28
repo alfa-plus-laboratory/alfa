@@ -52,7 +52,7 @@ Under `providers.<id>.models.<name>`:
 - `profile`: `auto` (default), `full` or `compact`. `compact` is a short prompt with few tools; auto takes it for a local endpoint and for a window up to 64K.
 - `sampling`: `temperature`, `topP`, `topK`, `minP`, `presencePenalty`. Nothing is sent that is not set here or known for the model family.
 - `thinkingBudget`: tokens the model may think per reply, where the server can limit it. `extraBody`: fields sent with every request as they are.
-- `images`: `false` for a model that rejects images. It gets a one-line note instead.
+- `images`: `false` for a model that rejects images. It gets a one-line note instead. A local server is asked at every start, so it needs no entry.
 - `promptProfile`: `openai-codex` for a GPT model on `openai-responses` that should edit with patches.
 
 On the provider, `"local": true` says that a server runs on the user's own hardware when its address does not show it, and `false` that a private address leads to a hosted service.

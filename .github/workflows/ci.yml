@@ -43,6 +43,18 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # Without these their tests skip themselves and nobody notices: the ripgrep half of the
+      # search, what zsh reads differently, the bubblewrap sandbox. Ubuntu keeps bubblewrap from
+      # working until the sysctl allows it (the job sandbox-linux has it the other way). The last
+      # line fails if something is still missing
+      - name: Install what tests need
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep zsh bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          rg --version && zsh --version && bwrap --ro-bind / / --unshare-user --unshare-pid --proc /proc true
+
       - name: Typecheck
         run: bun run typecheck
 
@@ -109,17 +121,12 @@ jobs:
     with:
       targets: '["linux-x64", "windows-x64"]'
 
-  # The Linux sandbox backend (bubblewrap) has no other CI coverage: without bwrap the
-  # kernel-level sandbox tests skip themselves. Two runs, because Linux users meet two
-  # situations. Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, so
-  # the first run checks that an installed-but-blocked bwrap is reported as unavailable
-  # with the reason (the first CI run of this job found alfa calling it available and
-  # failing every command with "setting up uid map"). The second run lifts the restriction
-  # and checks that the sandbox actually isolates. Informational until the second run has
-  # been green for a while.
+  # Linux users meet the sandbox in two situations. The job above has a bubblewrap that works.
+  # This one has what Ubuntu 23.10 and later install: AppArmor keeps it from working, and alfa
+  # has to call it unavailable and say why. It once called it available, and every command then
+  # failed with "setting up uid map".
   sandbox-linux:
     runs-on: ubuntu-24.04
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -130,13 +137,12 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install bubblewrap
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Install bubblewrap, and make sure that it is blocked
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          if bwrap --ro-bind / / true; then echo "::error::bubblewrap works here, so this job tests nothing" >&2; exit 1; fi
 
       - name: Sandbox tests, user namespaces restricted (Ubuntu default)
         run: bun test test/sandbox.test.ts test/auto-access.test.ts
-
-      - name: Sandbox tests, user namespaces allowed
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          bun test test/sandbox.test.ts test/auto-access.test.ts

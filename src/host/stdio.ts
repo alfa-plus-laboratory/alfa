@@ -729,6 +729,7 @@ export class Driver {
         warn(text)
       },
       reply: (text) => { if (this.command) this.command.push(text); else warn(text) },
+      writing: () => this.waiting.length > 0,
     }
   }
 

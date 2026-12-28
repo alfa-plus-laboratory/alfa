@@ -157,7 +157,8 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   const emitter = new Emitter<UIEvent>()
   /** Receipts go into the transcript; auto's silent allows don't get one of their own */
   const notice = (one: Notice): void => view.notice(one)
-  const inbox = createInbox({ store, emitter, session, cwd, busy: () => runner.isBusy(session.id) })
+  const busy = (): boolean => runner.isBusy(session.id)
+  const inbox = createInbox({ store, emitter, session, cwd, busy, writing: () => view.writing?.() ?? false, closing: () => closing })
   /**
    * The main agent's current checklist, for the pinned plan row. Fed by its own todo
    * calls; on session switch and compaction it is recomputed by latestPlan so it always
@@ -382,7 +383,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     onChange: () => liveChanged?.(),
   })
 
-  const messages = createMessages({ store, emitter, session, cwd, reachable, subagents, inbox, trust, closing: () => closing })
+  const messages = createMessages({ store, emitter, session, cwd, busy, reachable, subagents, inbox, trust, closing: () => closing })
 
   /**
    * Data sources for `/jobs` and `/agents`. **Separate**, not one.

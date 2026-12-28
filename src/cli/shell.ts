@@ -95,6 +95,8 @@ export interface ShellDeps {
   pasteText?(text: string): string
 }
 
+const WRITING_MS = 30_000
+
 export class Shell {
   private readonly deps: ShellDeps
   private release: (() => void) | undefined
@@ -106,6 +108,7 @@ export class Shell {
    */
   private previewLabel = ""
   private previewText = ""
+  private keyAt = 0
   /** One-off hint, gone at the next keypress */
   private note = ""
   /** Ctrl-C was pressed once while idle */
@@ -188,6 +191,11 @@ export class Shell {
     this.paint()
   }
 
+  /** Somebody is typing the next message. A line left standing for a while is none */
+  writing(): boolean {
+    return this.deps.editor.text.trim().length > 0 && Date.now() - this.keyAt < WRITING_MS
+  }
+
   clearPreview(): void {
     if (this.previewLabel === "") return
     this.previewLabel = ""
@@ -229,6 +237,7 @@ export class Shell {
   private completionHidden = false
   private readonly onKey = (key: Key): void => {
     this.note = ""
+    this.keyAt = Date.now()
     if (key.name === "paste" && key.text && this.deps.pasteText) key = { ...key, text: this.deps.pasteText(key.text) }
     if (key.ctrl && key.name === "l") {
       clearInteractiveViewport(this.deps.region)

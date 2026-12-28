@@ -9,6 +9,7 @@
 import { windowTooSmall } from "../agent/limits.ts"
 import type { AuthStore } from "../config/auth.ts"
 import { rememberClassifierEnabled, rememberClassifierModel, setDefaultModel } from "../config/config.ts"
+import { atPrompt } from "../env/reader.ts"
 import { envNameInUse } from "../env/vars.ts"
 import { uiText } from "../i18n/index.ts"
 import { chooseProfile, parseModelRef, resolveTypedModel, type LLMRegistry } from "../llm/registry.ts"
@@ -96,9 +97,9 @@ export function createModels({ options, probed, settings, auth, view, changed, c
     saidWindow = said
     if (small) return notice({ tone: "bad", mark: "✗", text: options.openAnyway ? `${uiText("This model can't be used, /model chooses another one.", "此模型无法使用，可用 /model 选择其他模型。", "このモデルは使えません。/model で別のモデルを選べます。")} ${small}` : small })
     if (assumed) return notice({ tone: "warn", mark: "⌁", text: uiText(
-      `The window of ${model.spec} is not known, ${limit.context} tokens are assumed. Set the real one in /settings → Model window.`,
-      `无法得知 ${model.spec} 的窗口大小，暂按 ${limit.context} tokens 计算。可在 /settings → 模型窗口中设置实际值。`,
-      `${model.spec} のウィンドウの大きさが不明なため、${limit.context} トークンと仮定します。実際の値は /settings → モデル上限で設定できます。`,
+      `The window of ${model.spec} is not known, ${limit.context} tokens are assumed. Set the real one in ${atPrompt("/settings → Model window", "the settings of the model")}.`,
+      `无法得知 ${model.spec} 的窗口大小，暂按 ${limit.context} tokens 计算。可在${atPrompt(" /settings → 模型窗口", "模型设置")}中设置实际值。`,
+      `${model.spec} のウィンドウの大きさが不明なため、${limit.context} トークンと仮定します。実際の値は${atPrompt(" /settings → モデル上限", "モデルの設定")}で設定できます。`,
     ) })
     notice({ tone: "warn", mark: "⌁", text: uiText(
       `The server runs ${model.spec} with a window of ${limit.context} tokens, not the configured ${declaredContext}. Using ${limit.context}.`,

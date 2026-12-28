@@ -90,8 +90,8 @@ versions on one model; use it before changing a prompt on a feeling.
 
 ## Commits
 
-English, prefixed `feat:` / `fix:` / `docs:` / `release:`; the subject says what changed
-and why. **No `Co-Authored-By`**, and no AI attribution of any kind. If the change carries
+English, prefixed `feat:` / `fix:` / `docs:` / `test:` / `refactor:` / `release:`; the
+subject says what changed and why. **No `Co-Authored-By`**, and no AI attribution of any kind. If the change carries
 weight, add an entry to the status section of DESIGN.md (write down the criterion
 and where the asymmetry lies, not a changelog). Bug fixes and copy tweaks only bump the
 patch version.
