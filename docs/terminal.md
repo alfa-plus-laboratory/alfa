@@ -5,7 +5,7 @@ One chronological transcript uses native terminal scrollback. Answers, edits, er
 Idle:
 ```text
 The parser now preserves empty values.
-› tips /resume picks up an earlier session
+› tip /resume picks up an earlier session
 ```
 
 While it works:
@@ -34,7 +34,7 @@ yet closed — running, queued, or suspended (finished, and wakeable by the main
 its memory) — and background processes still running. `/agents <id> suspend` stops one
 and keeps it; `/agents <id> kill` removes it for good, `/agents kill` removes them all. The footer shows the context bar, the actual cache hit rate (`/cache-hit`,
 first requests excluded; `—` when unknown), the tokens this session has spent, subagents
-included, and the latest output speed (`~` while estimating). At launch the empty input box shows one tip behind a `tips` label; once
+included, and the latest output speed (`~` while estimating). At launch the empty input box shows one tip behind a `tip` label; once
 the first message is sent the box stays empty.
 
 Consecutive tools:
@@ -58,10 +58,10 @@ Approval:
 ```text
   ● write ../neighbor/config.ts
 ──────────────────────────────────────────────────────────────
-  ⚠ Approve · path.write
+  ⚠ Approve · write outside the workspace
 
     /private/work/neighbor/config.ts
-    Outside initial workspace. Exact file only; no parent directory access is granted.
+    outside the workspace; this opens only this file
 
   Proceed?
   ❯ 1. allow once (y)
@@ -72,7 +72,7 @@ Approval:
   ⏎ select · ↑↓ move · d details · esc reject
 ```
 Once answered, the card goes and a receipt stays under the tool line:
-`✓ path.write · allow once · /detail <callID>`.
+`✓ write outside the workspace · allow once · /detail <callID>`.
 
 A question (the `ask` tool):
 ```text
@@ -97,12 +97,28 @@ space and submits from a Done row. The answers stay under the call:
     · Which checks should run before commit? → typecheck, lint
 ```
 
+A plan (`plan` mode) is written into the transcript and stays there; under it stands a question:
+```text
+  ● plan
+
+    1. Read the flag in src/cli.ts
+    2. Pass it on to the parser
+
+  ? Start with this plan?
+
+  ❯ 1. Start the work
+    2. Keep planning
+       Stops here; say what you want next.
+    3. Say what should change…
+```
+What is typed there goes to the model, which stays in `plan` and comes back with another one.
+
 Slash commands:
 ```text
 ▌ /think
 
-  ⎿ thinking on
-    shown from the next turn
+  ⎿ extended thinking: on
+    remembered — /think switches it
 ```
 The command is echoed as typed and what it prints hangs under the elbow, so it can't be
 mistaken for the model's answer — including a setting flipped mid-turn.
@@ -117,7 +133,7 @@ Subagent serializer:
 + newValue
 › /agents
 parser · running · parser investigation
-serializer · exited · serializer investigation
+serializer · finished · serializer investigation
 › /agents serializer
 ```
 
@@ -237,7 +253,7 @@ instruction files may influence the model, not how tools are approved.
 ## Approval cards and permission modes
 
 Approvals stay in a fixed card above the draft. The card shows
-why approval is needed, the operation and the choices together; background output
+the operation, one line that says why it asks ("uses the network: curl") and the choices; background output
 scrolls above it. ↑/↓ move between the choices and ⏎ takes the one under the cursor —
 it starts on allow once, so ⏎ alone still allows once; digits and y/s/a/n pick directly.
 Press d for full details, where ↑/↓ scroll (PgUp/PgDn scroll anywhere). Tab switches

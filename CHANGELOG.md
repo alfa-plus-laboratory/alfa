@@ -47,6 +47,9 @@ Permissions
   the plan. `bypass` runs everything your own rules allow, and is only reached with
   `--permission bypass`, the settings or a host program. `--permission dontAsk` refuses what
   would have asked.
+- The plan stays in the transcript, and instead of a yes or no you can type what should
+  change.
+- An approval card says in one line, in your language, why it asks.
 - Your own rules: `permissions` with `allow`, `ask` and `deny` in `config.json`, for commands,
   files, web sites and MCP tools. They hold in every mode.
 - grep never stops to ask. It skips files that may hold secrets and names them.
@@ -77,15 +80,18 @@ MCP and skills
 
 For scripts and other programs
 
-- **`-p` prints only the answer on stdout.** Tool lines and notices go to stderr. The exit
-  code is not 0 when the turn failed, ran into a limit or gave no answer.
+- **`-p` prints only the answer on stdout**, while the model writes it. Tool lines and notices
+  go to stderr. What was written stays when you interrupt it. The exit code is not 0 when the
+  turn failed, was interrupted, ran into a limit or gave no answer.
 - Text piped into `alfa -p "…"` is added to the prompt.
 - `--input-format stream-json --output-format stream-json` drives a whole session over stdin
   and stdout, in the format of Claude Code. `alfa host <op>` looks after servers and stored
   sessions. See `docs/host.md`.
 - New options: `--output-format json`, `--session-id`, `--resume <id>`, `--fork-session`,
   `--append-system-prompt`, `--max-turns`, `--trust`, `--endpoint-stdin`,
-  `--permission-mode`. An option or a word alfa doesn't know is an error now.
+  `--permission-mode`. An option or a word alfa doesn't know is an error now, and so is
+  `--resume` without an id where nobody can choose from the list.
+- `alfa auth login --no-key --base-url …` sets up a server that needs no key.
 
 Security
 
@@ -107,7 +113,16 @@ Also
 
 - The program loads in about 40 ms instead of 190 and uses less memory. Downloads are less
   than half the size.
-- The status line shows the tokens this session has spent.
+- The status line shows the tokens this session has spent. `/think` and `/effort` are one
+  setting now: `/think off` holds until you choose an effort again, and the line shows either
+  at once.
+- An answer to a question may begin with a digit. A digit only moves the cursor; Enter
+  chooses.
+- The first setup knows llama.cpp, Ollama, LM Studio and vLLM by name, needs no key for a
+  server of your own, and Esc goes back a step.
+- `/help` lists every command. Chinese and Japanese texts were gone through, and menus and
+  notices keep their shape on a narrow screen.
+- `/view` is gone. `--plain` and `--no-mouse` are accepted and do nothing.
 - A turn that failed no longer runs one more tool, and Ctrl-C or a signal takes background
   jobs and MCP servers down with it, also with `-p`.
 - Two alfa processes can't work on the same session at the same time; the second is told

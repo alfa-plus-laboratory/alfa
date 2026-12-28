@@ -9,11 +9,11 @@ alfa -p "Which tests cover the parser?"
 git diff | alfa -p "Review this" --output-format json
 ```
 
-- `text` (default): the answer on stdout and nothing else. Tool calls, notes and errors go to stderr.
+- `text` (default): the answer on stdout and nothing else, written while the model writes it. Tool calls, notes and errors go to stderr, and so does a short remark before a tool call. What was written stays when the run is stopped.
 - `json`: one line, the `result` line described below.
 - `stream-json`: every step as a line, then the result.
 
-Text that is piped in follows the prompt. The exit code is 0 for a finished turn, 1 for a failed one, 2 for a wrong command line and 130 for an interrupted run. Nobody can approve anything in such a run: what would ask is refused, and the model is told so. Pick the mode with `--permission-mode`.
+Text that is piped in follows the prompt. The exit code is 0 for a finished turn, 1 for a failed one, 2 for a wrong command line, 130 for an interrupted run and 141 when the reader of stdout went away. Nobody can approve anything in such a run: what would ask is refused, and the model is told so. Pick the mode with `--permission-mode`.
 
 ## A session over stdin and stdout
 
@@ -26,7 +26,7 @@ Both directions are JSON, one object per line, in the shapes of Claude Code's `s
 | Option | |
 |---|---|
 | `--session-id <uuid>` | id of the new session |
-| `--resume <id>` | go on with that session; with `--fork-session` in a copy |
+| `--resume <id>` | go on with that session; with `--fork-session` in a copy. The id is needed: nobody can choose from a list here |
 | `--model <provider/model>`, `--effort <level>` | for this session, nothing is saved |
 | `--permission-mode <mode>` | `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`, `dontAsk` |
 | `--append-system-prompt <text>` | added to the end of the system prompt |
@@ -72,8 +72,8 @@ Arguments as JSON on stdin, one line `{"ok":true,"data":…}` or `{"ok":false,"e
 | `probe` | | version, the configured model, its window as the server reports it |
 | `discover` | `type`, `base_url`, `api_key` | what answers at an address: models, windows, images |
 | `configure` | `provider`, `model`, `context`, `max_output`, `vision` | store a provider and make its model the default |
-| `list_sessions` | `limit`, `include` | newest first, without subagents |
-| `read_transcript` | `path`, `before`, `max_bytes`, `subagents` | a page of a session, the last one without `before` |
+| `list_sessions` | `limit`, `include` | newest first, without subagents. `entrypoint` is `cli`, or `host` for a session a program started |
+| `read_transcript` | `path`, `before`, `max_bytes`, `subagents` | a page of a session, going backwards: the last one without `before` or with 0 |
 | `rename_session`, `delete_session` | `session_id`, `title` | an open session is not deleted |
 | `usage_scan` | `budget_ms` | tokens per session, hour and model |
 

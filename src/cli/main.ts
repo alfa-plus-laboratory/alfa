@@ -134,9 +134,9 @@ Options:
       --resume [id]     go on with this session; without an id, choose from a list
       --session-id <id> id of the new session, a UUID
       --fork-session    with --resume or --continue: go on in a copy
-      --report <path>   write machine-readable invocation metrics
+      --report <path>   write the figures of this run to a JSON file
       --thinking        enable extended thinking where supported
-      --effort <level>  none | low | medium | high | xhigh | max (default: provider's)
+      --effort <level>  none | low | medium | high | xhigh | max (default: the model's)
       --reasoning       show the model's reasoning as it streams
       --no-color        disable ANSI colors
       --no-markdown     print the model's replies as raw text
@@ -158,19 +158,19 @@ Options:
   -v, --version         print version
 
 Interactive keys:
-  enter                 send (queues while a turn is running)
+  enter                 send; while it works, it sees the message at its next step
   ctrl-j / alt-enter    newline
-  ctrl-l                clear and redraw the viewport
+  ctrl-l                redraw the screen
   ctrl-v                paste an image from the clipboard (also: @image.png)
   esc                   interrupt the current turn
-  /detail               retrieve full tool output from the session
+  /detail               show a tool call in full
   shift-tab             next permission mode
-  /                     command palette (/resume switches sessions)
+  /                     commands
   ctrl-c                clear input; twice on an empty line to exit
 
 Credentials:
-  ${me} auth login             save a provider (stored 0600 in your home dir)
-  ${me} auth list              show configured providers, keys masked
+  ${me} auth login             save a provider and its key
+  ${me} auth list              show the providers, keys masked
 
   Environment variables always override stored values:
     ANTHROPIC_API_KEY  [ANTHROPIC_BASE_URL]
@@ -178,6 +178,12 @@ Credentials:
     ALFA_KEY_<NAME>  [ALFA_BASE_URL_<NAME>]
     ALFA_MODEL
 `
+}
+
+/** A wrong command line stops here: nothing is read, sent or stored */
+function refuse(why: string): number {
+  process.stderr.write(theme.red(`${why}\n`) + theme.dim(`\n${programName()} --help\n`))
+  return 2
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
@@ -240,8 +246,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       allowPositionals: true,
     })
   } catch (error) {
-    process.stderr.write(theme.red(`${(error as Error).message}\n\n`) + usage())
-    return 2
+    // The rest of parseArgs' sentence is about positional arguments, which there are none of
+    return refuse((error as Error).message.split(". To specify")[0]!)
   }
 
   const flags = parsed.values
@@ -254,11 +260,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return 0
   }
 
-  /** A wrong command line stops here: nothing is read, sent or stored */
-  const refuse = (why: string): number => {
-    process.stderr.write(theme.red(`${why}\n`) + theme.dim(`\n${programName()} --help\n`))
-    return 2
-  }
   // ★ A stray word is no detail to skip over. `alfa hots probe` used to start a session, and
   //   what the caller piped in, a key included, went to the model as the first message
   if (parsed.positionals.length > 0) return refuse(`Unknown command "${parsed.positionals[0]}".`)
