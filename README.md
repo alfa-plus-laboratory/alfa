@@ -54,7 +54,7 @@ alfa uninstall confirm
 
 This removes the installed binary, global configuration, saved credentials, session data, and the current directory's `.alfa/` if present. Other projects' `.alfa/` directories and `PATH` entries are left alone. On Windows, follow any printed cleanup command to remove the renamed executable after exit.
 
-Shell isolation uses macOS Seatbelt or Linux bubblewrap (`bwrap`, installed through your OS package manager). On platforms without a supported backend, shell execution fails closed; file tools remain available. Windows users can use WSL with bubblewrap.
+Shell commands can be isolated with macOS Seatbelt or Linux bubblewrap (`bwrap`, installed through your OS package manager). This sandbox is optional and off by default: `/settings` → OS sandbox. While it is on and there is no working backend, shell commands are refused; file tools remain available. On Windows it works in WSL with bubblewrap.
 
 ## Start and configure
 
@@ -78,7 +78,8 @@ Named providers share three protocol adapters: `anthropic`, `openai-responses` (
 
 Any server with the Chat Completions API works: llama.cpp, vLLM, SGLang, Ollama, LM Studio. Add it in `/settings` with the Chat Completions protocol and its address; a key isn't needed.
 
-- alfa asks the server which context window it runs with and plans with that number, or with a smaller one from your settings. It needs 16K tokens; 32K and more is where work gets comfortable. Start the server with the window you want: a larger number in alfa's settings doesn't make it bigger.
+- alfa asks the server which context window it runs with and plans with that number, or with a smaller one from your settings. It needs 16K tokens, and with less setup and `/model` don't take the model; 32K and more is where work gets comfortable. Start the server with the window you want: a larger number in alfa's settings doesn't make it bigger.
+- If the server doesn't say its window, alfa assumes 32K and tells you. Set the real one in `/settings` → Model window. A known hosted model (Claude, GPT, Gemini, …) behind a gateway of your own keeps its full window and the full prompt.
 - An endpoint counts as local if it needs no key or has a private address; `"local": true` or `false` on the provider decides otherwise. Local models and windows up to 64K get a short prompt and a short tool list. `"profile": "full"` or `"compact"` in the model's settings chooses by hand.
 - Per model you can also set `sampling`, `thinkingBudget`, `extraBody`, and one or both halves of `limit`. `/effort none` turns thinking off where the server can.
 

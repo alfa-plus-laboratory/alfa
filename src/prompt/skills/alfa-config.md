@@ -19,7 +19,7 @@ There is no `~/.alfa/config.json`. In a repository, `.alfa/` holds `memory/`, `s
 - For `auth.json`: **never read it.** `/setting` and `{{program}} auth login` ask for the key without showing it, and the program loads, merges and writes in one step; `read` then `edit` is exactly the wrong shape for you.
 - **A real vendor key must never pass through you**: do not print one, accept one in the conversation or put one on a command line. A key that was pasted should be treated as exposed and rotated. Send the user to `/setting` or `{{program}} auth login`.
 - `auth login` preserves existing model records, limits and reasoning settings. It tests the key when a model is given.
-- A local server without a key uses `noKey: true`, not a dummy credential.
+- A local server without a key uses `noKey: true`, not a dummy credential. `{{program}} auth login --no-key --base-url <address>` sets one up.
 
 ## Providers
 
@@ -48,14 +48,14 @@ The environment is stronger than both files: `{{envPrefix}}KEY_<NAME>` and `{{en
 
 Under `providers.<id>.models.<name>`:
 
-- `limit`: context and output tokens. alfa asks a local server for its real window and uses the smaller number. Without either it assumes 32,768 for a local endpoint and 256,000 for a public one. A larger number does not make the model take more; the server has to be started with it.
+- `limit`: context and output tokens. alfa asks a local server for its real window and uses the smaller number. Without either it assumes 32,768 for a local endpoint and says so, 256,000 for a public one and for the name of a known hosted model behind a local gateway. A larger number does not make the model take more; the server has to be started with it. Below 16,384 `/model` does not take the model.
 - `profile`: `auto` (default), `full` or `compact`. `compact` is a short prompt with few tools; auto takes it for a local endpoint and for a window up to 64K.
 - `sampling`: `temperature`, `topP`, `topK`, `minP`, `presencePenalty`. Nothing is sent that is not set here or known for the model family.
 - `thinkingBudget`: tokens the model may think per reply, where the server can limit it. `extraBody`: fields sent with every request as they are.
 - `images`: `false` for a model that rejects images. It gets a one-line note instead.
 - `promptProfile`: `openai-codex` for a GPT model on `openai-responses` that should edit with patches.
 
-On the provider, `"local": true` says that a server runs on the user's own hardware when its address does not show it.
+On the provider, `"local": true` says that a server runs on the user's own hardware when its address does not show it, and `false` that a private address leads to a hosted service.
 
 `/effort none|low|medium|high|xhigh|max|default` sets how hard the model thinks; `none` turns thinking off where that is possible, and `default` sends nothing. An endpoint that rejects the setting needs `/effort default`. `/think on|off` switches thinking itself.
 

@@ -269,7 +269,7 @@ export interface HostSession {
    * `/jobs`); see the two data sources in main()
    */
   agents(): readonly JobSnapshot[]
-  /** `/agents kill`: kill every subagent of this session for good. Returns the names killed. */
+  /** `/agents kill`: stop every working subagent. They keep their conversations. Returns their names. */
   killAgents(): Promise<string[]>
   /** `/agents <id> suspend`: stop it but keep its memory for resume. Returns the receipt. */
   suspendAgent(id: string): Promise<string>

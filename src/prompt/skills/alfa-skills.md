@@ -39,7 +39,7 @@ description: how a release is cut here (version bump, tag format, what CI does w
 The body, in markdown, at most 32 KB.
 ```
 
-`description` is required, and a skill without one is not loaded at all. Until the skill is opened, that line is all a session sees of it, so write when it is wanted and what it covers, in at most 160 characters.
+`description` is required, and a skill without one is not loaded at all. Until the skill is opened, that description is all a session sees of it, so write when it is wanted and what it covers, in at most 160 characters. It may span lines (`description: >`).
 
 Good: `how a release is cut here (version bump, tag format, what CI does with it)`
 Bad: `release process`, which is true and will never be opened.

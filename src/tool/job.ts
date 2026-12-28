@@ -57,7 +57,7 @@ const DESCRIPTION = `Lists, reads or stops background work: commands started wit
 - output: what a job printed since you last read it, and whether it still runs. After starting a server, pass \`wait\` to get its first output instead of using sleep.
 - kill: stops it. The result says whether the process is really gone; report it as stopped only then. A stopped subagent keeps its conversation, and a \`message\` wakes it.
 
-A subagent's report reaches you on its own, so look at one only when the user asks how it is going. Stop a server you no longer need; it holds its port until the session ends.`
+A subagent's report reaches you on its own, and so does the end of a command, so look at one only when the user asks how it is going. Stop a server you no longer need; it holds its port until the session ends.`
 
 export const JobTool: ToolDef<Args> = {
   id: "job",
@@ -66,7 +66,7 @@ export const JobTool: ToolDef<Args> = {
   description: DESCRIPTION,
   parameters: Parameters,
   compact: {
-    description: "Lists, reads or stops background commands and subagents. Stop a server you no longer need. A subagent's report arrives on its own; read one only when the user asks how it is going.",
+    description: "Lists, reads or stops background commands and subagents. Stop a server you no longer need. A subagent's report and the end of a command arrive on their own; read one only when the user asks how it is going.",
     parameters: z.object({
       action: z.enum(["list", "output", "kill"]).describe("output returns only what is new since your last read"),
       id: z.string().optional().describe("The job's name, from list"),

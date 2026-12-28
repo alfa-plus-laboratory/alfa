@@ -46,6 +46,7 @@ When stdin closes, the running turn is finished and the process ends. SIGTERM st
 
 - `system/init` first, and again when the model, the mode or the tools have changed.
 - `user` and `assistant`, one content block per line. A message keeps the `uuid` it was sent with. The ids are the same in the stored transcript.
+- An `assistant` line with `error` is not the model's: it says why a request failed. The kinds are Claude Code's (`authentication_failed`, `rate_limit`, `overloaded`, …) and three more: `endpoint_unreachable`, `model_loading` and `context_overflow`.
 - `result`, once per turn, however it ended: `success` (`is_error` tells a failed one), `error_during_execution` after an interrupt, `error_max_turns`.
 - `control_request` with `can_use_tool`: may this call run? Questions to the user come as the tool `AskUserQuestion`, a finished plan as `ExitPlanMode`. `control_cancel_request` withdraws one. `mcp_message` calls a tool the host offered in `initialize`.
 - `command_lifecycle`: a message was `queued`, `started`, `completed` or `cancelled`.

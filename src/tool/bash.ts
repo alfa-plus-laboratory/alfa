@@ -108,7 +108,7 @@ const description = () => `Runs a shell command and returns its output and exit 
 - Ask for the answer, not for everything: \`git log --oneline -20 | grep -i migration\`, \`git diff --stat\`. The result gives the exit code of every part of a pipe, so look at the one that counts. Do not hide error output.
 - Of a long output only the end comes back. The rest is in a file whose path you get: search that file with grep instead of running the command again.
 - There is no terminal and nobody to type. A program that asks for something fails or waits, so pass its option for that (\`-y\`, \`--no-edit\`).
-- Set \`background: true\` for a server, a watcher or anything longer than the timeout. You get a job name at once, and the \`job\` tool reads and stops it. Do not start such a program with \`&\` or \`nohup\`.`
+- Set \`background: true\` for a server, a watcher or anything longer than the timeout. You get a job name at once, a message when it ends, and the \`job\` tool reads and stops it. Do not start such a program with \`&\` or \`nohup\`.`
 
 const COMPACT_DESCRIPTION =
   "Runs a shell command: tests, builds, git, package managers. For files use read, edit, grep and glob. Every call starts in the project folder, so join steps with &&. You get the end of a long output and the path of the full log. Nobody can type into the command, so pass options such as -y."

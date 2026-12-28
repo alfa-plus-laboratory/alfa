@@ -36,7 +36,7 @@ Any value may contain `${NAME}`, which is filled in from the environment when th
 
 ## A project's server waits for the user
 
-A project's definition names a program to run or an address to call, and the user may never have read it. So it waits as `needs-approval` until the user runs `/mcp trust <name>`. The approval holds for exactly this definition; after a change it asks again. Servers from `{{configFile}}`, also those a project names with `use`, need no approval.
+A project's definition names a program to run or an address to call, and the user may never have read it. So it waits as `needs-approval` until the user runs `/mcp trust <name>`. `/mcp` shows the command or address and the variables it would get. The approval holds for exactly this definition; after a change it asks again. Servers from `{{configFile}}`, also those a project names with `use`, need no approval.
 
 This is the user's decision. Say that a server is waiting and what it would run, and never work around the wait by starting the command through `bash`.
 
@@ -52,6 +52,6 @@ This is the user's decision. Say that a server is waiting and what it would run,
 
 A broken server costs its tools and nothing else. A lost connection is tried again on the next call; `/mcp reconnect <name>` does it at once, and also starts a server that failed at the beginning. A server that was added to a file connects the next time alfa starts.
 
-When the tools of the servers would take more than a tenth of the model's window, they are not in the tool list; `more_tools` finds and runs them.
+When the tools of the servers would take more than a tenth of the model's window, they are not in the tool list; `more_tools` finds and runs them. Tools that a server marks as always loaded stay in the list as long as they fit.
 
 Calls pass the same permission check as any other, under the name `mcp` with `server/tool`, so "don't ask again" can cover one tool or a whole server.

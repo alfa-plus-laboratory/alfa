@@ -54,7 +54,7 @@ alfa uninstall confirm
 
 卸载会删除已安装的程序、全局配置、保存的凭据、会话数据，以及当前目录下存在的 `.alfa/`。其他项目的 `.alfa/` 和 `PATH` 设置保留。Windows 若提示可执行文件已改名，退出后按打印的清理命令删除残留文件。
 
-Shell 文件隔离使用 macOS Seatbelt 或 Linux bubblewrap（通过系统包管理器安装 `bwrap`）。缺少支持的后端时拒绝运行 shell，文件工具仍可使用。Windows 可在装有 bubblewrap 的 WSL 中运行。
+Shell 命令可以用 macOS Seatbelt 或 Linux bubblewrap（通过系统包管理器安装 `bwrap`）隔离。这个沙盒是可选的，默认关闭，在 `/settings` → 沙盒 里打开。打开后如果没有可用的后端，shell 命令会被拒绝，文件工具仍可使用。Windows 可在装有 bubblewrap 的 WSL 中使用。
 
 ```sh
 alfa
@@ -78,7 +78,8 @@ alfa --resume
 
 支持 Chat Completions 接口的服务都能用：llama.cpp、vLLM、SGLang、Ollama、LM Studio。在 `/settings` 里添加，协议选 Chat Completions，填地址即可，不需要密钥。
 
-- alfa 会询问服务实际的上下文窗口并按它安排；设置里填了更小的数，就用更小的。至少需要 16K，32K 以上比较宽裕。窗口大小由服务启动时决定，在 alfa 里填大一点并不会让它变大。
+- alfa 会询问服务实际的上下文窗口并按它安排；设置里填了更小的数，就用更小的。至少需要 16K，不够时初始设置和 `/model` 不会接受这个模型；32K 以上比较宽裕。窗口大小由服务启动时决定，在 alfa 里填大一点并不会让它变大。
+- 服务没有说明窗口大小时，alfa 按 32K 计算并提示你，实际数值在 `/settings` → 模型窗口 里填写。通过自己的网关使用已知的托管模型（Claude、GPT、Gemini 等）时，仍按它的完整窗口和完整提示词运行。
 - 不需要密钥或使用内网地址的端点算本机端点，也可以在厂商上写 `"local": true` 或 `false` 指定。本机模型和 64K 以下的窗口使用精简的提示词和工具列表；在模型设置里写 `"profile": "full"` 或 `"compact"` 可以手动选择。
 - 每个模型还可以设置 `sampling`、`thinkingBudget`、`extraBody`，`limit` 可以只填一半。服务支持时，`/effort none` 关闭思考。
 

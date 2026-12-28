@@ -31,8 +31,9 @@ mark and the clock. Idle draws nothing.
 
 The pinned rows show the plan's progress (one row, not the checklist), every subagent not
 yet closed — running, queued, or suspended (finished, and wakeable by the main agent with
-its memory) — and background processes still running. `/agents <id> suspend` stops one
-and keeps it; `/agents <id> kill` removes it for good, `/agents kill` removes them all. The footer shows the context bar, the actual cache hit rate (`/cache-hit`,
+its memory) — and background processes still running. `/agents <id> kill` stops one and
+`/agents kill` all of them; they keep their conversation, and the main agent can wake them.
+The footer shows the context bar, the actual cache hit rate (`/cache-hit`,
 first requests excluded; `—` when unknown), the tokens this session has spent, subagents
 included, and the latest output speed (`~` while estimating). At launch the empty input box shows one tip behind a `tip` label; once
 the first message is sent the box stays empty.
@@ -115,9 +116,9 @@ What is typed there goes to the model, which stays in `plan` and comes back with
 
 Slash commands:
 ```text
-▌ /think
+▌ /think off
 
-  ⎿ extended thinking: on
+  ⎿ extended thinking: off
     remembered — /think switches it
 ```
 The command is echoed as typed and what it prints hangs under the elbow, so it can't be
@@ -235,7 +236,9 @@ Settings → Model window edits the current model's context and maximum output
 limits in tokens. Empty input retains the current effective value. Saving updates
 the context meter, compaction budget and subsequent requests immediately, and
 survives restart. A local server is asked for the window it runs with, and a larger
-number here is not used.
+number here is not used. If it doesn't say, 32K tokens are assumed and a line below the banner
+says so; the names of known hosted models keep their full window. Below 16K setup and
+`/model` don't take a model. A start with one still opens, so that another can be chosen.
 
 
 `/permission auto` is alfa's autonomous mode, and the one a session starts in

@@ -43,11 +43,12 @@ Without a rule of the user:
 - Reading asks for files that may hold secrets, such as `.env`, private keys and cloud credentials.
 - Editing files that other programs run or trust asks in `acceptEdits` too: `.git`, CI workflows, `.alfa`, `.husky`, shell start files and similar.
 - A shell command is judged by its structure too: a redirect into a file, `$(...)`, sudo and network access ask, whatever the command is called. Each part of a pipe is judged on its own.
+- Tests, builds and the project's scripts ask, because the project decides what they run. One "always" for `npm test` ends that.
 - webfetch, websearch and MCP tools ask, because the address or the request can come from a page and not from the user.
 
 ## "Don't ask again"
 
-"Always" in a question saves an allow rule for this repository. It covers the kind of command or the site, not the exact text, and the question names every rule it saves. Commands that delete, publish or reach machines ask each time. A no is never saved. `/permission` lists the saved rules, and `/permission forget` removes them. That answers "why did it stop asking me about X".
+"Always" in a question saves an allow rule for this repository. It covers the kind of command or the site, not the exact text, and the question names every rule it saves. It counts for calls that stay in the workspace. Commands that delete, publish or reach other machines have no "always" and ask each time. A no is never saved. `/permission` lists the saved rules, and `/permission forget` removes them. That answers "why did it stop asking me about X".
 
 ## The check in auto mode
 

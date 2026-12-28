@@ -72,6 +72,8 @@ Permissions
 - "Always allow" names every rule it saves. There is none for commands that delete, publish
   or change servers, and saved ones from before that allow such a thing, or a whole
   interpreter like `python3 *`, are asked for again. An approval counts in the workspace only.
+- Leaving `auto` no longer stops the running turn, subagents and background commands. The new
+  mode holds from the next call on.
 - The plan stays in the transcript, and instead of a yes or no you can type what should
   change.
 - An approval card says in one line, in your language, why it asks.
@@ -88,12 +90,21 @@ Tools
 
 - `edit` no longer changes text that only resembles what it was asked to replace, and puts
   the new text in as it is, dollar signs included. If the whole piece was only indented
-  differently, it fits the new text to the file.
+  differently, it fits the new text to the file. `write` refuses to overwrite a file that
+  is not UTF-8.
 - After a change to TypeScript, JavaScript, JSON, Python or shell files the model hears at
   once about a syntax error that wasn't there before.
 - A command returns when it ends, even if it leaves a server running. That server becomes a
   background job you can read and stop. The result has the exit code of every part of a pipe.
-- ripgrep is used when it is installed.
+- When a background command ends, the model hears of it and can go on or tell you. Closing
+  the terminal window ends background commands; a run under nohup stays.
+- Searching a large repository no longer freezes the program. ripgrep is used when it is
+  installed. grep says when it searched no file at all, takes `*.ts,*.tsx` and `!*.md` as a
+  filter and searches a folder that git ignores when it is asked for that folder. glob finds
+  folders with brackets in their name, such as `app/[id]`.
+- The timeout of a command is given in seconds, 30 minutes at most. `webfetch` takes
+  `localhost:3000`.
+- Ordinary configuration files no longer raise the warning about injected instructions.
 
 MCP and skills
 
@@ -102,7 +113,12 @@ MCP and skills
 - A server that died is started again by the next call. `/mcp reconnect <name>` does it at
   once. The first request waits up to 5 seconds for servers that are still connecting, so
   `-p` sees their tools.
-- `/<skill-name>` runs one of your skills. New built-in skill: `alfa-sandbox`.
+- When the servers have too many tools for the list, those marked `anthropic/alwaysLoad` stay
+  in it as long as they fit. The others are behind `more_tools`.
+- `/<skill-name>` runs one of your skills. New built-in skill: `alfa-sandbox`. A skill's
+  description may go over several lines.
+- A project in a folder called secret-something keeps its `AGENTS.md`, and a skill or a note
+  may have such a name too.
 
 For scripts and other programs
 
@@ -112,7 +128,8 @@ For scripts and other programs
 - Text piped into `alfa -p "…"` is added to the prompt.
 - `--input-format stream-json --output-format stream-json` drives a whole session over stdin
   and stdout, in the format of Claude Code. `alfa host <op>` looks after servers and stored
-  sessions. See `docs/host.md`.
+  sessions, `alfa host transcript_image` returns an image that a page of the history left
+  out. See `docs/host.md`.
 - New options: `--output-format json`, `--session-id`, `--resume <id>`, `--fork-session`,
   `--append-system-prompt`, `--max-turns`, `--trust`, `--endpoint-stdin`,
   `--permission-mode`. An option or a word alfa doesn't know is an error now, and so is
@@ -129,10 +146,9 @@ Security
   in a folder only after you trusted it. Project instructions, skills and notes that are links
   to files elsewhere are not loaded.
 - What zsh reads differently from bash is taken into account.
-- The approval of a project's MCP server shows the variables it is started with, not only
-  their names.
-- The approval of a project's MCP server belongs to its exact definition. If the repository
-  changes it, alfa asks again. **Servers you trusted before ask once more.**
+- The approval of a project's MCP server belongs to its exact definition, and `/mcp` shows
+  the variables it is started with. If the repository changes it, alfa asks again. **Servers
+  you trusted before ask once more.**
 - `webfetch` refuses cloud metadata and other reserved addresses in every mode, and doesn't
   follow a public page into the local network.
 - With the OS sandbox on, commands can no longer change git hooks, git's configuration or

@@ -134,7 +134,7 @@ export function commands(): SlashCommand[] {
       name: "/agents",
       hint: uiText("subagents: what they do and what they found", "查看子代理的进度和结果", "サブエージェントの状況と結果"),
       bareHint: uiText("list them", "列出全部", "一覧"),
-      args: [{ value: "kill", hint: uiText("stop all of them for good", "停止全部子代理", "すべて停止する") }],
+      args: [{ value: "kill", hint: uiText("stop all of them", "停止全部子代理", "すべて停止する") }],
     },
     { name: "/detail", hint: uiText("a tool call in full", "查看一次工具调用的完整内容", "ツール呼び出しの全文"), args: [] },
     { name: "/jobs", hint: uiText("commands running in the background", "查看后台运行的命令", "バックグラウンドで動くコマンド"), args: [] },
