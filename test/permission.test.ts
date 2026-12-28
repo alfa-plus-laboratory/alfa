@@ -96,11 +96,6 @@ describe("rule layering", () => {
 })
 
 describe("DEFAULTS evaluation", () => {
-  // Which mode lets an edit through is the gate's decision, not the table's
-  test("an edit asks", () => {
-    for (const path of ["src/a.ts", ".github/workflows/ci.yml", ".env"]) expect(evaluate("edit", path, DEFAULTS)).toBe("ask")
-  })
-
   test("read is allowed by default; secret files ask; templates are allowed", () => {
     expect(evaluate("read", "src/a.ts", DEFAULTS)).toBe("allow")
     expect(evaluate("read", "config/.envrc", DEFAULTS)).toBe("ask")
@@ -111,12 +106,6 @@ describe("DEFAULTS evaluation", () => {
   test("code about secrets is code, a file of them isn't", () => {
     for (const path of ["src/auto/secrets.ts", "test_credentials.py", "SecretStore.java"]) expect([path, evaluate("read", path, DEFAULTS)]).toEqual([path, "allow"])
     for (const path of ["secrets.py", "app/credentials.js", "secrets.yaml", "client_secret.json", "secrets"]) expect([path, evaluate("read", path, DEFAULTS)]).toEqual([path, "ask"])
-  })
-
-  // The table had names like `cat *` and `git branch *`, which let `cat .env` and
-  // `git branch -D` run. What only reads is decided by the command's options and files now
-  test("a command by its name alone asks", () => {
-    for (const command of ["docker run -it ubuntu", "git status", "cat .env", "npm test", "npm run deploy", "make install"]) expect(evaluate("bash", command, DEFAULTS)).toBe("ask")
   })
 
   test("unknown tools fall back to allow (otherwise every new tool would prompt)", () => {

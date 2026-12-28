@@ -26,9 +26,10 @@ const SOURCE_FILES = [
 ]
 
 /**
- * The default rules table. Order is priority (later overrides earlier).
+ * The default rules table. Order is priority (later overrides earlier). Edits and commands
+ * aren't in it: what passes there depends on the mode and is decided in the gate.
  *
- * opencode opens everything with `"*": "allow"`; here commands and edits ask. Its list of
+ * opencode opens everything with `"*": "allow"`. Its list of
  * sensitive file names for read only has *.env / *.env.*, missing .envrc / *.pem / *.key.
  */
 export const DEFAULTS: Ruleset = [
@@ -55,62 +56,6 @@ export const DEFAULTS: Ruleset = [
   ...["*.env.example", "*.env.sample", "*.env.template", "*.env-example", "*.env-sample", "*.env-template", "*.pem.example"].map(
     (pattern): Rule => ({ permission: "read", pattern, action: "allow" }),
   ),
-
-  // ── edit and bash: ask. What passes without a question depends on the mode and is decided in
-  // the gate: an edit in the workspace in acceptEdits, a command that only looks (quiet.ts).
-  // There was a table of the project's own commands here (`npm test *`, `make *`). It ran
-  // whatever the repository says under these names, and the same work in another ecosystem
-  // was asked about every time. An "always" does it per project and for every tool ──
-  { permission: "edit", pattern: "*", action: "ask" },
-  { permission: "bash", pattern: "*", action: "ask" },
-
-  // ── Search: allow ──
-  { permission: "grep", pattern: "*", action: "allow" },
-  { permission: "glob", pattern: "*", action: "allow" },
-
-  // ── Plan: allow ──
-  // It only writes a checklist into the UI and touches nothing on disk or the network.
-  // It's listed here not to "allow" it (the fallback rule already does) but so that
-  // "turning it off" has a clear place to be written
-  { permission: "todo", pattern: "*", action: "allow" },
-
-  // ── Project memory: allow ──
-  // It only writes small files under that one directory in the workspace, and the names
-  // are normalized, so it can't get out. Listed here for the same reason as todo —
-  // anyone who wants to switch off "it remembering things on its own" entirely needs
-  // somewhere to write that
-  { permission: "memory", pattern: "*", action: "allow" },
-
-  // ── A look at its own context: allow ──
-  // It only reads a number inside the process. Listed here for the same reason — it is
-  // only an option if it can be turned off
-  { permission: "context", pattern: "*", action: "allow" },
-  { permission: "environment", pattern: "*", action: "allow" },
-
-  // ── Stop and ask you something: allow ──
-  // It touches nothing; it just waits for a person. Listed here because "I don't want to
-  // be interrupted, decide for yourself" is a perfectly legitimate rule, and it needs
-  // somewhere to be written (once it's deny, this tool isn't even sent to the model —
-  // see gate.disabled)
-  { permission: "ask", pattern: "*", action: "allow" },
-
-  // ── Send out a subagent: allow ──
-  // Every step it takes still goes through this table (the same gate, the same "don't
-  // ask again"), so the question here is a different one: whether to let it hand out
-  // work itself at all. Anyone who wants an agent that "gets by on its one own life"
-  // writes deny here
-  { permission: "task", pattern: "*", action: "allow" },
-
-  // ── Message another agent: allow ──
-  // Sending touches nothing; whatever the receiver does about it goes through its own
-  // gate, and what it receives is marked as not from its user (see tool/message.ts).
-  // Listed so that "agents don't talk to each other" can be written as a deny
-  { permission: "message", pattern: "*", action: "allow" },
-
-  // ── Read back this session's own history: allow ──
-  // It reads what this conversation already contained, nothing on disk or network.
-  // Listed so that turning it off has somewhere to be written
-  { permission: "recall", pattern: "*", action: "allow" },
 
   // ── Cross-cutting guards ──
   { permission: "extension", pattern: "*", action: "ask" },
