@@ -384,6 +384,7 @@ export const zh: Catalog = {
 
   promptAllowOnce: "放行一次",
   promptAlways: "以后不再问",
+  promptRejected: "已拒绝",
   promptReject: "拒绝",
   promptImeHint: "⏎ 放行,esc 拒绝 —— 字母键被输入法吃掉了",
   promptKeyHint: "⏎ 放行,esc 拒绝 —— 这个键在这儿不做事",

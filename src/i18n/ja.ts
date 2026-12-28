@@ -388,6 +388,7 @@ export const ja: Catalog = {
 
   promptAllowOnce: "1 回だけ許可",
   promptAlways: "以後は聞かない",
+  promptRejected: "拒否しました",
   promptReject: "拒否",
   promptImeHint: "⏎ で許可、esc で拒否 —— 文字キーは入力メソッドに取られています",
   promptKeyHint: "⏎ で許可、esc で拒否 —— このキーはここでは何もしません",

@@ -49,3 +49,46 @@ test("★ the footer shows a setting as soon as its command is done, without ano
   await run.line("/think off")
   await run.wait(/ · thinking off · /)
 })
+
+const plan = (steps: number) => Array.from({ length: steps }, (_, at) => `${at + 1}. Change file${at + 1}.ts`).join("\n")
+/** Sends a plan until it is approved */
+const planner = (body: any): StubReply => JSON.stringify(body.messages).includes("approved the plan. Plan mode is off")
+  ? { text: "Work done." } : { tools: [{ name: "exit_plan", args: { plan: plan(40) } }] }
+
+test("★ a plan stays in the scrollback, and a no can say what should change", async () => {
+  const run = await open(planner, { permission: "acceptEdits" })
+  await run.line("/permission plan")
+  await run.wait(/ plan · ctrl-c/)
+  await run.line("make a plan")
+  const card = await run.wait("Start with this plan?")
+  for (const step of ["1. Change file1.ts", "20. Change file20.ts", "40. Change file40.ts"]) expect(card).toContain(step)
+  expect(card).not.toContain("allow once")
+
+  run.key("12 files are too many")
+  await run.wait("❯ 3. 12 files are too many")
+  run.key("\r")
+  await run.wait("Start with this plan?")
+  expect(run.text()).toContain("✎ 12 files are too many")
+  expect(JSON.stringify(run.server.requests.at(-1).messages.at(-1))).toContain("did not approve the plan and says: 12 files are too many. Plan mode is still on.")
+
+  // The second one, approved with ⏎
+  run.key("\r")
+  await run.wait("Work done.")
+  expect(run.text()).toContain("✓ Start the work")
+  // What the model is told is not for the reader
+  expect(run.text()).not.toContain("The user approved the plan")
+})
+
+test("a plan turned down without a word waits for one, instead of letting the model guess", async () => {
+  const run = await open(planner, { permission: "acceptEdits" })
+  await run.line("/permission plan")
+  await run.wait(/ plan · ctrl-c/)
+  await run.line("make a plan")
+  await run.wait("Start with this plan?")
+  const asked = run.server.requests.length
+  run.key("\x1b")
+  await run.wait("⌁ interrupted")
+  await Bun.sleep(300)
+  expect(run.server.requests).toHaveLength(asked)
+  expect(run.text()).not.toContain("Part of its work may be done")
+})

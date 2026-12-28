@@ -425,8 +425,13 @@ export function brief(target: string): string {
   return line.length > 200 || line !== target ? `${line.slice(0, 200)}…` : line
 }
 
+const REJECTED = "Permission denied: the user rejected "
+
+/** Whether a failed call is one the user said no to. Whoever did needn't read what the model is told about it */
+export const wasRejected = (error: string): boolean => error.startsWith(REJECTED)
+
 function rejected(permission: string, pattern: string, who: Answerer, comment: string | undefined): string {
-  return `Permission denied: the user rejected ${permission} on "${brief(pattern)}". It did not run. ` +
+  return `${REJECTED}${permission} on "${brief(pattern)}". It did not run. ` +
     (comment ? `The user says: ${comment} ` : "") +
     "Do not retry it or get the same effect another way. Go on with what does not need it, " +
     (who === "main" ? "and say in your report what is missing." : "or ask the user what they want instead.")

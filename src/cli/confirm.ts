@@ -29,6 +29,7 @@ import { PermissionDeniedError, type AskDecision } from "../tool/types.ts"
 import type { PromptRequest } from "../permission/gate.ts"
 import type { Keyboard } from "./keyboard.ts"
 import type { Key } from "./keys.ts"
+import { ask } from "./ask.ts"
 import { Editor, renderBox } from "./editor.ts"
 import type { LiveCursor } from "./live.ts"
 import { terminalText } from "./terminal-text.ts"
@@ -81,6 +82,7 @@ function approvalUnavailable(request: Pick<PromptRequest, "permission" | "patter
 /** Returns an approval decision; throws PermissionDeniedError when input is unavailable. */
 export async function confirm(request: PromptRequest, deps: ConfirmDeps = {}): Promise<AskDecision> {
   const output = deps.output ?? process.stdout
+  if (request.cause === "plan") return confirmPlan(request, deps)
   if (deps.keyboard?.usable && deps.region?.active !== false && deps.region?.overlay && deps.region.refresh) return confirmCard(request, deps)
 
   const live = deps.region?.write && deps.region?.set ? deps.region : undefined
@@ -106,6 +108,34 @@ export async function confirm(request: PromptRequest, deps: ConfirmDeps = {}): P
   } finally {
     if (live) live.clear?.()
     else deps.region?.resume()
+  }
+}
+
+/**
+ * A plan isn't an operation: there is no "once", and the useful no says what to change. So it
+ * is a question, with the plan itself in the scrollback above it (render.ts), where it can
+ * still be read while the work runs.
+ */
+async function confirmPlan(request: PromptRequest, deps: ConfirmDeps): Promise<AskDecision> {
+  const signal = deps.signal ?? request.signal, start = uiText("Start the work", "开始执行", "作業を始める")
+  const stay = uiText("Keep planning", "继续规划", "計画を続ける")
+  try {
+    const answer = await ask({
+      question: uiText("Start with this plan?", "按这个计划开始吗？", "この計画で始めますか？"), multiple: false,
+      options: [{ label: start }, { label: stay, description: uiText("Stops here; say what you want next.", "停在这里，由你说明下一步。", "ここで止まります。次の指示を入力してください。") }],
+    }, {
+      ...(deps.keyboard ? { keyboard: deps.keyboard } : {}), ...(deps.region ? { region: deps.region } : {}), ...(deps.output ? { output: deps.output } : {}), ...(signal ? { signal } : {}),
+      other: uiText("Say what should change…", "说明要改什么…", "変更したい点を入力…"), typing: deps.draft?.editor.empty === false,
+    })
+    if (answer.kind === "unavailable") throw approvalUnavailable(request)
+    // y and n answer every other card
+    const typed = answer.kind === "typed" && !/^(y|yes|n|no)$/i.test(answer.text) ? answer.text : undefined
+    const yes = answer.kind === "picked" ? answer.choices[0] === start : answer.kind === "typed" && /^y/i.test(answer.text) && typed === undefined
+    if (!signal?.aborted) (deps.print ?? ((text) => deps.region?.write?.(text)))(`    ${yes ? theme.green("✓") : theme.yellow("✎")} ${theme.muted(typed ?? (yes ? start : stay))}\n`)
+    if (typed !== undefined) throw new PermissionDeniedError(request.permission, "", undefined, { comment: typed })
+    return yes ? "once" : "reject"
+  } finally {
+    deps.draft?.restore()
   }
 }
 
@@ -187,8 +217,7 @@ async function confirmCard(request: PromptRequest, deps: ConfirmDeps): Promise<A
       const job = askingJob(request)
       const header = "  " + theme.yellow(theme.bold(label("⚠ Approve", "⚠ 需要确认", "⚠ 承認が必要")) + ` · ${request.permission}${job ? ` · ${terminalText(job)}` : ""}`)
       const metadata = request.metadata ?? {}
-      const text = metadata["command"] ?? metadata["plan"]
-      const command = typeof text === "string" ? text : request.patterns.join("\n")
+      const command = typeof metadata["command"] === "string" ? metadata["command"] : request.patterns.join("\n")
       const workdir = metadata["workdir"] ?? metadata["workdirLabel"]
       const boundary = approvalBoundary(request)
       // "confirm mode asks about everything" is not a finding about this command; only a
@@ -281,7 +310,6 @@ export function approvalReason(request: PromptRequest): string {
     "auto：风险检查连续两次没有给出结果，这一步由你决定。",
     "auto：リスク判定が 2 回続けて結果を返さなかったため、この操作はあなたが判断します。",
   ) + (request.reasons?.length ? " " + request.reasons.join("; ") : "")
-  if (request.cause === "plan") return uiText("Approving ends plan mode, and the work starts.", "批准后退出 plan 模式，开始执行。", "承認すると plan モードを終了し、作業を始めます。")
   if (request.cause === "mode") return uiText("confirm mode: every gated operation needs approval; this is not a risk finding.", "confirm 模式：每次操作都要确认，并非判定这条命令危险。", "confirm モード：各操作を確認します。危険と判定されたわけではありません。")
   if (request.cause === "structure") return uiText("The structure of this command requires confirmation.", "命令结构触发确认。", "コマンドの構造により確認が必要です。") + (request.reasons?.length ? " " + request.reasons.join("; ") : "")
   if (request.reasons?.length) return request.reasons.join("; ")
@@ -359,8 +387,6 @@ export function requestLines(request: PromptRequest): string[] {
       lines.push(theme.dim(`runs ${segments.length} commands:`))
       for (const segment of segments) lines.push("  " + theme.cyan("• " + String(segment)))
     }
-  } else if (typeof metadata["plan"] === "string") {
-    lines.push(...metadata["plan"].split("\n").map((line) => "  " + line))
   } else {
     for (const pattern of request.patterns) lines.push("  " + theme.bold(pattern))
   }

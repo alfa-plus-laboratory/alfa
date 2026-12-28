@@ -556,7 +556,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       ...(oneShot ? { output: process.stderr } : {}),
       region,
       ...(signal ? { signal } : {}),
-    }))
+    })).then((decision) => {
+      // Without a word about what was wrong the model would only guess again
+      if (request.cause === "plan" && decision === "reject") host.interrupt()
+      return decision
+    })
   /**
    * Questions get the live card when the live area can draw one, the scrollback otherwise
    * (see cli/ask.ts); the record left behind is the ask tool's own lines either way.

@@ -53,6 +53,10 @@ export interface AskDeps {
   region?: Suspendable
   /** Wrap up immediately on interrupt */
   signal?: AbortSignal
+  /** The row for an answer in one's own words, where "something else…" says too little */
+  other?: string
+  /** Start on that row: somebody is typing right now, and their ⏎ must not pick an option */
+  typing?: boolean
 }
 
 /** Prefix the question when a tool asks several at once. */
@@ -87,7 +91,8 @@ export class AskCard {
   /** The digit the last key was, in case an answer like "12 workers" begins with it */
   private lead = ""
 
-  constructor(readonly question: Question) {
+  constructor(readonly question: Question, private readonly otherLabel: string = t.askSomethingElse, typing = false) {
+    if (typing) this.row = this.other
     // Coming back to a question puts its answer back: what the user went back to look at
     // is precisely what they picked
     const previous = question.previous
@@ -221,7 +226,7 @@ export class AskCard {
     const typing = this.row === this.other
     const at = body.length
     const indent = row(this.other, room => {
-      if (this.editor.text.length === 0) return [theme.muted(t.askSomethingElse)]
+      if (this.editor.text.length === 0) return [theme.muted(this.otherLabel)]
       return wrapToWidth(this.editor.text, room)
     }, `${this.other + 1}. `)
     if (typing) {
@@ -264,7 +269,7 @@ export class AskCard {
  */
 export async function askCard(question: Question, deps: AskDeps): Promise<Answer> {
   const region = deps.region!, keyboard = deps.keyboard!
-  const card = new AskCard(question)
+  const card = new AskCard(question, deps.other, deps.typing)
   let release: (() => void) | undefined, close: (() => void) | undefined
   let onAbort = () => {}
   try {
@@ -319,7 +324,7 @@ export async function askInPlain(question: Question, deps: AskDeps = {}): Promis
 
   deps.region?.suspend()
   try {
-    output.write(renderQuestion(question))
+    output.write(renderQuestion(question, deps.other))
     const answer = await readAnswer(question, deps, output)
     output.write("\n")
     return answer
@@ -329,13 +334,13 @@ export async function askInPlain(question: Question, deps: AskDeps = {}): Promis
 }
 
 /** The question itself, the copy written into the scrollback. */
-export function renderQuestion(question: Question): string {
+export function renderQuestion(question: Question, other: string = t.askSomethingElse): string {
   const lines: string[] = ["", `  ${titleLine(question)}`, ""]
   question.options.forEach((option, index) => {
     lines.push(`  ${theme.cyan(`${index + 1}`)} ${option.label}${option.recommended ? " " + theme.green(`(${t.askRecommended})`) : ""}`)
     if (option.description) lines.push(`    ${theme.dim(option.description)}`)
   })
-  lines.push(`  ${theme.cyan("o")} ${theme.dim(t.askSomethingElse)}`)
+  lines.push(`  ${theme.cyan("o")} ${theme.dim(other)}`)
   lines.push("")
   const hint = question.multiple ? t.askPlainHintMultiple : t.askPlainHintSingle
   // Only write ← when there are earlier questions: "previous question" on the first

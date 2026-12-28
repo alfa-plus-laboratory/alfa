@@ -550,6 +550,7 @@ export const en = {
   /** The permission box line, see cli/confirm.ts */
   promptAllowOnce: "allow once",
   promptAlways: "always",
+  promptRejected: "rejected",
   promptReject: "reject",
   /**
    * ★ What the box says after a keypress it couldn't recognize. **The way out goes

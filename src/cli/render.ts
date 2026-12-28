@@ -32,6 +32,7 @@ import { terminalText } from "./terminal-text.ts"
 import type { ReasoningPart, ToolPart } from "../session/schema.ts"
 import type { Tokens } from "../llm/types.ts"
 import { parseTodos, withoutNudge, type TodoItem } from "../tool/todo.ts"
+import { wasRejected } from "../tool/types.ts"
 
 export interface RenderOptions {
   width?(): number
@@ -197,10 +198,15 @@ export class Renderer {
         this.newlineIfNeeded()
         if (!this.glued) this.line("")
         this.glued = false
-        this.line(theme.accent(`  ● ${part.tool}`) + ` ${summarize(part, this.root)}`)
+        this.line(theme.accent(`  ● ${shownName(part.tool)}`) + ` ${summarize(part, this.root)}`)
         this.lastAnnounced = part.id
+        this.planText(part)
         return
       case "completed": {
+        // Its card has left the answer here already; a resumed session shows both now
+        const live = this.announced.has(`${part.id}:running`)
+        if (part.tool === "exit_plan" && live && part.state.metadata["decision"] !== "off") return
+        if (!live) this.planText(part)
         const ms = part.state.time.end - part.state.time.start
         const failed = toolFailed(part)
         this.line((failed ? theme.error : theme.success)(`    ${failed ? "✗" : "↳"} ${this.owner(part)}${this.summaryOf(part)}`) + theme.muted(`  ${duration(ms)}`))
@@ -231,16 +237,36 @@ export class Renderer {
         }
         return
       }
-      case "error":
+      case "error": {
+        const live = this.announced.has(`${part.id}:running`), interrupted = part.state.metadata["interrupted"] === true
+        if (!live) this.planText(part)
+        // What the model is told about these two is not for the one who did it, and while it
+        // happens the card or the turn says so
+        if (interrupted || wasRejected(part.state.error)) {
+          if (!live) this.line(theme.error(`    ✗ ${this.owner(part)}${interrupted ? t.interrupted : t.promptRejected}`))
+          return
+        }
         this.line(theme.error(`    ✗ ${this.owner(part)}${firstLine(part.state.error)}`))
         return
+      }
     }
+  }
+
+  /** The plan exit_plan asks about, whole: the question comes and goes, the plan is still needed */
+  private planText(part: ToolPart): void {
+    const input = "input" in part.state ? part.state.input as { plan?: unknown } | undefined : undefined
+    if (part.tool !== "exit_plan" || typeof input?.plan !== "string") return
+    const markdown = new MarkdownStream(), text = terminalText(input.plan), width = Math.max(1, this.width() - 4)
+    markdown.push(text)
+    this.line("")
+    for (const line of this.md ? markdown.end().flatMap((line) => wrapHanging(line, width, hangOf(line))) : text.split("\n")) this.line(line.length > 0 ? `    ${line}` : "")
+    this.line("")
   }
 
   /** When a result line is out of place, add "whose result this is". */
   private owner(part: ToolPart): string {
     if (this.lastAnnounced === part.id) return ""
-    return `${part.tool}: `
+    return `${shownName(part.tool)}: `
   }
 
   private summaryOf(part: ToolPart): string {
@@ -541,6 +567,9 @@ export function diffLines(patch: string, root = ""): string[] {
 
 // ───────────────────────────────────────────── pure functions (unit-testable)
 
+/** The name on the screen: what happens, where the tool's own name says something else */
+const shownName = (tool: string): string => tool === "exit_plan" ? "plan" : tool
+
 export function summarize(part: ToolPart, root = ""): string {
   const input = "input" in part.state ? part.state.input : undefined
   if (!input || typeof input !== "object") return ""
@@ -618,6 +647,11 @@ export function outcomeLine(part: ToolPart, root = ""): string {
   const exit = meta["exit"]
   if (typeof exit === "number") bits.push(exit === 0 ? "exit 0" : `exit ${exit}`)
   else if (exit === null) bits.push("killed")
+
+  const decision = meta["decision"]
+  if (decision === "approved") bits.push(uiText("approved", "已批准", "承認済み"))
+  if (decision === "rejected") bits.push(uiText("not approved", "未批准", "未承認"))
+  if (decision === "off") bits.push(uiText("plan mode is off", "不在 plan 模式", "plan モードではありません"))
 
   const count = numberOf(meta["matches"]) ?? numberOf(meta["count"])
   if (count !== undefined) bits.push(`${count} match${count === 1 ? "" : "es"}`)

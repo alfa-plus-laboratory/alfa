@@ -486,9 +486,16 @@ describe("permission confirmation", () => {
     expect(renderRequest(request({ alwaysPatterns: ["src/*"] }))).toContain("(src/*)")
   })
 
-  test("a plan is shown whole, and a check that failed says so", () => {
-    const plan = renderRequest(request({ permission: "exit_plan", cause: "plan", patterns: ["# Goal"], forbidAlways: true, metadata: { plan: "# Goal\n1. src/a.ts\n2. test" } }))
-    for (const line of ["# Goal", "1. src/a.ts", "2. test"]) expect(plan).toContain(line)
+  // Its card is a question that goes away; the plan itself is part of the transcript
+  test("a plan is shown whole, live and in a resumed session, and a check that failed says so", () => {
+    const state = { input: { plan: "# Goal\n1. src/a.ts\n2. test" }, time: { start: 1, end: 2 } }
+    const decided = { ...state, status: "completed", output: "The user approved the plan.", metadata: { decision: "approved" } }
+    for (const states of [[{ ...state, status: "running" }, decided], [decided], [{ ...state, status: "error", error: "for the model", metadata: { interrupted: true } }]]) {
+      const out = textSink(), renderer = new Renderer({ sink: out })
+      for (const one of states) renderer.handle({ type: "tool.state", part: toolPart(one as never, "exit_plan") })
+      for (const line of ["# Goal", "1. src/a.ts", "2. test"]) expect(out.text().split(line)).toHaveLength(2)
+      expect(out.text()).not.toMatch(/The user|for the model|exit_plan/)
+    }
     expect(renderRequest(request({ cause: "auto-failed", reasons: ["timed out after 20s"] }))).toMatch(/twice in a row.*timed out after 20s/s)
   })
 
@@ -974,6 +981,28 @@ test("★ on the card ⏎ alone still allows once — the cursor starts on the n
     kb.press("\r")
     expect(await moved).toBe("always")
   } finally { term.region.close(); kb.keyboard.close() }
+})
+
+test("a plan's card: ⏎ starts, y and n mean what they mean elsewhere, and a draft in progress starts nothing", async () => {
+  const plan: PromptRequest = { permission: "exit_plan", patterns: ["# Goal"], alwaysPatterns: [], forbidAlways: true, cause: "plan" }
+  const ask = async (keys: string, draft = "") => {
+    const kb = fakeKeyboard(), term = approvalTerminal(), editor = new Editor([])
+    // The input box had it first
+    kb.keyboard.push(() => {})
+    if (draft) editor.setText(draft)
+    try {
+      const answer = confirm(plan, { keyboard: kb.keyboard, region: term.region, draft: { editor, restore() {} } }).catch((error: { comment?: string }) => error.comment)
+      kb.press(keys)
+      return await answer
+    } finally { term.region.close(); kb.keyboard.close() }
+  }
+  expect(await ask("\r")).toBe("once")
+  expect(await ask("y\r")).toBe("once")
+  expect(await ask("n\r")).toBe("reject")
+  expect(await ask("2\r")).toBe("reject")
+  expect(await ask("yes, but in Go\r")).toBe("yes, but in Go")
+  // The ⏎ that was meant for the draft
+  expect(await ask("\rlater\r", "half a sentence")).toBe("later")
 })
 
 test("★ with forbidAlways the always row is gone, and so are its digit and its letter", async () => {
