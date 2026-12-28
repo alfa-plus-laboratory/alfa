@@ -200,6 +200,9 @@ describe("other tools", () => {
     expect(await outcome({ allow: ["WebFetch(domain:docs.example.com)"] }, fetch("https://docs.example.com/a"))).toBe("run")
     expect(await outcome({ allow: ["WebFetch(domain:docs.example.com)"] }, fetch("https://docs.example.com.evil.example/a"))).toBe("ask")
     expect(await outcome({ deny: ["WebFetch(domain:*.example.com)"] }, fetch("https://a.example.com/"), "bypass")).toBe("deny")
+    for (const [rule, url] of [["domain:docs.example.com", "https://docs.example.com./a"], ["domain:docs.example.com.", "https://docs.example.com/a"], ["domain: DOCS.example.com", "https://docs.example.com/a"], ["https://docs.example.com/*", "https://docs.example.com./a"]] as const) {
+      expect([rule, url, await outcome({ deny: [`WebFetch(${rule})`] }, fetch(url), "bypass")]).toEqual([rule, url, "deny"])
+    }
   })
 
   test("a tool that is denied as a whole isn't shown to the model, whatever it is called elsewhere", () => {

@@ -27,6 +27,7 @@ import { assertFresh, forgetReads } from "../src/fs/freshness.ts"
 import { sliceHistory } from "../src/agent/context.ts"
 import { toLLMMessages } from "../src/agent/to-model-messages.ts"
 import type { MessageWithParts, Part } from "../src/session/schema.ts"
+import type { AskInput } from "../src/tool/types.ts"
 
 let dir: string
 const memo = (name: string, content: string) => {
@@ -123,6 +124,25 @@ test("★ a note that is a link to a file elsewhere is neither loaded nor writte
     await expect(MemoryTool.execute({ action: "save", name: "linked", content: "changed" }, ctx())).rejects.toThrow("leads to a file outside this project")
     expect(readFileSync(join(outside, "private"), "utf8")).toBe("a key")
   } finally { rmSync(outside, { recursive: true, force: true }) }
+})
+
+test("★ a rule about files holds for notes as well, and a note is no way to another file of the project", async () => {
+  const { PermissionGate } = await import("../src/permission/gate.ts")
+  const gate = new PermissionGate(async () => "once", { root: dir, rules: [{ deny: ["Edit(.alfa/memory/kept.md)"] }] })
+  const checked = { ...ctx(), ask: (input: AskInput) => gate.ask(input), askRules: (input: AskInput) => gate.askRules(input) }
+  for (const action of ["save", "delete"] as const) await expect(MemoryTool.execute({ action, name: "kept", content: "x" }, checked)).rejects.toThrow("Edit(.alfa/memory/kept.md)")
+  await MemoryTool.execute({ action: "save", name: "other", content: "x" }, checked)
+  expect(["kept", "other"].map((name) => existsSync(join(dir, MEMORY_DIR, `${name}.md`)))).toEqual([false, true])
+
+  writeFileSync(join(dir, "build.sh"), "make")
+  symlinkSync("../../build.sh", join(dir, MEMORY_DIR, "build.md"))
+  await expect(MemoryTool.execute({ action: "save", name: "build", content: "x" }, checked)).rejects.toThrow("is a link to another file")
+  expect(readFileSync(join(dir, "build.sh"), "utf8")).toBe("make")
+  // The whole folder may be one, too
+  rmSync(join(dir, MEMORY_DIR), { recursive: true })
+  mkdirSync(join(dir, ".git/hooks"), { recursive: true })
+  symlinkSync("../.git/hooks", join(dir, MEMORY_DIR))
+  await expect(MemoryTool.execute({ action: "save", name: "pre-commit", content: "x" }, checked)).rejects.toThrow("is a link to another file")
 })
 
 describe("★ loaded into context counts as read", () => {

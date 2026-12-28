@@ -130,11 +130,13 @@ export const WebFetchTool: ToolDef<Args> = {
       ...(reasons.length > 0 ? { metadata: { url: url.href, reasons } } : { metadata: { url: url.href } }),
     })
 
+    const follow = async (to: string) => ctx.askRules?.({ permission: "webfetch", patterns: [to], metadata: { url: to, reasons: [`${url.href} leads there`] } })
     // ★ The cache lookup comes **after** approval. Approval has to be passed every single
     //   time — approved last time doesn't mean approved this time, and the cache only
     //   saves the network trip
     const hit = cached(cacheKey)
     if (hit) {
+      if (typeof hit.metadata["url"] === "string" && hit.metadata["url"] !== url.href) await follow(hit.metadata["url"])
       const minutes = Math.max(1, Math.round(hit.age / 60_000))
       ctx.metadata({ ...hit.metadata, cached: true })
       return {
@@ -146,7 +148,7 @@ export const WebFetchTool: ToolDef<Args> = {
       }
     }
 
-    const result = await fetchUrl({ target, signal: ctx.abortSignal })
+    const result = await fetchUrl({ target, signal: ctx.abortSignal, onRedirect: (next) => follow(next.href) })
 
     // ── Extract the body ──
     const looksHtml = result.kind === "html" || /^\s*<(!doctype|html|head|body)\b/i.test(result.body.slice(0, 200))

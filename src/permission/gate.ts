@@ -240,6 +240,17 @@ export class PermissionGate {
     return pending
   }
 
+  /**
+   * What the user's rules say about a further place that an approved call gets to: where a page
+   * redirects, which file a note is in. Only the rules, because the call itself was settled.
+   * @throws PermissionDeniedError for a deny, and for a no to an ask
+   */
+  async askRules(input: AskInput): Promise<void> {
+    const verdict = this.rules.decide(input)
+    if (verdict?.action === "deny") throw deniedByRule(verdict, this.root)
+    if (verdict?.action === "ask") await this.askUser(input, { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict, this.root)] }, false)
+  }
+
   /** @param queued Already running inside the queue. ⚠ Queueing again would wait on itself forever */
   private async decide(input: AskInput, queued: boolean): Promise<void> {
     if (input.signal?.aborted) throw cancelled(input, "Cancelled while waiting for permission")

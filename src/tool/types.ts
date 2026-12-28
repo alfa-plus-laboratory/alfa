@@ -204,6 +204,11 @@ export interface ToolContext {
    */
   ask(input: AskInput): Promise<void>
   /**
+   * For a place that shows only while the call runs, such as the target of a redirect: throws if
+   * a rule of the user forbids it, and asks if one wants that. Not wired = no rules on this path.
+   */
+  askRules?(input: AskInput): Promise<void>
+  /**
    * Stop and ask the user something (see tool/ask.ts).
    *
    * Not wired means **there is no UI on this path** (test fixtures, a future

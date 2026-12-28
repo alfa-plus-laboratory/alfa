@@ -34,6 +34,7 @@ import { canonicalPath } from "../fs/guard.ts"
 import { noteRead, stampOf } from "../fs/freshness.ts"
 import { isProtectedPath } from "../permission/auto/protected.ts"
 import { leadsAway } from "../permission/auto/secrets.ts"
+import { workspacePattern } from "../permission/pattern.ts"
 import { discoverMemories, MAX_MEMOS, MAX_MEMO_BYTES, MEMORY_DIR } from "../prompt/memory.ts"
 import type { ToolDef } from "./types.ts"
 
@@ -97,6 +98,7 @@ export const MemoryTool: ToolDef<Args> = {
     if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() || (real !== join(home, MEMORY_DIR) && isProtectedPath(relative(home, real), home))) {
       throw new Error(`${MEMORY_DIR}/${name}.md is a link to another file. Notes are not kept there; tell the user.`)
     }
+    await ctx.askRules?.({ permission: "edit", patterns: [workspacePattern(path, ctx.root)], metadata: { filePath: path } })
 
     if (args.action === "delete") {
       if (!stampOf(path)) {
