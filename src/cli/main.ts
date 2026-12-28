@@ -27,7 +27,6 @@ import { sandboxStartupMessage } from "./sandbox-message.ts"
 import { homedir } from "node:os"
 import { join, relative, resolve, isAbsolute } from "node:path"
 import { parseArgs } from "node:util"
-import { answerText } from "../agent/answer.ts"
 import type { UIEvent } from "../agent/events.ts"
 import { buildRegistry, defaultModelSpec } from "../llm/setup.ts"
 import { resolveShell } from "../env/shell.ts"
@@ -58,6 +57,7 @@ import { firstFolderReview } from "./trust.ts"
 import { discoverMemories } from "../prompt/memory.ts"
 import { MODE_NAMES, parseMode, WIRE_MODES, type ModeChoice } from "../permission/mode.ts"
 import { killAll as killAllJobs } from "../tool/bash/jobs.ts"
+import { AnswerStream } from "./answer-stream.ts"
 import { ask } from "./ask.ts"
 import { PRODUCT, programName } from "../env/program.ts"
 import { findProjectDirsCommand, performUninstall, runningFromSource, uninstallScope } from "./uninstall.ts"
@@ -634,7 +634,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     modelsChanged: setModelChoices,
   }
 
-  const answer = new AnswerLast((text) => { renderer.newlineIfNeeded(); renderer.write(`${text}\n`) })
+  const answer = new AnswerStream(process.stdout, (text) => { renderer.newlineIfNeeded(); renderer.write(`${text}\n`) }, {
+    terminal: process.stdout.isTTY === true, markdown: process.stdout.isTTY === true && flags["no-markdown"] !== true,
+  })
   let host: HostSession
   try {
     host = await openSession(options, oneShot ? { ...view, event: (event) => { if (!answer.take(event)) view.event(event) } } : view)
@@ -670,10 +672,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    */
   let pendingReset: ResetTarget[] = []
 
+  /** With the reader of a pipe, not only on the way there */
+  const written = (): Promise<void> => new Promise((resolve) => process.stdout.write("", () => resolve()))
   /** The time-boxed shutdown. The store may be held by a turn's unfinished write */
   const shutdownSoon = async (): Promise<void> => {
     const forced = new Promise<void>((resolve) => setTimeout(resolve, HANGUP_SHUTDOWN_MS).unref?.())
-    await Promise.race([shutdown(), forced])
+    await Promise.race([shutdown().then(written), forced])
   }
   /**
    * SIGTERM and SIGINT, in every mode. The default action ends only this process: a
@@ -690,14 +694,17 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 
   // ── One-shot mode ──
   if (oneShot) {
+    beforeClose = () => answer.end()
+    // `alfa -p … | head`: nobody reads on. 128 + SIGPIPE, as for any program in a pipe
+    process.stdout.on("error", () => void shutdownSoon().finally(() => process.exit(141)))
     // The run is over with the last answer, so nothing is compacted behind it
     const queue = new TurnQueue(host, {}, { compactWhenIdle: false })
     const asked = expandOneShot(prompt, { root, receipt, reply })
     queue.submit(await skillTurn(host.skillSet(), asked) ?? { text: asked })
     const result = await queue.drain()
-    const text = result.error === undefined && !result.interrupted ? answerText(host.store.listLive(host.session.id)) : ""
+    answer.end()
     await shutdown()
-    if (text.length > 0) await new Promise<void>((resolve) => process.stdout.write(`${redact(text)}\n`, () => resolve()))
+    await written()
     return result.interrupted ? 130 : finished(result) ? 0 : 1
   }
 
@@ -757,31 +764,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return await boxed(deps, keyboard)
   } finally {
     await shutdown()
-  }
-}
-
-/**
- * `-p` prints its answer and nothing else on stdout, once the run is over. What the model says
- * on the way goes to stderr. Which of the two a text is shows only when its message is over:
- * "Let me look at the file" is followed by a tool call.
- */
-class AnswerLast {
-  private texts: string[] = []
-
-  /** @param aside where text goes that turned out not to be the answer */
-  constructor(private readonly aside: (text: string) => void) {}
-
-  /** True = it is about the text of a message, which the view must not print itself */
-  take(event: UIEvent): boolean {
-    // The reply broke off and starts again
-    if (event.type === "message.restart") this.texts = []
-    if (event.type === "message.start" || (event.type === "tool.state" && this.texts.length > 0) || (event.type === "message.end" && event.message.error)) {
-      for (const text of this.texts.splice(0)) this.aside(text)
-    }
-    if (event.type !== "part.start" && event.type !== "part.delta" && event.type !== "part.end") return false
-    if (event.part.type !== "text") return false
-    if (event.type === "part.end" && event.part.text.trim().length > 0) this.texts.push(event.part.text)
-    return true
   }
 }
 
