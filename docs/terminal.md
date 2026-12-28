@@ -237,7 +237,9 @@ until Tab selects the card; Enter does not submit it during approval. Esc reject
 The original editor and cursor are restored after approval or cancellation.
 
 Shift-Tab goes through confirm, default, acceptEdits, plan and auto. The choice is kept
-for the next start, except `plan`.
+for the next start, except `plan`. A switch ends nothing that runs, neither the turn nor a
+background command: the next call goes by the new mode, and a line names what goes on. When
+the terminal is closed, background commands end with alfa.
 
 | Mode | Runs by itself | Asks |
 | --- | --- | --- |

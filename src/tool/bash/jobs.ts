@@ -89,6 +89,12 @@ interface Job extends JobOutput {
   endedAt?: number
   exit?: number | null
   signal?: string
+  /** alfa ended it, for whoever asked for that */
+  stopped: boolean
+  /** The model learns of the end by itself: it is just starting the job, or waiting for it */
+  watched: boolean
+  /** Taken over from a finished command. Nobody waits for the end of one */
+  adopted: boolean
 }
 
 const jobs = new Map<string, Job>()
@@ -97,7 +103,11 @@ const jobs = new Map<string, Job>()
  * Notify the UI when a job starts or ends. An invisible background process is invisible
  * automation
  */
-export type JobObserver = (event: { kind: "started" | "exited"; job: JobSnapshot }) => void
+export type JobEvent =
+  | { kind: "started"; job: JobSnapshot }
+  /** tell = what the model has to hear about it: at once, with the next request, or nothing it doesn't know */
+  | { kind: "exited"; job: JobSnapshot; stopped: boolean; tell?: "now" | "later" }
+export type JobObserver = (event: JobEvent) => void
 let observer: JobObserver | undefined
 
 export function setJobObserver(fn: JobObserver | undefined): void {
@@ -187,10 +197,12 @@ export async function start(input: StartInput): Promise<StartResult> {
   })
 
   // ── Wait a moment before replying ──
+  job.watched = true
   await Promise.race([exited(job), delay(SETTLE_MS)])
 
   const output = drain(job)
   if (job.status === "exited") return { kind: "exited", job: snapshot(job), output }
+  job.watched = false
 
   observer?.({ kind: "started", job: snapshot(job) })
   return { kind: "started", job: snapshot(job), output }
@@ -206,6 +218,7 @@ export async function start(input: StartInput): Promise<StartResult> {
  */
 export function adopt(input: { command: string; workdir: string; owner?: string; proc: ChildProcess }): { job: JobSnapshot; push(text: string): void } {
   const job = enter(input, input.proc)
+  job.adopted = true
   watchLeft(job, () => settle(job, undefined, null))
   observer?.({ kind: "started", job: snapshot(job) })
   return { job: snapshot(job), push: (text) => receive(job, text) }
@@ -260,7 +273,9 @@ export async function read(id: string, waitMs = 0, reader: JobReader = "model"):
 
   let timedOut = false
   if (waitMs > 0 && cursor(job, reader) >= job.seen.length && job.status === "running") {
+    if (reader === "model") job.watched = true
     timedOut = !(await waitForChange(job, waitMs))
+    if (job.status === "running") job.watched = false
   }
   return { job: snapshot(job), output: drain(job, reader), timedOut }
 }
@@ -405,6 +420,9 @@ function enter(input: { command: string; workdir: string; owner?: string }, proc
     startedAt: Date.now(),
     waiters: [],
     exitWaiters: [],
+    stopped: false,
+    watched: false,
+    adopted: false,
   }
   jobs.set(id, job)
   return job
@@ -420,6 +438,7 @@ function receive(job: Job, text: string): void {
 }
 
 async function stop(job: Job): Promise<KillOutcome> {
+  job.stopped = true
   const outcome = await killGroup(job.proc, { left: job.left })
   // Nothing reports this end, and the next look would be half a second away
   if (job.left && outcome.stopped) settle(job, undefined, null)
@@ -441,7 +460,8 @@ function settle(job: Job, code: number | null | undefined, signal: NodeJS.Signal
   if (signal) job.signal = signal
   void job.collector.finish()
   wake(job)
-  observer?.({ kind: "exited", job: snapshot(job) })
+  const tell = job.stopped || job.watched ? undefined : job.adopted ? "later" : "now"
+  observer?.({ kind: "exited", job: snapshot(job), stopped: job.stopped, ...(tell ? { tell } : {}) })
 }
 
 function running(): Job[] {

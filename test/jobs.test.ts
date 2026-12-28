@@ -279,6 +279,22 @@ describe("leaving a trace", () => {
     expect(seen).toContain(`exited:${job.id}`)
   })
 
+  // Told of what it did itself, the model answers a second time about nothing
+  test("★ the model hears only about an end it doesn't know of", async () => {
+    const told: Array<[string, boolean, string | undefined]> = []
+    setJobObserver((event) => { if (event.kind === "exited") told.push([event.job.id, event.stopped, event.tell]) })
+    const ended = (id: string) => until(() => told.some(([each]) => each === id))
+    const alone = (await run("sleep 0.7; exit 3")).job.id
+    await ended(alone)
+    const waited = (await run("sleep 0.8")).job.id
+    await read(waited, 5_000)
+    await ended(waited)
+    const stopped = (await run("sleep 30")).job.id
+    await kill(stopped)
+    await run("exit 1")
+    expect(told.map(([, ...rest]) => rest)).toEqual([[false, "now"], [false, undefined], [true, undefined], [false, undefined]])
+  })
+
   test("one that dies on the spot reports only its exit, never 'started'", async () => {
     const seen: string[] = []
     setJobObserver((event) => seen.push(event.kind))

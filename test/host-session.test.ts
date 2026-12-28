@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { join } from "node:path"
 import { z } from "zod"
 import { clearSession, compactSession, resumeSession } from "../src/host/actions.ts"
+import { TurnQueue } from "../src/host/queue.ts"
 import { SessionExistsError, SessionInUseError, UnknownSessionError } from "../src/host/types.ts"
 import { maxStepsPrompt } from "../src/prompt/max-steps.ts"
 import type { ToolDef } from "../src/tool/types.ts"
@@ -79,6 +80,55 @@ test("★ persist: false changes this session and not the user's configuration",
   expect(host.models.limit()).toEqual({ context: 50_000, output: 5_000 })
   expect([host.gate.permissionMode, host.effort(), host.autoCompact(), host.agentflow(), host.trust.state()]).toEqual(["confirm", "high", false, 8, "untrusted"])
   expect(bench.config()).toEqual(before)
+})
+
+const answered = (body: any): boolean => body.messages.some((message: any) => message.role === "tool")
+const lastText = (body: any): string => { const { content } = body.messages.at(-1); return typeof content === "string" ? content : JSON.stringify(content) }
+const until = async (what: () => boolean): Promise<void> => { for (let i = 0; i < 400 && !what(); i++) await Bun.sleep(25); expect(what()).toBe(true) }
+
+test("★ a background command that ends wakes the idle model, and it can tell the user", async () => {
+  reply = (body) => answered(body) ? { text: lastText(body).includes("has ended") ? "THE TESTS FAILED" : "started" } : { tools: [{ name: "bash", args: { command: "sleep 0.8; echo 3 failed; exit 1", background: true } }] }
+  const host = await bench.open(), queue = new TurnQueue(host)
+  queue.submit({ text: "run the tests in the background and tell me when they are done" })
+  await until(() => texts(host).at(-1) === "THE TESTS FAILED")
+  expect(texts(host)).toContain("started")
+  expect(lastText(server.requests.at(-1))).toMatch(/Background command "(sleep\S*)" has ended with exit code 1\. It was: sleep 0\.8; echo 3 failed; exit 1\nIts output is not read yet: `job`, action output, id \1\. Go on with what waited for it, or tell the user how it went\./)
+  await queue.idle()
+  expect(server.requests).toHaveLength(3)
+})
+
+test("what a finished command left behind is only mentioned with the next message", async () => {
+  reply = (body) => answered(body) ? { text: "ok" } : { tools: [{ name: "bash", args: { command: "(sleep 1.2) & echo up" } }] }
+  const host = await bench.open(), queue = new TurnQueue(host)
+  queue.submit({ text: "start it" })
+  await queue.idle()
+  await until(() => bench.notices.some((one) => /^sleep\S* finished/.test(one.text)))
+  await Bun.sleep(100)
+  await queue.idle()
+  expect(server.requests).toHaveLength(2)
+  queue.submit({ text: "and?" })
+  await queue.idle()
+  expect(JSON.stringify(server.requests.at(-1).messages.slice(-2))).toMatch(/Background command [^ ]+ has ended\. It was: \(sleep 1\.2\) & echo up/)
+})
+
+test("★ switching the mode ends neither the turn nor a server, and says what goes on", async () => {
+  let release = (): void => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  reply = (body) => answered(body) ? { text: "done" } : { tools: [{ name: "bash", args: { command: "exec sleep 60", background: true } }, { name: "hold", args: {} }] }
+  let reached = false
+  const hold: ToolDef<any> = { id: "hold", description: "Hold", parameters: z.object({}), execute: async () => { reached = true; await held; return { output: "held", metadata: { truncated: false } } } }
+  const host = await bench.open({ tools: [hold] })
+  const turn = host.runTurn({ text: "serve" })
+  await until(() => reached && host.jobs().some((job) => job.status === "running"))
+  await host.setMode("plan")
+  expect(host.gate.permissionMode).toBe("plan")
+  expect(bench.notices.at(-1)!.text).toMatch(/^Still running: this turn, sleep\S*\. What they do next follows plan\.$/)
+  release()
+  expect(await turn).toEqual({ verdict: "answered" })
+  expect(host.jobs().at(-1)!.status).toBe("running")
+  const before = bench.notices.length
+  await host.setMode("auto")
+  expect(bench.notices).toHaveLength(before)
 })
 
 test("by default they are remembered", async () => {
