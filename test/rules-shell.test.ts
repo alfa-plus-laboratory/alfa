@@ -47,7 +47,9 @@ const COMMANDS: Record<string, Table> = {
       // The literal text for a shell
       "sh -c 'git push'", "bash -lc \"cd x && git push\"", "bash -euo pipefail -c 'git push'", "zsh -c 'ls; git push'", "/bin/bash -c 'git push'", "sudo bash -c 'git push'", "eval 'git push'", "eval git push origin", "sh -c \"git push $REMOTE\"", "sh -c \"sh -c 'git push'\"",
     ],
-    not: ["git pushy", "git pull", "echo git push", "echo 'git push'", "git commit -m 'git push'", "grep -rn \"git push\" .", "timeout 10 grep -rn \"git push\" .", "npm test -- -t 'git push'", "sudo -u git push x", "command -v git", "bash push.sh git push", "cat <<'E'⏎git push⏎E", "sh script.sh -c 'git push'", "cat <<E⏎run a \\⏎git push⏎E", "echo \"${X:-\"git push\"}\""],
+    not: ["git pushy", "git pull", "echo git push", "echo 'git push'", "git commit -m 'git push'", "grep -rn \"git push\" .", "timeout 10 grep -rn \"git push\" .", "npm test -- -t 'git push'", "sudo -u git push x", "command -v git", "bash push.sh git push", "cat <<'E'⏎git push⏎E", "sh script.sh -c 'git push'", "cat <<E⏎run a \\⏎git push⏎E", "echo \"${X:-\"git push\"}\"",
+      // The end of a text whose beginning alfa can't read is no command
+      "echo \"on ${B:-\"main\"}; git push skipped\"", "git commit -m \"${T:-\"fix\"}: how⏎⏎git push is not needed\"", "echo \"env ${E:-'dev'}; git push\"", "echo \"${E:-it's}; git push is off\"", "cat > \"${O:-\"notes.md\"}\" <<'E'⏎git push⏎E"],
   },
   "Bash(docker *)": { match: ["docker", "docker ps", "sudo docker compose up -d", "/usr/local/bin/docker run x"], not: ["docker-compose up", "npx eslint src/docker", "command -v docker >/dev/null && echo yes || echo no", "ls docker", "sudo systemctl restart docker", "which docker", "cd docker && ls", "./docker.sh"] },
   "Bash(npm run deploy:*)": { match: ["npm run deploy", "npm run deploy --x", "npm run deploy:prod"], not: ["npm run deployed", "npm run build"] },

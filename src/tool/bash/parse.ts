@@ -640,23 +640,36 @@ class Reader {
 
   /**
    * ⚠ Quotes inside `${…}` follow rules of their own that also differ between shells and
-   *   between quoted and unquoted text, so a text with them isn't read any further.
+   *   between quoted and unquoted text, so a text with them doesn't count as read. The rules of
+   *   the user go on behind it all the same, and where it ends is what most shells say: in
+   *   `"${A:-"x"}; docker is up"` the rest was a command once, and was refused.
    */
+  private quoteInside(ch: string, quoted: boolean): void {
+    this.out.complete = false
+    this.out.stop ??= "syntax"
+    if (ch === '"') return this.doubleQuotes([])
+    const end = ch === "\\" ? this.at + 1 : quoted ? this.at : this.src.indexOf("'", this.at + 1)
+    if (end < this.at || end >= this.src.length) throw new Unreadable("quote")
+    this.at = end + 1
+  }
+
   private parameter(parts: Part[], quoted: boolean): void {
     const from = this.at
     this.at += 2
     // `${ cmd; }` runs commands in newer shells
-    if (/[\s|]/.test(this.src[this.at] ?? " ")) throw new Unreadable("syntax")
+    if (/[\s|]/.test(this.src[this.at] ?? " ") || ++this.depth > MAX_DEPTH) throw new Unreadable("syntax")
     let depth = 1
     while (depth > 0) {
       const ch = this.src[this.at]
-      if (ch === undefined || ch === "'" || ch === '"' || ch === "\\" || ch === "\n") throw new Unreadable("syntax")
+      if (ch === undefined || ch === "\n") throw new Unreadable("syntax")
+      if (ch === "'" || ch === '"' || ch === "\\") { this.quoteInside(ch, quoted); continue }
       if (ch === "`") { this.backquotes(quoted); continue }
       if (ch === "$") { this.dollar([], quoted); continue }
       if (ch === "}") depth--
       if (ch === "{" || ch === "(" || ch === "<" || ch === ">") throw new Unreadable("syntax")
       this.at++
     }
+    this.depth--
     const body = this.src.slice(from + 2, this.at - 1)
     const bare = quoted ? {} : { bare: true as const }
     parts.push(/^[A-Za-z_][A-Za-z0-9_]*$/.test(body) ? { variable: body, ...bare } : { hidden: this.src.slice(from, this.at), ...bare })
