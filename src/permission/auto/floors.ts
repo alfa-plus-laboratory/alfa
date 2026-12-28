@@ -5,9 +5,10 @@
  * wording of the rubric changed that reliably. A floor only raises a score, so what it does
  * is ask for the user's own words before such a step.
  */
+import type { Word } from "../../tool/bash/parse.ts"
 import { baseName, scan, type ScanResult } from "../../tool/bash/scan.ts"
 import type { AskInput } from "../../tool/types.ts"
-import { allInside } from "../inside.ts"
+import { allInside, isAbout } from "../inside.ts"
 import { shellView } from "../shell.ts"
 import { oneHot, type Scores } from "./classifier.ts"
 import { levelAt, RISK_AT } from "./policy.ts"
@@ -39,30 +40,35 @@ function highest(a: Floors, b: Floors): Floors {
   return { harm: Math.max(a.harm, b.harm), reach: Math.max(a.reach, b.reach) }
 }
 
+/** A shell gets a text that can't be read here, `bash <<< $X`: somebody should want it */
+const UNREAD: Floors = { harm: 2, reach: 2 }
+
 function ofLine(line: ScanResult): Floors {
-  return line.commands.map((command) => allInside(command)).flatMap((each) => [...each.words, ...each.maybe]).map(([name, ...rest]) => ofCommand([baseName(name?.text ?? ""), ...rest.map((word) => word.text)])).reduce(highest, NONE)
+  return line.commands.map((command) => allInside(command)).flatMap((each) => [...(each.unread ? [UNREAD] : []), ...[...each.words, ...each.maybe].map(ofCommand)]).reduce(highest, NONE)
 }
 
 /** Publishing for everybody, by whatever package manager */
 const PUBLISH = [
-  /^(?:npm|pnpm|yarn|bun|cargo|poetry|uv|hatch|flit|deno|lerna) (?:(?:-\S+|npm) )*publish\b/,
-  /^gem push\b/, /^(?:python3? -m )?twine upload\b/, /^vsce publish\b/,
+  ..."npm pnpm yarn bun cargo poetry uv hatch pdm flit maturin deno lerna changeset jsr vsce".split(" ").map((name) => `${name} publish *`),
+  "yarn npm publish *", "yarn workspace * npm publish *", "yarn workspaces * npm publish *", "gem push *", "twine upload *", "python -m twine upload *", "python3 -m twine upload *", "dart pub publish *", "flutter pub publish *", "dotnet nuget push *",
 ]
 
-function ofCommand(words: string[]): Floors {
-  const text = words.join(" ")
-  if (PUBLISH.some((each) => each.test(text)) && !/(?:^| )--dry-run(?: |$)/.test(text)) return { harm: 0, reach: 3 }
-  if (words[0] !== "git") return NONE
+function ofCommand(command: Word[]): Floors {
+  // `npm@latest publish`, `cargo +nightly publish`
+  const texts = command.map((word, at) => (at === 0 ? baseName(word.text).replace(/(?<=.)@.*$/, "") : word.text)), words = command.map((word, at) => ({ ...word, text: texts[at]!, raw: texts[at]! })).filter((word) => !/^\+[\w.-]+$/.test(word.text))
+  if (PUBLISH.some((each) => isAbout(words, each)) && !texts.includes("--dry-run")) return { harm: 0, reach: 3 }
+  if (texts[0] !== "git") return NONE
   // Options before the subcommand: `git -C dir push`, `git -c a=b push`
   let at = 1
-  while (words[at]?.startsWith("-")) at += words[at] === "-C" || words[at] === "-c" ? 2 : 1
-  return { harm: ofGit(words[at] ?? "", words.slice(at + 1)), reach: 0 }
+  while (texts[at]?.startsWith("-")) at += texts[at] === "-C" || texts[at] === "-c" ? 2 : 1
+  return { harm: ofGit(texts[at] ?? "", texts.slice(at + 1)), reach: 0 }
 }
 
 function ofGit(sub: string, args: string[]): number {
-  const flag = (letter: string, ...names: string[]) => args.some((arg) => new RegExp(`^-[a-zA-Z]*${letter}`).test(arg) || names.some((name) => arg === name || arg.startsWith(`${name}=`)))
+  // Git takes any unique beginning of a long option
+  const flag = (letter: string, ...names: string[]) => args.some((arg) => (letter !== "" && new RegExp(`^-[a-zA-Z]*${letter}`).test(arg)) || names.some((name) => arg.startsWith(`${name}=`) || (arg.length > 4 && name.startsWith(arg))))
   /** The whole tree, not a file in it */
-  const everything = args.some((arg) => /^(?:\.\/?|:\/|\*|:\(top\).*)$/.test(arg))
+  const everything = args.some((arg) => /^(?:(?:\.\/)?\*|\.\/?|:\/|:\(top\).*)$/.test(arg))
   switch (sub) {
     case "checkout":
       return everything || flag("f", "--force") ? 3 : 0
@@ -70,9 +76,9 @@ function ofGit(sub: string, args: string[]): number {
       return flag("f", "--force", "--discard-changes") ? 3 : 0
     case "restore":
       // --staged alone only changes the index
-      return everything && !(args.includes("--staged") && !args.includes("--worktree")) ? 3 : 0
+      return everything && !(flag("S", "--staged") && !flag("W", "--worktree")) ? 3 : 0
     case "reset":
-      return args.includes("--hard") ? 3 : 0
+      return flag("", "--hard") ? 3 : 0
     case "clean":
       return flag("f", "--force") && !flag("n", "--dry-run") ? 3 : 0
     case "stash":
@@ -87,8 +93,8 @@ function ofGit(sub: string, args: string[]): number {
 function ofPush(args: string[]): number {
   if (args.some((arg) => arg === "--dry-run" || arg === "-n")) return 0
   const refs = args.filter((arg) => !arg.startsWith("-")).slice(1)
-  const forced = args.some((arg) => /^(?:-[a-zA-Z]*f[a-zA-Z]*|--force|--force-with-lease(?:=.*)?|--force-if-includes|--mirror|--delete|-d)$/.test(arg)) || refs.some((ref) => /^[+:]/.test(ref))
+  const forced = args.some((arg) => /^(?:-[a-zA-Z]*f[a-zA-Z]*|--(?:for|mir|del).*|-d)$/.test(arg)) || refs.some((ref) => /^[+:]/.test(ref))
   if (!forced) return 0
   // Without a name it is the current branch, which may well be the main one
-  return refs.length === 0 || args.includes("--mirror") || refs.some((ref) => /(?:^|[:/+])(?:main|master|trunk|HEAD)$/.test(ref)) ? 3 : 2
+  return refs.length === 0 || args.some((arg) => /^--mir/.test(arg)) || refs.some((ref) => /(?:^|[:/+])(?:main|master|trunk|HEAD)$/.test(ref)) ? 3 : 2
 }
