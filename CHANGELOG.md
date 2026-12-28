@@ -2,6 +2,118 @@
 
 User-visible changes per release, starting with 0.12.20.
 
+## 0.20.0
+
+**alfa works with a model on your own machine, another program can drive it, and you can
+take back what it did.**
+
+This release also closes several security holes. Please update.
+
+Local models
+
+- alfa asks a local server (llama.cpp, vLLM, SGLang, Ollama, LM Studio) which window it
+  really runs with and plans with that number. 32K tokens are enough to work with; below
+  16K alfa says so at the start.
+- Local models and small windows get a short prompt and a short tool list. The other tools
+  are still there, behind one called `more_tools`. `"profile": "full"` or `"compact"` in a
+  model's settings chooses by hand.
+- Sampling, thinking and effort follow what the server and the model family expect.
+  `/effort none` turns thinking off where the server can. New settings per model:
+  `sampling`, `thinkingBudget`, `extraBody`; per provider: `local`.
+- While the server reads a long prompt, the running line shows how far it is. A server that
+  is still loading its model is waited for, one that isn't there is an error within seconds.
+- A tool call with a wrong name or a number written as text is put right and run. The same
+  call again and again, an empty reply, a call written as text, an answer cut off half-way:
+  alfa tells the model, and after a few tries ends the turn and says why.
+
+Long work
+
+- Room is made whenever a request would not fit, also in the middle of a turn, with `-p`, in
+  a pipe and in subagents. Old tool results go first; only then is the older part
+  summarised. Your own words, the plan and the project notes stay.
+- The model can read back what a summary left out.
+- No single tool result fills the window any more. The rest of a long one is in a file that
+  the model can search.
+
+Undo
+
+- `/rewind` puts files, the conversation, or both back to before one of your messages. It
+  needs no git and still works after a restart. Changes made by shell commands are not
+  covered, and the list says so.
+
+Permissions
+
+- New modes: `acceptEdits`, `plan` and `bypass`. In `plan` nothing changes until you approve
+  the plan. `bypass` runs everything your own rules allow, and is only reached with
+  `--permission bypass`, the settings or a host program. `--permission dontAsk` refuses what
+  would have asked.
+- Your own rules: `permissions` with `allow`, `ask` and `deny` in `config.json`, for commands,
+  files, web sites and MCP tools. They hold in every mode.
+- grep never stops to ask. It skips files that may hold secrets and names them.
+- In auto, throwing away uncommitted work, a forced push and publishing a package need your
+  own words. After two failed checks in a row you are asked.
+  `classifier.timeout` sets how long a check may take.
+- A mode alfa doesn't know, in `config.json`, is taken as `confirm`. It was `auto`.
+
+Tools
+
+- `edit` no longer changes text that only resembles what it was asked to replace, and puts
+  the new text in as it is, dollar signs included. If the whole piece was only indented
+  differently, it fits the new text to the file.
+- After a change to TypeScript, JavaScript, JSON, Python or shell files the model hears at
+  once about a syntax error that wasn't there before.
+- A command returns when it ends, even if it leaves a server running. That server becomes a
+  background job you can read and stop. The result has the exit code of every part of a pipe.
+- ripgrep is used when it is installed.
+
+MCP and skills
+
+- MCP servers can be addresses (`url` and `headers`) as well as programs. `tools.include` and
+  `tools.exclude` choose which tools of a server are offered.
+- A server that died is started again by the next call. `/mcp reconnect <name>` does it at
+  once. The first request waits up to 5 seconds for servers that are still connecting, so
+  `-p` sees their tools.
+- `/<skill-name>` runs one of your skills. New built-in skill: `alfa-sandbox`.
+
+For scripts and other programs
+
+- **`-p` prints only the answer on stdout.** Tool lines and notices go to stderr. The exit
+  code is not 0 when the turn failed, ran into a limit or gave no answer.
+- Text piped into `alfa -p "…"` is added to the prompt.
+- `--input-format stream-json --output-format stream-json` drives a whole session over stdin
+  and stdout, in the format of Claude Code. `alfa host <op>` looks after servers and stored
+  sessions. See `docs/host.md`.
+- New options: `--output-format json`, `--session-id`, `--resume <id>`, `--fork-session`,
+  `--append-system-prompt`, `--max-turns`, `--trust`, `--endpoint-stdin`,
+  `--permission-mode`. An option or a word alfa doesn't know is an error now.
+
+Security
+
+- Shell commands are read by a real parser, so what asks, what is refused and what counts as
+  harmless follows what the shell will run.
+- "Always" for a command covers what the card showed and no more. Saved approvals that
+  reached further are dropped, so alfa may ask again once.
+- The approval of a project's MCP server belongs to its exact definition. If the repository
+  changes it, alfa asks again. **Servers you trusted before ask once more.**
+- `webfetch` refuses cloud metadata and other reserved addresses in every mode, and doesn't
+  follow a public page into the local network.
+- With the OS sandbox on, commands can no longer change git hooks, git's configuration or
+  `.alfa`, which would run later outside of it. Common tools that failed there work again.
+- Transcripts, keys and tool output can only be read by your own account, existing ones
+  included.
+- A web page or a tool's output can't pose as a message of alfa's to the model.
+
+Also
+
+- The program loads in about 40 ms instead of 190 and uses less memory. Downloads are less
+  than half the size.
+- The status line shows the tokens this session has spent.
+- A turn that failed no longer runs one more tool, and Ctrl-C or a signal takes background
+  jobs and MCP servers down with it, also with `-p`.
+- Two alfa processes can't work on the same session at the same time; the second is told
+  where it is open.
+- Building from source needs Bun 1.5.
+
 ## 0.19.3
 
 **Security: starting alfa in a folder no longer runs or loads that folder's files. Please

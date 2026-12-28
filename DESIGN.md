@@ -47,18 +47,20 @@ symlinks and shell aliases are recognized, so you can copy them back and they ju
 
 | Option | Description |
 |---|---|
-| `-p, --prompt <text>` | Non-interactive: run once, print, exit |
+| `-p, --prompt <text>` | Non-interactive: run once, print the answer, exit. Tool lines go to stderr |
+| `--input-format`, `--output-format` | `text`, `json`, `stream-json`: for scripts and host programs, see `docs/host.md` |
+| `--endpoint-stdin`, `--session-id`, `--append-system-prompt`, `--max-turns`, `--trust` | The same readers, for one run |
 | `auth login/list/logout` | Manage saved API credentials |
 | `-m, --model <spec>` | `provider/model`, defaults to `$ALFA_MODEL` |
 | `-c, --cwd <dir>` | Working directory, defaults to the current directory |
 | `--continue` | Continue the **most recent** session in this directory |
-| `--resume` | List this directory's past sessions and pick one to continue |
+| `--resume [id]` | Continue that session; without an id, pick one from a list. With `--fork-session` in a copy |
 | `--report <path>` | On exit, write this run's metrics (requests, tokens, approvals, interruptions, elapsed time) to a JSON file |
 | `--thinking` | Turn on extended thinking (on models that support it). Also toggled with `/think`, and remembered |
 | `--reasoning` | Print the model's thinking too |
 | `--no-color` | Turn off colors |
 | `--no-markdown` | Print the model's replies as raw text |
-| `--permission <m>` | Start in `confirm`, `default` or `auto`, over the saved mode; `shift-tab` switches it live |
+| `--permission <m>` | Start in `confirm`, `default`, `acceptEdits`, `plan`, `auto`, `bypass` or `dontAsk`, over the saved mode; `shift-tab` switches it live |
 | `--plain`, `--no-mouse` | Accepted for compatibility and otherwise ignored: scrollback is the default, native selection always works |
 
 Subcommands: `alfa auth <cmd>` manages credentials, `alfa upgrade` swaps the binary,
@@ -1028,7 +1030,10 @@ hitting the wall, especially since not a word of the original is deleted. The ye
 (80%) still gives a heads-up first, leaving that margin for the user to decide; at 90% it
 stops waiting for them.
 
-It runs **between turns**, not "the moment it's nearly full": compaction replaces the turn's
+> Since 0.20 room is made before any request that would not fit, also inside a turn. See
+> "Room is made before the request, by whoever runs the loop" under Status.
+
+It ran **between turns**, not "the moment it's nearly full": compaction replaces the turn's
 entire history, and swapping it out mid-turn would lose the first half of that tool loop (a
 message carrying tool_use missing its paired result = 400). After an interrupt it doesn't
 compact — the user just pressed esc; what they want is to stop.
@@ -2100,6 +2105,9 @@ leaving auto they're back in force as they were.
 
 ### Three modes
 
+> Six since 0.20: `acceptEdits`, `plan` and `bypass` joined, and rules of the user's own come
+> before all of them. See "The user's own rules come first" under Status.
+
 `shift-tab` cycles through them, or `/permission <mode>`, or `--permission <mode>` at
 startup.
 
@@ -2107,7 +2115,7 @@ startup.
 |---|---|
 | `confirm` | asks on every gated tool call, even ones the rules allow — except `ask`, whose whole effect is already a question to you; `deny` rules still stop things outright |
 | `default` | the table above decides |
-| `auto` | clear reads and queries run straight through, the rest go through a silent major-risk review; full host scope, **no rules table and no path limits** |
+| `auto` | clear reads and queries run straight through, the rest go through a silent major-risk review; full host scope, **no built-in rules table and no path limits** |
 
 **The mode is remembered**: next launch, it's still the same one. This key was for a while
 **deliberately not stored** — it's a security boundary, and silently changing behavior
@@ -2121,8 +2129,8 @@ overrides the saved one; with neither, alfa starts in `auto`.
 The third tier is called `auto`: the classifier brought back a tool-less silent major-risk
 review, so the name describes the actual behavior. `trust` is left to folder project
 instructions and no longer also names a permission mode. The command line only accepts the
-current names; unknown strings in config all map to auto, with no dedicated migration
-branch kept for old names from the unreleased stage.
+current names; an unknown string in config becomes `confirm` (it was `auto` until 0.20: a
+typing mistake for something strict must not turn into the loosest mode).
 
 ### auto is the main path; major risks go through a silent gate
 
@@ -3062,7 +3070,7 @@ bun run build        # build the single-file binary bin/alfa-bin
 
 ```
 src/cli         rendering and interaction — the sole owner of stdout and stdin
-src/host        a session without a terminal: assembly, turn queue, clear/resume/fork/compact
+src/host        a session without a terminal: assembly, turn queue, clear/resume/rewind/compact, the lines a host program reads
 src/agent       main loop, processor, runner, subagents, summaries — doesn't know the AI SDK
 src/llm         provider integration — the only place that knows the AI SDK
 src/tool        tool implementations — knows neither the AI SDK nor the loop
@@ -3070,7 +3078,7 @@ src/permission  permission gatekeeper: rules, modes, remembered approvals
 src/security    path grant ledger, OS sandbox policy, SSH host access, runtime facts
 src/session     SQLite storage (the single source of truth)
 src/prompt      system prompt assembly, templates and built-in skills
-src/mcp         MCP client (hand-written JSON-RPC over stdio) and its server config
+src/mcp         MCP client (hand-written JSON-RPC over stdio and HTTP) and its server config
 src/extension   the API for explicitly trusted extensions — host code, not sandboxed
 src/config      config.json (no secrets), auth.json (keys, 0600), per-folder trust
 src/env         which shell, the ALFA_ variable names, the child-process env allowlist
@@ -3089,7 +3097,9 @@ piece you're in:
 | `host/types.ts` | What a front end and a session say to each other: `HostOptions`, `HostView`, `HostSession`, `TurnOutcome` |
 | `host/session.ts` | `openSession`: wires the parts together, the same for `-p`, terminal, pipe and a host program. Draws nothing |
 | `host/queue.ts` | When the next turn starts, and what is steered into the running one |
-| `host/actions.ts` | Clear, resume, fork, compact: everything that has to change together, without output |
+| `host/actions.ts` | Clear, resume, rewind, compact: everything that has to change together, without output |
+| `host/stdio.ts`, `host/stream-*.ts` | A session driven over stdin and stdout, in the line format of Claude Code |
+| `host/ops.ts` | `alfa host <op>`: model servers and stored sessions, JSON in and out |
 | `cli/keyboard.ts` | **The sole owner of stdin**. Raw mode, bracketed paste, the handler stack |
 | `cli/keys.ts` | Bytes → keys. Incremental decoding; one sequence may span two chunks |
 | `cli/editor.ts` | Line editor (a pure state machine) + drawing the box |
@@ -3121,9 +3131,12 @@ piece you're in:
 | `cli/replay.ts` | Turns the stored history back into **the original stream of events** and hands it to the same renderer |
 | `permission/mode.ts` | The modes, the cycling order, and the names a host program uses for them |
 | `permission/auto/` | auto mode's decision: fast path for basic work, then a classifier scores intent / harm / reach / leak and `policy.ts` decides in code. A block returns the scores; the agent changes approach or asks the user. The backend (`llm.ts` today) is swappable |
+| `permission/user-rules.ts` | `permissions` in config.json. **Looked at before the mode**, in every mode |
+| `permission/shell.ts` | What a shell command reads, writes and runs. **One answer** for the gate, the fast path of auto and the rules about files |
 | `permission/gate.ts` | The gatekeeper itself: the mode, the always / this-session approvals in effect, and one queue that **re-evaluates** each ask in turn, so one approval clears the duplicates behind it |
 | `permission/approvals.ts` | Persisting "don't ask again". Kept separate per workspace, **stores only allow** |
-| `tool/bash/scan.ts` | Splitting commands into statements and flagging risks. **Pipes are not on the forced-ask list**; the reason is written in the file |
+| `tool/bash/parse.ts` | Reads the part of the bash grammar agents write. **What it can't follow is reported, never guessed** |
+| `tool/bash/scan.ts` | The commands of a line and their risks. **Pipes are not on the forced-ask list**; the reason is written in the file |
 | `tool/todo.ts` | The plan tool. Overwrites the whole list; the checklist itself rides into the event stream via metadata — which is why resuming a session doesn't need a second path |
 | `tool/background.ts` | The shared vocabulary for "what's running in the background": the snapshot shape, name allocation (**both kinds of job share one ledger**), the subagent-side interface |
 | `agent/subagent.ts` | The subagent itself + the scheduler (the queue, the `after` graph). It starts an entire Loop, so it lives in `src/agent` rather than `src/tool` — injected into ToolContext by the CLI |
@@ -3136,7 +3149,13 @@ piece you're in:
 | `tool/web/search.ts` | Four search backends. When results can't be parsed, **never reports "nothing found"** |
 | `prompt/untrusted.ts` | The second criterion handed to the model: who said this sentence. Paired with safety.ts |
 | `agent/limits.ts` | **The one place that turns a context window into numbers**: when to compact, how long a reply, a read or a grep may be |
-| `agent/summarize.ts` | The session-summary agent. No tools, no retries, **if it can't write one, keeps the previous version** |
+| `agent/auto-compact.ts` | Making room: clears old results, then folds. **The loop asks for it**, so every kind of run has it |
+| `agent/recovery.ts` | What happens after a reply that leads nowhere, and how often in a row |
+| `agent/session-title.ts` | The session's title. No tools, no retries, **if it can't write one, keeps the previous version**; none for a local model |
+| `llm/probe.ts`, `llm/tuning.ts` | What a local server says about itself, and what is sent to it because of that |
+| `prompt/session-note.ts` | What can change while a session runs, told by notes. **The system prompt never changes** |
+| `tool/toolset.ts`, `tool/more_tools.ts` | Which tools are declared, and the one that reaches the others |
+| `session/checkpoint.ts` | Copies of what the file tools change, and putting them back |
 | `session/store.ts` | Session persistence + the "which sessions can be resumed" query. Empty-shell sessions don't count |
 | `i18n/en.ts` | The **source of truth** for UI strings. zh/ja implement the same type; a missing translation = a compile error |
 
@@ -4896,7 +4915,7 @@ through — then asks again with the cursor on "keep it on". Off is saved
 (`classifier.enabled: false`), so it is never silent afterwards: a red banner line at
 every launch, in every mode (Shift-Tab is one key from auto), and `auto · classifier off`
 in red in the status line instead of the plain mode name. The model learns it from
-runtime_state `autoClassifier`, and the safety block hands one question back for that
+the note about the mode, which hands one question back for that
 case: an irreversible, expensive step the user did not plainly ask for. Deny rules, the
 saved sandbox setting and the first-outside-read question are outside the decider and
 stay. Picking a classifier model turns it back on. The criterion: turning off auto's only
@@ -5596,3 +5615,142 @@ finds the same turn. The criterion for what goes where: the summary carries what
 step needs, the index guarantees the rest can be found, and recall pays for detail only
 when it's asked for. No semantic search: the words the model remembers — a file name, an
 error code — are usually the ones it needs, and a miss is said plainly.
+
+### 0.20: a small window is an ordinary case
+
+Everything below was written for one goal: a local open-weight model with a 32K window
+finishes real tasks, in the terminal and inside another program, and hosted models get no
+worse. Three things made that impossible before. The first request alone took half of such a
+window, one tool result could take the other half, and a reply a small model often gives
+(a call written as text, the same call again, nothing at all) ended the turn as an answer.
+
+**One place turns a window into numbers** (`agent/limits.ts`). Tiers at 16K, 32K, 64K and
+128K; from 200K up every number is the one it was. The registry caps each result once more,
+whatever the tool, and keeps the whole text in a file. The asymmetry: a result cut too short
+costs one more read, a result too long costs the history.
+
+**The window is the server's, not the configuration's.** A local server is asked at the start,
+on a change of model and after an overflow. If the configuration says more, the server wins.
+Nobody to ask means 32K for a local endpoint: a guess too small compacts early, a guess too
+large fails in the middle of a task.
+
+**Two profiles.** `compact` has one short template and seven tools at 32K; the others sit
+behind `more_tools`, which lists them in one line each and runs them through the ordinary
+gate. A call is stored as the call of the tool that ran, with `via` beside it. A small model
+reads `webfetch(url)` in that list and calls just that, so a deferred tool called by its own
+name runs too. `test/prompt-budget.test.ts` holds the size of the first request.
+
+### The prompt only grows
+
+System prompt and tool list are built once per session. A local server keeps its work on the
+prompt up to the first changed character, and every step used to rebuild the prompt with the
+mode and the grants in it: after Shift-Tab it read the whole history again, for a minute or
+more. What can change is now a note: at the opening of the first message, and at the end of
+the conversation when it changes. Request N+1 starts with request N, byte for byte, and a
+test holds that. The price is that a note can be forgotten or cut away, so a compaction and a
+rewind tell again what still holds (`standingLines`). `<alfa-note>` is the one voice of the
+program inside a conversation, and text from outside can't carry the tag.
+
+### Room is made before the request, by whoever runs the loop
+
+This replaces compaction between the rounds of a turn, which only the terminal had. The loop
+asks for room before a request that would be over the line, and once after a refusal, then
+sends that step again. In order: all old tool results but the newest three become one line
+each, in one go and only if that is enough for a while; then the older part becomes a
+summary. Clearing a little at every step would be the dearest way, since each time breaks the
+cache from there on.
+
+What stands in for the folded part holds the user's own words, the project notes, the first
+look at the repository, the unfinished plan and the next step. The summary says what was
+done; what the user wants is never a paraphrase. A second refusal ends the turn as
+`context-too-small` instead of trying for ever.
+
+### Bad replies have a limit and a name
+
+| Reply | What the model is told | In a row |
+|---|---|---|
+| the same call, same result | a line behind the result, then instead of it | 4 |
+| a call written as text | run if the text is that call and nothing else; otherwise: send it again | 2 |
+| nothing | go on, or say that you are done | 2 |
+| an answer cut off by the limit | go on from there; the parts become one answer | 2 |
+| a call cut off by the limit | never run; make the change in smaller pieces | 3 |
+| thinking without an end | stopped, and once more without thinking | 1 |
+
+One step that got somewhere starts the count over. Behind the limit stands a verdict
+(`RunResult.verdict`), and `-p` ends with 0 only for `answered`. The asymmetry in the second
+row: text that merely contains a call may be a quotation or an example, so running it is the
+worse mistake. A form with one meaning (`Read` for `read`, `"5"` for `5`) is put right without
+a word; a call that was cut off never is, because completing it writes half a file.
+
+### Tools change what was asked, or nothing
+
+- `edit` never applies to text that is only similar. The level that matched a block by its
+  first and last line deleted lines the model had left out. Similarity now only picks what
+  the error shows. White space may differ, and then the new text moves along and the result
+  shows it.
+- `bash` ends with its shell. What is left running becomes a job; before, the call waited for
+  it until the timeout. The result has the exit code of every part of a pipe, because
+  `test | tail` reported success for a failing test.
+- A timeout is in seconds, for `bash`, `ssh` and MCP alike. 1,800 is the most a command can
+  have, so a larger number is meant in milliseconds and is read as such.
+- `grep` never asks. One `.env` used to stop a search of the whole project. It skips what may
+  hold secrets and names the files; `read` is where the question belongs.
+- The warning about text that gives orders stands behind the text. By the end of a long
+  output a small model has forgotten its front.
+- Reserved addresses are refused in every mode. Whoever approves a call sees the first
+  address and not where it leads.
+
+### The user's own rules come first
+
+`permissions` in config.json (or from a host program) is looked at before the mode and holds in
+all of them, `bypass` included. Deny before ask before allow. Rules about files also hold for
+what a shell command visibly reads and writes; a line that can't be read asks where a rule
+could be about it. A rule that can't be parsed stops the start, because a deny that silently
+does nothing is worse than no alfa.
+
+The shell reader (`tool/bash/parse.ts`) is a parser of the grammar agents write, compared with a real
+bash over generated texts. It replaced a splitter that knew no comments and no words. The
+criterion is the same everywhere: unreadable is an answer, a guess is not. "Harmless" needs
+options known to be harmless, and unknown ones go to review.
+
+Approvals became narrower. "Always" stays with the command shown; a record of an older version
+that covered more is dropped. A project's MCP server is approved as a hash of its definition
+before `${VAR}` is filled in, so a changed command waits again and no secret gets into the hash.
+
+`plan` runs only what changes nothing and ends with an approved plan (`exit_plan`). `dontAsk`
+and every run without a keyboard refuse what would ask, in one wording that says nobody can
+answer, so the model leaves the step out instead of asking for it. `bypass` is not on
+Shift-Tab: one key too many must not be what switches the last question off.
+
+In auto a few risks are set by the program (`auto/floors.ts`): throwing away uncommitted work,
+a forced push, publishing. No wording got a small model to score them reliably. A floor only
+raises a score, so what it does is ask for the user's own words.
+
+### Undo
+
+`write`, `edit` and `apply_patch` copy a file before they change it, by the message that was
+typed. `/rewind` puts back files, conversation or both, without git and after a restart. A
+file that something else changed since is left alone and named. Shell commands are not
+covered, and the list says so: a half-true promise here would be used exactly when it fails.
+A fork starts without the copies of its original, and a rewind can't be undone.
+
+### Another program can drive it
+
+`--input-format stream-json` speaks the line format of Claude Code, because programs that keep
+agent sessions already read it; a protocol of our own would have needed a bridge on the other
+side. The ids of the lines are derived from the stored parts, so stream and transcript agree
+without storing anything new. A driven session writes no global configuration. An "always"
+given there is kept for the folder like one given in the terminal: the button says so.
+
+`alfa host <op>` is everything outside a session. A key goes in and never comes out; an address
+that changes loses its key, so a stored key can't be sent to another server by editing a field.
+
+### Not there yet
+
+- Only llama.cpp with a 2B model was tried as a real server. vLLM, SGLang, Ollama and LM
+  Studio are tested against scripted answers written from their documentation and source.
+- Images in tool results don't reach the model; `read` refuses them and says so.
+- `edit` and `write` write in place, so a crash in the middle can leave half a file.
+- A process that leaves its process group (`setsid`) can be neither read nor stopped.
+- MCP: no OAuth, no resources or prompts, `tools/list_changed` is ignored.
+- The new sandbox rules on macOS, and commands under zsh or on Windows, were not run.

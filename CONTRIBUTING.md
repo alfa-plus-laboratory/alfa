@@ -13,7 +13,7 @@ Bun. The exact version, for CI and for the runtime inside a release, is `package
 bun install
 bun run dev          # run alfa from source
 bun run typecheck    # tsc --noEmit
-bun test             # about 45 seconds
+bun test             # about three minutes; run single files while you work
 bun run build        # single-file binary at bin/alfa-bin
 bun script/smoke-binary.ts bin/alfa-bin   # run that binary against a local model server
 ```
@@ -27,6 +27,9 @@ start-up. The suite runs the source and won't notice.
 A release builds each platform on its own GitHub runner (`.github/workflows/binaries.yml`).
 Before tagging after a change to the workflows, run `release` by hand from the Actions tab: it
 does everything except publishing.
+
+The suite works in a temporary home (`test/setup.ts`). A script of your own that starts alfa
+doesn't: give it `XDG_DATA_HOME` and `XDG_CONFIG_HOME`, or it uses your real sessions.
 
 Run `typecheck` and `test` before opening a pull request. There is no linter; please
 don't add one in the same change. CI also runs these on macOS, and on Linux it runs a few
@@ -47,8 +50,8 @@ in this repository; read it once.
   on `src/cli/**`.
 - The tool list must stay sorted (`src/tool/registry.ts`). It is the earliest prompt-cache
   prefix, so if the order jitters, every request misses the cache.
-- The system prompt's `parts[0]` holds only static content. Anything that varies per
-  session goes in `parts[1]`, otherwise caching is off.
+- The system prompt and the tool list are built once per session and never change in it, or
+  the cache is lost. What changes is told by a note (`src/prompt/session-note.ts`).
 - A new tool must be registered in `src/tool/builtin.ts`. A new built-in skill needs a
   line in `src/prompt/builtin-skills.ts` and in the list in `test/skills.test.ts`. Miss
   either step and it simply doesn't exist.

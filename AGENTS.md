@@ -26,7 +26,7 @@ anywhere in the code.
 
 Comments, test titles and commit messages are English. Chinese/Japanese in code is
 **data** and stays: the `src/i18n/` catalogs, tri-lingual `uiText(en, zh, ja)` / `tr(…)`
-calls, the multilingual patterns in `permission/judge.ts` and `tool/untrusted.ts`, and
+calls, the multilingual patterns in `tool/untrusted.ts`, and
 test inputs that exercise CJK handling.
 
 ⚠ Text the **model** reads (tool descriptions and errors) is always
@@ -44,14 +44,23 @@ Running the first two commands is enough before handing work back.
 ## Pitfalls that don't error
 
 Before changing code, read "Architecture boundaries (read before changing code)" in
-DESIGN.md. The four easiest to step on:
+DESIGN.md. The easiest to step on:
 
 - `src/tool/**` must not import `ai` / `@ai-sdk/*`; `src/prompt/**` must not depend on
   `src/cli/**`.
 - The tool list **must be sorted** (`tool/registry.ts`) — it is the earliest cache prefix;
   if the order jitters, every request misses.
-- `parts[0]` holds only static content; anything that changes goes in `parts[1]`. Putting
-  something that varies per session up front = turning the cache off.
+- **The system prompt and the tool list are built once per session** and stay the same to
+  the byte: a local server reads the whole history again after one changed character.
+  Something that can change while a session runs (mode, sandbox, granted folders) is told by
+  a note, `src/prompt/session-note.ts`. In the system prompt itself, `parts[0]` holds only
+  what is the same in every session.
+- **A number that depends on the window comes from `src/agent/limits.ts`**: how much a tool
+  returns, how long a reply may be, when history is shortened. A cap written into a tool is
+  right for a 200K window and fills a 32K one.
+- **A tool needs its compact text too** (`compact`, `compactFrom`, `catalog` in
+  `tool/types.ts`), or a small model gets the long one. A text that names another tool uses
+  `callHint()`: in the compact profile that tool may be behind `more_tools`.
 - **Adding things takes two steps**: a tool must be registered in `src/tool/builtin.ts`,
   and a built-in skill needs a line in `src/prompt/builtin-skills.ts` (plus the list in
   `test/skills.test.ts`). Do only the first step and the symptom is that it **simply
@@ -74,6 +83,10 @@ assertion.
 what they guard is **the deletion itself** (in `test/prompt.test.ts`: "neither template
 mentions tools we don't have" and "neither template may bring back the 'just stop when
 done' line"). When a test goes red, first ask whether you deleted a sentence it guards.
+
+`test/prompt-budget.test.ts` limits the size of the first request per profile and window. A
+sentence that goes in pays for itself, or another one goes. `eval/probes` compares two
+versions on one model; use it before changing a prompt on a feeling.
 
 ## Commits
 

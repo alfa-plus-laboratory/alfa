@@ -190,8 +190,8 @@ supported controls. The saved sandbox preference applies in every permission mod
 
 For a saved SSH alias, ask “inspect pc1, then test the connection with true”.
 The `ssh` tool uses host OpenSSH and existing config, keys and agent. First access to each host
-shows an approval in default/confirm mode. Auto applies its silent risk gate without
-host prompts and does not create remembered grants. Press Enter/y for one call or s to allow
+shows an approval. Auto applies its silent risk check instead, and bypass connects at
+once; neither creates remembered grants. Press Enter/y for one call or s to allow
 that exact host alias for the current conversation, including subagents; configured local SSH helpers are
 included in that approval. `/ssh` lists grants; `/ssh revoke HOST|all` revokes them
 and cancels active calls. Switching conversations or exiting clears the grants.
@@ -209,27 +209,25 @@ Tool approvals and file-tool path authorization remain separate.
 Settings → Model window edits the current model's context and maximum output
 limits in tokens. Empty input retains the current effective value. Saving updates
 the context meter, compaction budget and subsequent requests immediately, and
-survives restart. These budgets must fit the provider's actual capacity.
+survives restart. A local server is asked for the window it runs with, and a larger
+number here is not used.
 
 
 `/permission auto` is alfa's autonomous mode, and the one a session starts in
-unless `--permission` or a previously saved choice says otherwise. Shift-Tab
-cycles confirm → default → auto. In auto, tools run with the current OS
-account's filesystem and environment access, without alfa approvals, hard-deny
-rules, path restrictions, environment filtering or shell sandboxing. Clear reads
-and read-only queries run directly; every other gated operation gets one short
-review by the current model, which blocks major risks. A failed or timed-out
-review also blocks. The sandbox preference remains saved but is overridden
-while auto is active. Leaving auto stops active work first, then restores
-normal rules and the saved sandbox preference. Auto does not create hidden
-persistent grants or elevate OS account privileges.
+unless `--permission` or a previously saved choice says otherwise. Reads and edits in
+the workspace run directly; every other gated operation gets one short review by the
+current model, or by the one chosen in Settings → Auto classifier, which blocks major
+risks. A failed or timed-out review also blocks; after two failures in a row, or several
+blocks, the next call is put to you. `classifier.timeout` in `config.json` is the limit in
+seconds: 20 by default, 60 for a small local model. Your own rules and the sandbox setting
+hold in auto as well.
 
 `/trust` is a different setting: it decides whether the project's own
 instruction files may influence the model, not how tools are approved.
 
 ## Approval cards and permission modes
 
-Approvals in default/confirm mode stay in a fixed card above the draft. The card shows
+Approvals stay in a fixed card above the draft. The card shows
 why approval is needed, the operation and the choices together; background output
 scrolls above it. ↑/↓ move between the choices and ⏎ takes the one under the cursor —
 it starts on allow once, so ⏎ alone still allows once; digits and y/s/a/n pick directly.
@@ -238,19 +236,49 @@ between the card and the preserved draft, which only shows when it has text. If 
 until Tab selects the card; Enter does not submit it during approval. Esc rejects.
 The original editor and cursor are restored after approval or cancellation.
 
-| Operation | default | confirm | auto |
-| --- | --- | --- | --- |
-| Ordinary source read/edit, ls, project tests | Automatic under rules | Ask each time through the gate | Silent; clear reads/queries skip the model review, edits and tests get it |
-| Unknown command, file redirection, network or MCP call | Ask unless an applicable grant covers it; structural flags can still force a prompt | Ask | Silent risk check; blocks return to the agent |
-| Built-in hard denial | Deny | Deny | Risk check, not a user confirmation |
+Shift-Tab goes through confirm, default, acceptEdits, plan and auto. The choice is kept
+for the next start, except `plan`.
+
+| Mode | Runs by itself | Asks |
+| --- | --- | --- |
+| `confirm` | nothing but questions to you | every gated call, reads included |
+| `default` | reads and edits in the workspace, commands known to be harmless, the project's own tests | other commands, file redirection, network, MCP, protected files |
+| `acceptEdits` | like `default`, and every edit in the workspace but those of protected files | like `default` |
+| `plan` | only what changes nothing | the finished plan; approving it ends plan mode |
+| `auto` | reads and edits in the workspace; the rest after a silent check | after repeated blocks or failed checks, and before the first read outside the workspace |
+| `bypass` | everything your rules allow | what your rules say asks |
+
+`bypass` is reached with `--permission bypass`, `/permission bypass`, Settings, or from a
+host program, never with Shift-Tab; it stands in red in the status line. `--permission dontAsk`
+is `default` with a refusal in place of each question, which is also what every run
+without a keyboard does.
+
+Protected files are those that other programs run or trust: `.git`, `.github/workflows`,
+`.alfa`, `.husky`, shell start files and similar. Reading a file that may hold secrets
+asks too.
+
+Your own rules are `permissions` in `config.json`:
+
+```json
+{ "permissions": {
+    "allow": ["Bash(npm test)", "WebFetch(domain:docs.example.com)"],
+    "ask":   ["Bash(git push *)"],
+    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)", "mcp__github__delete_*"]
+} }
+```
+
+Deny is stronger than ask, and ask is stronger than allow. `//` starts an absolute path, `~/`
+is the home directory, other paths belong to the workspace, with the patterns of .gitignore.
+`Edit` covers every tool that writes, and both `Edit` and `Read` cover what a shell command
+visibly touches. The rules hold in every mode. A rule that can't be read stops the start.
 
 confirm does not offer session/always choices for generic tool approvals because it
 asks again even for allow rules. It doesn't put an approval in front of the `ask` tool:
-the question itself is the thing you answer. Path and SSH host grants remain separate in both
-scoped modes. Not every internal tool invokes the permission gate.
+the question itself is the thing you answer. Path and SSH host grants are separate from
+it. Not every internal tool invokes the permission gate.
 
 Auto does not print automatic-approval receipts. The agent receives a blocked tool
-result and must choose a safer approach instead of asking the user to approve it.
+result with the reason, and chooses a safer approach or asks you in the conversation.
 
 References: [Pi extension UI](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/extensions.md)
 provides confirm dialogs and custom overlays; [OpenCode permissions](https://opencode.ai/docs/permissions/)

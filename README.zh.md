@@ -59,20 +59,28 @@ Shell 文件隔离使用 macOS Seatbelt 或 Linux bubblewrap（通过系统包�
 ```sh
 alfa
 alfa -m gateway/model-id -p "说明这个项目"
+git diff | alfa -p "检查这次改动"
 alfa --continue
 alfa --resume
-printf '解释失败的测试\n' | alfa
 ```
 
 配置使用五步向导：厂商 → 连接 → 凭据 → 模型 → 检查并连接。↑↓ 选择、Enter 确认，输入可搜索；模板预填端点和协议，高级鉴权设置按需展开，测试失败可返回修改草稿。日常对话保持单列简洁。
 
 首次启动直接引导：厂商模板或自定义 API → 协议 → 端点 → 隐藏输入凭据 → 发现模型或手输 ID → 真实请求测试 → 立即切换或设为默认。测试失败或取消不保存半份配置。
 
-`/setting` 的模型/厂商/凭据入口可添加（搜索框输入 `+`）、搜索、编辑、启用、禁用、删除厂商与模型记录、测试连接、切换模型。`/model provider/model` 保留，并在没有 `ALFA_MODEL` 覆盖时记住默认模型。不支持 `/models`、网络出错或列表不完整都不表示“没有模型”；始终支持手输 ID。回环本地端点可选择无密钥认证。
+`/setting` 的模型/厂商/凭据入口可添加（搜索框输入 `+`）、搜索、编辑、启用、禁用、删除厂商与模型记录、测试连接、切换模型。`/model provider/model` 保留，并在没有 `ALFA_MODEL` 覆盖时记住默认模型。不支持 `/models`、网络出错或列表不完整都不表示“没有模型”；始终支持手输 ID。本机或内网的端点可选择无密钥认证。
 
 具名厂商共用三种协议适配器：`anthropic`、`openai-responses`（OpenAI-compatible Responses API）、`openai-chat`（OpenAI-compatible Chat Completions）。新的自定义端点默认走 Responses；不支持 `/responses` 的旧网关需显式选择 Chat Completions。模板只是预填值；支持自定义鉴权头和关闭模型发现。
 
 普通设置在 `config.json`，凭据单独存在权限为 0600 的 `auth.json`。环境变量优先：`ALFA_MODEL`、`ALFA_KEY_<NAME>`、`ALFA_BASE_URL_<NAME>`，以及原有的 `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL`、`OPENAI_API_KEY` / `OPENAI_BASE_URL`。设置里展示密钥和端点的生效来源。密钥隐藏或遮罩显示，没有完整显示密钥的命令。旧的 `alfa auth login/list/logout` 仍可使用。
+
+### 使用本机模型
+
+支持 Chat Completions 接口的服务都能用：llama.cpp、vLLM、SGLang、Ollama、LM Studio。在 `/settings` 里添加，协议选 Chat Completions，填地址即可，不需要密钥。
+
+- alfa 会询问服务实际的上下文窗口并按它安排；设置里填了更小的数，就用更小的。至少需要 16K，32K 以上比较宽裕。窗口大小由服务启动时决定，在 alfa 里填大一点并不会让它变大。
+- 不需要密钥或使用内网地址的端点算本机端点，也可以在厂商上写 `"local": true` 或 `false` 指定。本机模型和 64K 以下的窗口使用精简的提示词和工具列表；在模型设置里写 `"profile": "full"` 或 `"compact"` 可以手动选择。
+- 每个模型还可以设置 `sampling`、`thinkingBudget`、`extraBody`，`limit` 可以只填一半。服务支持时，`/effort none` 关闭思考。
 
 ## 对话与操作
 
@@ -84,6 +92,7 @@ printf '解释失败的测试\n' | alfa
 - Esc 中断。Ctrl-C 清空或中断，空输入连续两次退出；Ctrl-D 退出。
 - 输入 `/` 显示命令候选；↑↓ 选择、Tab 补全、Enter 执行。Shift-Tab 切换权限模式。
 - 用 `@shot.png`、把文件拖进终端，或 Ctrl-V 粘贴剪贴板截图来附加图片。Cmd-V 只能粘贴文字，复制的图片要用 Ctrl-V；粘贴的 `data:image/…` 链接（Google 图片“复制图片地址”得到的就是它）也会作为图片附加。
+- `/rewind` 把文件、对话或两者恢复到某条消息之前，不需要 git。Shell 命令造成的改动不在范围内。
 - `/setting` 同时覆盖权限、外部路径、项目信任、语言、检查、子代理并发、思考、推理强度和压缩。
 - 保留 `/context`、`/compact`、`/check`、`/trust`、`/language`、`/think`、`/effort`、`/agentflow`、`/resume`、`/clear`、`/skills`、`/mcp`、`/init`、`/history-clean`、`/reset`。
 
@@ -93,17 +102,51 @@ printf '解释失败的测试\n' | alfa
 
 alfa 默认自己干活（`auto`）。工作区里的读取和编辑直接执行；其余操作交给分类器判断：你要求得有多明确，对比可能造成的代价。你没要求过的高风险操作会退回给 alfa，让它换个办法，或者来问你。要碰工作区以外的目录时会先问你；授权过的目录用 `/access` 管理。如果你想不经分类器直接跑（比如在一次性容器里），可以在 `/settings` → auto 分类器 里关掉它，关之前会先警告。
 
-想自己把关，按 Shift-Tab 切到 `default`（工作区读写直接放行，其余要你确认）或 `confirm`（每一步都要你确认）。
+按 Shift-Tab 切换模式，`--permission` 指定单次运行的模式。
 
-这是判断，不是隔离：alfa 执行的命令拥有你这个账户的权限。Shell 命令的 OS 沙盒是实验功能，可以在 `/settings` 里打开。
+| 模式 | |
+|---|---|
+| `confirm` | 每一步都要你确认 |
+| `default` | 工作区读写直接放行，其余除非确定无害，都要你确认 |
+| `acceptEdits` | 同 `default`；`.git` 等受保护的文件仍要确认 |
+| `plan` | 你批准计划之前不做任何改动 |
+| `auto` | 见上文 |
+| `bypass` | 除了你的规则禁止的，全部直接执行。只能用 `--permission bypass`、设置或宿主程序开启 |
+
+`--permission dontAsk` 等于 `default`，但原本要询问的一律拒绝。你自己的规则在所有模式下都生效：
+
+```json
+{ "permissions": {
+    "allow": ["Bash(npm test)"],
+    "ask":   ["Bash(git push *)"],
+    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)"]
+} }
+```
+
+这是判断，不是隔离：alfa 执行的命令拥有你这个账户的权限。Shell 命令的 OS 沙盒是实验功能，可以在 `/settings` 里打开。打开后，命令只能写入工作区、临时目录和你授权的目录；存放密钥的文件被隐藏，git 的配置与 hooks 以及 `.alfa` 只读。
+
+## 脚本与其他程序
+
+`alfa -p "…"` 只把回答写到 stdout，工具记录写到 stderr，退出码表示这一轮是否完成。`--output-format json` 输出一行结果。用 `--input-format stream-json --output-format stream-json`，其他程序可以按 Claude Code 的格式驱动整个会话；`alfa host <op>` 管理模型服务和已保存的会话。详见 [从其他程序运行 alfa](docs/host.md)。
 
 ## 扩展、评测与开发
 
-保留 skills、MCP。外部 API v1 支持工具、调用前后事件、`/x:name` 命令及纯文本通知。全局配置必须显式指定审阅过的扩展绝对路径和入口 SHA-256；扩展拥有**宿主权限**。见 [扩展接口](docs/extensions.md) 和 [示例](examples/extension.ts)。
+Skill 是带 `SKILL.md` 的文件夹，用 `/<skill 名>` 运行。MCP 服务器可以是程序，也可以是地址：
 
-三项可重复编码任务覆盖 CSV 解析、跨包 API 迁移、重试取消。[评测说明](eval/README.md) 包含独立验收测试、耗时、token、价格、审批次数、中断恢复。夹具验证不是模型成功率，不宣称优于其它 agent。
+```json
+{ "mcp": { "servers": {
+    "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" } },
+    "docs":   { "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" } }
+} } }
+```
 
-源码需要 Bun ≥ 1.5：
+`tools: { "include": […], "exclude": […] }` 选择提供哪些工具，`timeout` 以秒为单位。`/mcp` 查看状态，`/mcp reconnect <名称>` 重新启动。仓库在 `.alfa/mcp.json` 里定义的服务器要先 `/mcp trust <名称>`，定义变化后需要重新确认。第一次请求之前最多等待服务器 5 秒。
+
+外部 API v1 支持工具、调用前后事件、`/x:name` 命令及纯文本通知。全局配置必须显式指定审阅过的扩展绝对路径和入口 SHA-256；扩展拥有**宿主权限**。见 [扩展接口](docs/extensions.md) 和 [示例](examples/extension.ts)。
+
+三项可重复编码任务覆盖 CSV 解析、跨包 API 迁移、重试取消。[评测说明](eval/README.md) 包含独立验收测试、耗时、token、价格、审批次数、中断恢复。`eval/probes` 在同一个模型上比较两个版本的 alfa。夹具验证不是模型成功率，不宣称优于其它 agent。
+
+源码需要 Bun ≥ 1.5。装有 [ripgrep](https://github.com/BurntSushi/ripgrep) 时用它搜索，否则使用内置搜索。
 
 ```sh
 bun install --frozen-lockfile
