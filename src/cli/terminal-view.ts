@@ -78,6 +78,7 @@ export function createTerminalView({ config, root, oneShot, live, keepNotices, r
   const ui: InteractiveDeps["ui"] = {
     preview(_label: string, _text: string): void {},
     clearPreview(): void {},
+    writing: () => false,
   }
   /** The UI's busy indicator. Filled in by the shell, for compaction: see compacting */
   let setBusy: ((busy: boolean) => void) | undefined
@@ -184,6 +185,7 @@ export function createTerminalView({ config, root, oneShot, live, keepNotices, r
     notice: (one) => { if (early) early.push(one); else receipt(noticeLine(one)) },
     reply: (text, tone) => reply(tone === undefined ? text : (tone === "bad" ? theme.red : tone === "warn" ? theme.yellow : tone === "good" ? theme.green : theme.dim)(text)),
     turnStart: () => renderer.reset(),
+    writing: () => ui.writing(),
     // Which models `/model` lists on tab
     modelsChanged: setModelChoices,
   }

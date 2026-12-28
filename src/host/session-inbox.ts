@@ -1,9 +1,10 @@
 /**
  * What the program itself writes into the conversation, and when the model hears of it.
  *
- * There are two ways, and the choice is about money. `now` adds the message to the history,
+ * There are three ways, and the choice is about money. `now` adds the message to the history,
  * and an unanswered message starts a turn once the session is idle. `later` waits for a
- * request that goes out anyway: a switch the user flipped must not cost a model call.
+ * request that goes out anyway: a switch the user flipped must not cost a model call. `soon`
+ * waits for one as well, but not for ever.
  */
 import type { Emitter, UIEvent } from "../agent/events.ts"
 import { appendUserMessage } from "../agent/user-message.ts"
@@ -12,13 +13,21 @@ import type { Store } from "../session/store.ts"
 
 export type Inbox = ReturnType<typeof createInbox>
 
-export function createInbox({ store, emitter, session, cwd, busy }: {
+/** Long enough for a message that is on its way, too short to keep anybody waiting for news */
+const SOON_MS = 5_000
+const LOOK_AGAIN_MS = 1_000
+
+export function createInbox({ store, emitter, session, cwd, busy, writing = () => false, closing, soonMs = SOON_MS }: {
   store: Store
   emitter: Emitter<UIEvent>
   session: { readonly id: string }
   cwd: string
   /** Whether a turn is running in the current session */
   busy: () => boolean
+  /** Whether somebody is writing the next message at this moment, or one is waiting */
+  writing?: () => boolean
+  closing: () => boolean
+  soonMs?: number
 }) {
   /**
    * Notes that wait for the next request. See noteToModel.
@@ -61,13 +70,40 @@ export function createInbox({ store, emitter, session, cwd, busy }: {
    * result and dispatch another" works.
    */
   let onWake: (() => void) | undefined
+  const wake = (): void => { if (!busy()) onWake?.() }
+
+  /**
+   * News that is worth a request of its own, but not next to one that goes out anyway: it goes
+   * along with whatever is said within a moment, or being written now, and only then wakes the
+   * session.
+   *
+   * @param along what it says next to a message
+   * @param alone what it says when it is all there is
+   */
+  const soon = ({ along, alone }: { along: string; alone: string }): void => {
+    const pending = { text: along, sessionID: session.id }
+    pendingNotes.push(pending)
+    const look = (afterMs: number): void => {
+      setTimeout(() => {
+        const at = pendingNotes.indexOf(pending)
+        if (at < 0 || closing()) return
+        if (pending.sessionID === session.id && writing()) return look(LOOK_AGAIN_MS)
+        pendingNotes.splice(at, 1)
+        if (pending.sessionID !== session.id) return
+        injectSynthetic(alone)
+        wake()
+      }, afterMs).unref?.()
+    }
+    look(soonMs)
+  }
 
   return {
     now: injectSynthetic,
     /** With a session: only if it is still the current one by then */
     later: (text: string, sessionID?: string): void => { pendingNotes.push({ text, ...(sessionID ? { sessionID } : {}) }) },
+    soon,
     take: takeNotes,
-    wake: (): void => { if (!busy()) onWake?.() },
+    wake,
     onWake: (handler: () => void): void => { onWake = handler },
   }
 }

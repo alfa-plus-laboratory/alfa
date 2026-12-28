@@ -24,11 +24,13 @@ import { envelope, inspectLocalText, LOCAL_SOURCES, sanitize, scanForInjection }
 import type { Inbox } from "./session-inbox.ts"
 import type { SessionTrust } from "./session-trust.ts"
 
-export function createMessages({ store, emitter, session, cwd, reachable, subagents, inbox, trust, closing }: {
+export function createMessages({ store, emitter, session, cwd, busy, reachable, subagents, inbox, trust, closing }: {
   store: Store
   emitter: Emitter<UIEvent>
   session: { readonly id: string }
   cwd: string
+  /** Whether a turn is running in the current session */
+  busy: () => boolean
   /** Whether other sessions on this machine can send this one messages */
   reachable: boolean
   subagents: SubagentJobs
@@ -62,13 +64,27 @@ export function createMessages({ store, emitter, session, cwd, reachable, subage
    * "run the tests in the background and tell me when they are done" got the answer "started"
    * and then nothing, for good. What a finished command had only left behind waits for the
    * next request; nobody asked about that.
+   *
+   * ★ At once only if the conversation has stood still since the command was started. Every
+   *   wake-up reads the whole history again. Once the user has gone on to something else, the
+   *   news gives them a moment to speak and goes along with what they say.
    */
   const tellJobEnded = (job: JobSnapshot, when: "now" | "later"): void => {
     const how = job.signal ? `was ended by ${job.signal}` : job.exit === undefined ? "has ended" : `has ended with exit code ${job.exit ?? "?"}`
-    const text = note(`Background command "${job.id}" ${how}. It was: ${job.command}\n${job.pending > 0 ? `Its output is not read yet: ${callHint("job")}, action output, id ${job.id}.` : "It printed nothing you have not read."}${when === "now" ? " Go on with what waited for it, or tell the user how it went." : ""}`)
-    if (when === "later") { inbox.later(text, session.id); return }
-    inbox.now(text)
+    const text = `Background command "${job.id}" ${how}. It was: ${job.command}\n${job.pending > 0 ? `Its output is not read yet: ${callHint("job")}, action output, id ${job.id}.` : "It printed nothing you have not read."}`
+    const along = note(text), alone = note(`${text} Go on with what waited for it, or tell the user how it went.`)
+    if (when === "later") return inbox.later(along, session.id)
+    if (!busy() && !awaited(job)) return inbox.soon({ along, alone })
+    inbox.now(alone)
     inbox.wake()
+  }
+
+  /** Started since the user last spoke, and they didn't stop the turn: how it ends is what they wait for */
+  const awaited = (job: JobSnapshot): boolean => {
+    const history = store.listLive(session.id)
+    const spoke = history.findLast(({ info, parts }) => info.role === "user" && parts.some((part) => part.type === "file" || (part.type === "text" && !part.synthetic)))
+    const last = history.findLast(({ info }) => info.role === "assistant")?.info
+    return job.startedAt >= (spoke?.info.timeCreated ?? 0) && !(last?.role === "assistant" && last.finish === "interrupted")
   }
 
   /**
