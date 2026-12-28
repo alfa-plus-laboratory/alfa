@@ -242,8 +242,8 @@ const FIELDS: Record<string, Record<string, string>> = {
   message: { to: "to", message: "text", wait: "wait" },
   skill: { skill: "name" },
 }
-/** What hosts add to an answer, whatever the tool */
-const ADDED = /^(?:answers|annotations|description)$/
+/** What hosts add to an answer about a question card, and some to every answer */
+const ADDED = /^(?:answers|annotations)$/
 
 /**
  * What a host changed in the input it was asked about, in the tool's own names and units.
@@ -251,26 +251,42 @@ const ADDED = /^(?:answers|annotations|description)$/
  * field that is missing was taken away (its value here is undefined), and one that the tool
  * has was added. Looking only at fields in both ran `replace_all` after the user had taken
  * it out. A field the tool doesn't have says nothing about the call.
+ *
+ * ⚠ A tool from a server may have any name for its fields, so whatever was in the call is one:
+ *   an issue went out with the `description` that the user had just cut.
  */
 export function changedInput(sent: Record<string, unknown>, received: Record<string, unknown>, tool = ""): Record<string, unknown> | undefined {
   // Some answer with an empty object for "as it is"
   if (Object.keys(received).length === 0) return undefined
   const { [tool]: fields } = FIELDS, changes: Record<string, unknown> = {}
   for (const key of new Set([...Object.keys(sent), ...Object.keys(received)])) {
-    const own = fields ? fields[key] : ADDED.test(key) ? undefined : key, now = received[key] ?? undefined
-    if (own === undefined || JSON.stringify(now) === JSON.stringify(sent[key]) || (now === false && !(key in sent))) continue
-    changes[own] = key === "timeout" && tool === "bash" && typeof now === "number" ? now / 1_000 : now
+    const own = fields ? fields[key] : key, now = received[key]
+    if (own === undefined || inOrder(now) === inOrder(sent[key])) continue
+    if (!(key in sent) && (now === undefined || now === null || (fields ? now === false : ADDED.test(key)))) continue
+    changes[own] = key === "timeout" && tool === "bash" && typeof now === "number" ? now / 1_000 : fields ? now ?? undefined : now
   }
   return Object.keys(changes).length === 0 ? undefined : changes
 }
 
-/** The call as the model has to send it, also behind a wrapper */
-export function withChanges(tool: string, input: Record<string, unknown>, changes: Record<string, unknown>): Record<string, unknown> {
-  if (innerCall(tool, input).tool !== tool) return { ...input, arguments: withChanges(string(input["name"]), record(input["arguments"]), changes) }
+/**
+ * The call as the model has to send it, also behind a wrapper.
+ *
+ * ★ A folder of its own is shown as `cd folder && ` in front of the command (`shown`, see
+ *   wireTool). What came back is the whole truth: without that front the call has no folder.
+ */
+export function withChanges(tool: string, input: Record<string, unknown>, changes: Record<string, unknown>, shown: Record<string, unknown> = {}): Record<string, unknown> {
+  if (innerCall(tool, input).tool !== tool) return { ...input, arguments: withChanges(string(input["name"]), record(input["arguments"]), changes, shown) }
+  const command = string(changes["command"])
+  if (tool === "bash" && command && input["workdir"] !== undefined) {
+    const before = string(shown["command"]), front = before.slice(0, before.length - string(input["command"]).length)
+    changes = { ...changes, ...(front && command.startsWith(front) ? { command: command.slice(front.length) } : { workdir: undefined }) }
+  }
   return Object.fromEntries(Object.entries({ ...input, ...changes }).filter(([, value]) => value !== undefined))
 }
 
 /** The same call, in whatever order its fields come */
-export function callKey(tool: string, input: unknown): string {
-  return `${tool} ${JSON.stringify(input, (_, value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : 1))) : value)}`
+export const callKey = (tool: string, input: unknown): string => `${tool} ${inOrder(input)}`
+
+function inOrder(input: unknown): string | undefined {
+  return JSON.stringify(input, (_, value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : 1))) : value)
 }

@@ -72,9 +72,31 @@ describe("calls", () => {
     expect(changedInput({ to: "a", cc: "b" }, { to: "a", annotations: {} }, "mcp__mail__send")).toEqual({ cc: undefined })
   })
 
+  test("★ a tool from a server may call its fields as it likes: each that was in the call counts", () => {
+    const sent = { title: "Login broken", description: "password is x", answers: 1, draft: null, meta: { a: 1, b: 2 } }, tool = "mcp__tracker__create_issue"
+    const { description: _, ...without } = sent
+    expect(changedInput(sent, { ...sent, description: "(removed)" }, tool)).toEqual({ description: "(removed)" })
+    expect(changedInput(sent, without, tool)).toEqual({ description: undefined })
+    expect(changedInput(without, sent, tool)).toEqual({ description: "password is x" })
+    expect(changedInput(sent, { ...sent, answers: 2 }, tool)).toEqual({ answers: 2 })
+    // What a server does without a word may be the opposite of `false`, and null is a value there
+    expect(changedInput(sent, { ...sent, dry_run: false }, tool)).toEqual({ dry_run: false })
+    expect(changedInput(sent, { ...sent, title: null }, tool)).toEqual({ title: null })
+    expect(changedInput(sent, { ...sent, meta: { b: 2, a: 1 } }, tool)).toBeUndefined()
+  })
+
   test("the changed call has the shape the model has to send, also behind a wrapper, and is known again whatever the order of its fields", () => {
     expect(withChanges("edit", { filePath: "a", replaceAll: true }, { replaceAll: undefined, newString: "b" })).toEqual({ filePath: "a", newString: "b" })
     expect(withChanges("more_tools", { name: "webfetch", arguments: { url: "a", format: "text" } }, { url: "b" })).toEqual({ name: "webfetch", arguments: { url: "b", format: "text" } })
+    // The folder of a command is shown as a `cd` in front of it, and is gone when that one is
+    const input = { command: "touch here", workdir: "sub" }, shown = wireTool("bash", input, naming).input, front = "cd /w/sub && "
+    expect(shown).toEqual({ command: `${front}touch here` })
+    const back = (command: string, tool = "bash", raw: Record<string, unknown> = input) => withChanges(tool, raw, changedInput(shown, { command }, "bash")!, shown)
+    expect(back("touch here")).toEqual({ command: "touch here" })
+    expect(back("cd /w/other && touch here")).toEqual({ command: "cd /w/other && touch here" })
+    expect(back(`${front}touch there`)).toEqual({ command: "touch there", workdir: "sub" })
+    expect(back("touch here", "more_tools", { name: "bash", arguments: input })).toEqual({ name: "bash", arguments: { command: "touch here" } })
+    expect(withChanges("bash", input, { timeout: 5 }, shown)).toEqual({ ...input, timeout: 5 })
     expect(callKey("bash", { command: "ls", nested: { a: 1, b: [1, 2] } })).toBe(callKey("bash", { nested: { b: [1, 2], a: 1 }, command: "ls" }))
     expect(callKey("bash", { command: "ls" })).not.toBe(callKey("bash", { command: "ls", background: true }))
   })

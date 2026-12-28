@@ -857,7 +857,7 @@ export class Driver {
       // The tool holds the input it was called with. Running that one would do what the user
       // has just corrected, so the model sends the call again, and then it isn't asked about.
       // A question from outside any call, about a path, is asked again for the new one
-      const next = part ? withChanges(part.tool, asRecord(input), changed) : changed
+      const next = part ? withChanges(part.tool, asRecord(input), changed, call.input) : changed
       if (part) this.allowed.add(callKey(part.tool, next))
       throw denied(request, `Permission denied for this input: the user changed the call. Nothing ran. ${part ? "Send it again with exactly this input" : "Use this instead"}: ${JSON.stringify(next)}`)
     }

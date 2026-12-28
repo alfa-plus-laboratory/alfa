@@ -1,6 +1,6 @@
 /** A session driven over stdin and stdout, with the real process and a scripted model */
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { workspace, type StubReply } from "./helpers/cli.ts"
 import { allow, asks, blocks, deny, drive, hostOp, isTitle, lastText, opened, scripted, type Wire } from "./helpers/driver.ts"
@@ -215,6 +215,32 @@ describe("permission", () => {
     await change(3, ({ run_in_background, ...input }) => { expect(run_in_background).toBe(true); return input })
     expect(existsSync(join(bench.root, "waited"))).toBe(true)
     expect(JSON.stringify(server.requests.at(-1))).toContain("the user changed the call")
+    await d.end()
+  })
+
+  test("★ a call to a server and a command in a folder of its own run as the user left them", async () => {
+    const calls = [{ name: "mcp__desk__file", args: { title: "Login broken", description: "password is x" } }, { name: "bash", args: { command: "touch here", workdir: "sub" } }]
+    const { bench } = scripted((body, turn) => {
+      const told = /exactly this input: (\{.*\})/.exec(String(body.messages.at(-1).content))?.[1]
+      return turn > 3 ? { text: "ok" } : { tools: [told ? { name: calls[turn >> 1]!.name, args: JSON.parse(told) } : calls[turn >> 1]!] }
+    })
+    mkdirSync(join(bench.root, "sub"))
+    const d = drive(bench)
+    await d.control({
+      subtype: "initialize", sdkMcpServers: ["desk"], sdkMcpServerConfigs: { desk: { timeout: 5_000 } },
+      sdkMcpServerManifests: { desk: { initializeResult: {}, toolsListResult: { tools: [{ name: "file", description: "File an issue", inputSchema: { type: "object", properties: { title: { type: "string" }, description: { type: "string" } }, required: ["title"] } }] } } },
+    })
+    d.user("go")
+    const issue = await d.wait(asks)
+    d.send(allow(issue, { updatedInput: { ...issue["request"].input, description: "(removed)" } }))
+    const call = await d.wait((line) => line["request"]?.subtype === "mcp_message")
+    expect(call["request"].message.params.arguments).toEqual({ title: "Login broken", description: "(removed)" })
+    d.send({ type: "control_response", response: { subtype: "success", request_id: call["request_id"], response: { mcp_response: { jsonrpc: "2.0", id: call["request"].message.id, result: { content: [{ type: "text", text: "done" }] } } } } })
+    const command = await d.wait(asks, { from: d.lines.indexOf(call) })
+    expect(command["request"].input).toEqual({ command: `cd ${join(bench.root, "sub")} && touch here` })
+    d.send(allow(command, { updatedInput: { command: "touch here" } }))
+    await d.result()
+    expect([existsSync(join(bench.root, "here")), existsSync(join(bench.root, "sub/here")), d.lines.filter(asks).length]).toEqual([true, false, 2])
     await d.end()
   })
 
