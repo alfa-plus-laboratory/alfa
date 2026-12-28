@@ -40,7 +40,7 @@ function highest(a: Floors, b: Floors): Floors {
 }
 
 function ofLine(line: ScanResult): Floors {
-  return line.commands.flatMap((command) => allInside(command).words).map(([name, ...rest]) => ofCommand([baseName(name?.text ?? ""), ...rest.map((word) => word.text)])).reduce(highest, NONE)
+  return line.commands.map((command) => allInside(command)).flatMap((each) => [...each.words, ...each.maybe]).map(([name, ...rest]) => ofCommand([baseName(name?.text ?? ""), ...rest.map((word) => word.text)])).reduce(highest, NONE)
 }
 
 /** Publishing for everybody, by whatever package manager */

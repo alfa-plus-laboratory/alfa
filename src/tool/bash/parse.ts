@@ -58,8 +58,8 @@ export interface ShellCommand {
   piped?: true
 }
 
-/** `for name in words`. It holds for the commands from the one with this number on */
-export interface Loop { name: string; words: Word[]; from: number }
+/** `for name in words` */
+export interface Loop { name: string; words: Word[] }
 
 export type Form =
   | "substitution" | "process-substitution" | "heredoc" | "pipe" | "background" | "group" | "function"
@@ -71,6 +71,8 @@ export type Stop = "quote" | "escape" | "parenthesis" | "syntax"
 export interface Parsed {
   commands: ShellCommand[]
   loops: Loop[]
+  /** Words that belong to no command: what `case` is about, and its patterns */
+  loose: Word[]
   forms: Set<Form>
   complete: boolean
   stop?: Stop
@@ -96,7 +98,7 @@ const JOINABLE = /^(?:if|then|elif|else|fi|while|until|do|done|for|select|case|e
 interface Heredoc { delimiter: string; quoted: boolean; stripTabs: boolean }
 
 export function parseShell(text: string): Parsed {
-  const parsed: Parsed = { commands: [], loops: [], forms: new Set(), complete: true }
+  const parsed: Parsed = { commands: [], loops: [], loose: [], forms: new Set(), complete: true }
   const reader = new Reader(text, parsed, 0, 0)
   try {
     reader.list("end")
@@ -291,7 +293,7 @@ class Reader {
   private loopHeader(): void {
     this.blanks()
     if (this.src[this.at] === "(") throw new Unreadable("syntax")
-    const loop: Loop = { name: this.word().text, words: [], from: this.out.commands.length }
+    const loop: Loop = { name: this.word().text, words: [] }
     this.out.loops.push(loop)
     this.skipLines()
     if (!/^in(?=[ \t\n;&|<>()]|$)/.test(this.src.slice(this.at, this.at + 3))) return
@@ -307,7 +309,7 @@ class Reader {
 
   private branches(): void {
     this.blanks()
-    this.word()
+    this.out.loose.push(this.word())
     this.skipLines()
     if (!/^in(?=[ \t\n;&|<>()]|$)/.test(this.src.slice(this.at, this.at + 3))) throw new Unreadable("syntax")
     this.at += 2
@@ -318,7 +320,7 @@ class Reader {
       if (this.src[this.at] === "(") this.at++
       for (;;) {
         this.blanks()
-        this.word()
+        this.out.loose.push(this.word())
         this.blanks()
         const ch = this.src[this.at++]
         if (ch === ")") break

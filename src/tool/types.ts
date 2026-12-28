@@ -30,6 +30,11 @@ export interface AskInput {
   /** Extra information for the UI to render, e.g. edit's diff. */
   metadata?: Record<string, unknown>
   /**
+   * How the bash tool read its command. The gate decides by this reading and the tool runs the
+   * line by it, so that both speak of the same line on the same disk.
+   */
+  shell?: import("../permission/shell.ts").ShellView
+  /**
    * When true, the user may not pick "always" (e.g. the command contains a subshell, so
    * the reduction can't be trusted).
    */

@@ -105,6 +105,21 @@ describe("commands", () => {
     for (const command of ["npm run $x", "docker run $x", "git commit -m \"$x\""]) expect([command, await outcome(rules, bash(command), "bypass")]).toEqual([command, "run"])
   })
 
+  test("★ behind programs whose argument is a command of its own", async () => {
+    const rules = { deny: ["Bash(rm *)"] }
+    for (const command of ["fd -x rm x", "fd -t f --exec-batch rm", "git submodule foreach rm x", "git submodule foreach 'rm x'", "git rebase -x 'rm x' main", "git rebase --exec='rm x' main", "git bisect run rm x", "git -c alias.x='!rm x' x", "mise exec -- rm x", "conda run rm x", "conda run -n env rm x", "yarn run rm x", "parallel rm ::: x", "entr rm x", "watch rm x", "crontab <<< 'rm x'"]) {
+      expect([command, await outcome(rules, bash(command), "bypass")]).toEqual([command, expect.stringMatching(/^(?:ask|deny)$/)])
+    }
+    for (const command of ["fd x", "git submodule update", "git rebase main", "mise exec -- ls", "yarn run build"]) expect([command, await outcome(rules, bash(command), "bypass")]).toEqual([command, "run"])
+  })
+
+  test("★ texts that a shell takes for a command, inside loops and conditions", async () => {
+    const rules = { deny: ["Bash(rm *)"] }
+    for (const command of ["for x in '$(rm x)'; do echo ${x@P}; done", "for x in 'a[$(rm x)]'; do [[ x -eq 0 ]]; done", "x='$(rm x)'; echo ${x@P}", "[[ 'a[$(rm x)]' -eq 0 ]]", "case ${a:x} in a) ;; esac", "for f in; do rm x; done", "for f in; do :; done; rm x $f"]) {
+      expect([command, await outcome(rules, bash(command), "bypass")]).toEqual([command, expect.stringMatching(/^(?:ask|deny)$/)])
+    }
+  })
+
   test("`Bash(git log:*)`, the older notation", async () => {
     expect(await outcome({ deny: ["Bash(git log:*)"] }, bash("git log -5"), "auto")).toBe("deny")
   })
@@ -137,6 +152,18 @@ describe("files", () => {
       "tar cf - secrets", "tar xf x.tar -C secrets", "strings @secrets/key.txt", "git show HEAD:secrets/key.txt", "git checkout -- secrets/key.txt", "find secrets -delete", "find secrets -type f | xargs rm", "find secrets -exec rm {} +", "find . -name '*.txt' | xargs cat", "grep -r --include='*.txt' x .",
     ]) expect([command, await outcome(rules, bash(command), "bypass")]).toEqual([command, "deny"])
     for (const command of ["find . -name '*.ts' | xargs cat", "grep -r --include='*.ts' x .", "find src | xargs rm"]) expect([command, await outcome(rules, bash(command), "bypass")]).toEqual([command, "run"])
+  })
+
+  test("★ a name the line itself gives is that name, and one that can't be told asks", async () => {
+    const rules = { deny: ["Edit(secrets/**)", "Read(secrets/**)"] }
+    for (const command of [
+      "F=secrets/key.txt; cat $F", "F=secrets/key.txt && cat \"$F\"", "D=secrets; cat $D/key.txt", "f=secrets/new; echo x > $f", "f=secrets/new; echo x | tee \"$f\"", "for f in secrets/key.txt; do cat $f; done", "for f in notes.md secrets/key.txt; do cat \"$f\"; done",
+    ]) expect([command, await outcome(rules, bash(command), "bypass")]).toEqual([command, "deny"])
+    for (const command of ["cat $X", "echo x > $X", "echo x | tee $X", "for f in secrets/*; do rm $f; done", "cat {secrets,x}/key.txt", "cat secret[[:lower:]]/key.txt", "cat $(ls -d s*)/key.txt", "find . -name 'k*' | while read f; do cat $f; done", "if x; then F=notes.md; else F=secrets/key.txt; fi; cat $F", "cat < $X", "X=$(pwd); cat $X/x"]) {
+      expect([command, await outcome(rules, bash(command), "bypass")]).toEqual([command, expect.stringMatching(/^(?:ask|deny)$/)])
+    }
+    // Known, and none of those files: nothing to ask about. Nor where no file can be meant
+    for (const command of ["F=notes.md; cat $F", "for f in src/*.ts; do cat \"$f\"; done", "echo $X", "git commit -m \"$X\"", "echo \"$X\" > notes.md"]) expect([command, await outcome(rules, bash(command), "bypass")]).toEqual([command, "run"])
   })
 
   test("★ a link is what it points to", async () => {

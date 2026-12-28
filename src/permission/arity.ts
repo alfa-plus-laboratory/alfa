@@ -11,8 +11,7 @@
  *
  * Rules: flags don't count as tokens, only subcommands do; longest prefix wins.
  */
-import { runnerWords } from "./inside.ts"
-import { READ_ONLY } from "./options.ts"
+import { LOOKING } from "./options.ts"
 
 /** For programs whose every use is something else: `sed *` would be any change to any file */
 const WHOLE = 99
@@ -29,7 +28,8 @@ const ARITY: Record<string, number> = {
   unset: WHOLE,
   alias: WHOLE,
   sed: WHOLE,
-  awk: WHOLE,
+  // What shows any file it is given: the next one may be `.env`
+  awk: WHOLE, less: WHOLE, more: WHOLE, bat: WHOLE, od: WHOLE, hexdump: WHOLE, xxd: WHOLE, base64: WHOLE, strings: WHOLE,
   grep: 1,
   kill: 1,
   killall: 1,
@@ -202,6 +202,12 @@ const ARITY: Record<string, number> = {
   "yarn npm": 3,
 }
 
+/** How many words in front only say which environment the program behind them runs in */
+export function runnerWords(texts: readonly string[]): number {
+  const found = /^(?:(?:npx|pnpx|bunx|uvx)(?= |$)|(?:(?:uv|poetry|pipenv|pdm|hatch|rye) run|(?:npm|pnpm|yarn|bundle|bun) (?:exec|dlx|x))(?= |$))/.exec(texts.slice(0, 2).join(" "))
+  return found ? found[0].split(" ").length : 0
+}
+
 /** How many words of `tokens` name the command, and by how many of them the dictionary knows it */
 function known(tokens: readonly string[]): { size: number; key: number } {
   const [program = "", ...rest] = tokens, named = [program.slice(program.lastIndexOf("/") + 1), ...rest]
@@ -231,7 +237,7 @@ export function alwaysPattern(tokens: string[]): string {
   if (start < 0 || tokens.slice(0, start).some((token) => /["'\\$`]/.test(token))) return whole
   const from = start + runnerWords(tokens.slice(start)), { size, key } = known(tokens.slice(from)), end = from + size
   // Commands that only look run without a question. This one had something about it, like `cat .env`
-  if (Object.hasOwn(READ_ONLY, tokens[from] ?? "") || /^(?:echo|printf|printenv|find|test|\[)$/.test(tokens[from] ?? "")) return whole
+  if (Object.hasOwn(LOOKING, tokens[from] ?? "") || /^(?:echo|printf|printenv|find|test|\[)$/.test(tokens[from] ?? "")) return whole
   if (end > tokens.length || tokens.slice(from + key, end).some((token) => token.startsWith("-"))) return whole
   return tokens.slice(0, end).join(" ") + " *"
 }

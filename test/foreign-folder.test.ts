@@ -33,7 +33,7 @@ test("★ the first message starts nothing that the folder's git config names", 
 })
 
 test("★ nor what a submodule's config names, in a trusted folder or by a command that looks", async () => {
-  const { bench, server } = scripted(commands(() => ["git status", "git diff"]))
+  const { bench, server } = scripted(commands(() => ["git status", "git diff", "g\\it status --short"]))
   const root = bench.root, sub = join(root, "sub"), own = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
   mkdirSync(sub)
   for (const each of [sub, root]) {

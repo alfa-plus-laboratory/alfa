@@ -5,9 +5,14 @@
  * ⚠ Only for rules that refuse or ask. Which word belongs to the wrapper (`sudo -u bob rm x`,
  *   `timeout 5 rm x`) isn't known, so every ending of the line counts. That may ask once too
  *   often, and must never allow anything.
+ *
+ * A program nobody here knows may be a wrapper as well (`mise exec -- rm x`, `fd -x rm`). What
+ * stands behind it is no refusal, because it may just as well be an argument, but a question.
  */
 import type { ShellCommand, Word } from "../tool/bash/parse.ts"
-import { baseName, INDIRECT_EXEC, isPlain, scan, SHELL_RUNNERS } from "../tool/bash/scan.ts"
+import { baseName, INDIRECT_EXEC, isPlain, scan, SHELL_RUNNERS, type ScanResult } from "../tool/bash/scan.ts"
+import { runnerWords } from "./arity.ts"
+import { LOOKING } from "./options.ts"
 
 const WRAPPERS: ReadonlySet<string> = new Set([
   ...INDIRECT_EXEC, "time", "busybox", "toybox", "taskset", "chrt", "strace", "ltrace", "script", "systemd-run", "runuser", "setpriv", "caffeinate", "alias",
@@ -15,21 +20,23 @@ const WRAPPERS: ReadonlySet<string> = new Set([
 /** They take a text for a shell after `-c`, like the shells do */
 const WITH_SCRIPT: ReadonlySet<string> = new Set([...SHELL_RUNNERS, "su", "runuser", "flock", "script"])
 
-/** How many words in front only say which environment the program behind them runs in */
-export function runnerWords(texts: readonly string[]): number {
-  const found = /^(?:(?:npx|pnpx|bunx|uvx)(?= |$)|(?:(?:uv|poetry|pipenv|pdm|hatch|rye) run|(?:npm|pnpm|yarn|bundle|bun) (?:exec|dlx|x))(?= |$))/.exec(texts.slice(0, 2).join(" "))
-  return found ? found[0].split(" ").length : 0
-}
+/** They have `rm`, `push` and the like as words of their own, and none of them runs what stands behind it */
+const NO_WRAPPERS: ReadonlySet<string> = new Set([
+  ...Object.keys(LOOKING), "cd", "test", "[", "[[", "git", "gh", "glab", "npm", "pnpm", "yarn", "bun", "deno", "node", "python", "python3", "pip", "pip3", "cargo", "go", "gem", "composer", "docker", "podman", "kubectl", "helm", "terraform", "brew", "apt", "apt-get",
+  "make", "cmake", "curl", "wget", "awk", "sed", "perl", "less", "export", "read", "cp", "mv", "ln", "rm", "mkdir", "touch", "tee", "chmod", "chown", "tar", "zip", "unzip",
+])
 
 export interface Inside {
   /** The command as written, and every command it may start */
   words: Word[][]
+  /** What a program that isn't known here gets, or a text in quotes, read as commands: nobody can tell whether they run */
+  maybe: Word[][]
   /** It gives a shell a text that can't be read from here */
   unread: boolean
 }
 
 export function inside(command: ShellCommand, depth = 0): Inside & { scripts: ShellCommand[] } {
-  const out = { words: [] as Word[][], scripts: [] as ShellCommand[], unread: depth > 4 }
+  const out = { words: [] as Word[][], maybe: [] as Word[][], scripts: [] as ShellCommand[], unread: depth > 4 }
   if (out.unread) return out
   /** @param sure A shell runs it for certain, so not being able to read it counts */
   const script = (word: Word | undefined, sure: boolean) => {
@@ -48,21 +55,52 @@ export function inside(command: ShellCommand, depth = 0): Inside & { scripts: Sh
     const wraps = WRAPPERS.has(name) || runnerWords(texts) > 0
     if (behind || wraps) queue.push({ words: rest, behind: true, direct: direct && (wraps || option || /^-|^\d|=/.test(texts[0]!)), option: texts[0]!.startsWith("-") })
     if (name === "find") texts.forEach((text, at) => { if (/^-(?:exec|ok)(?:dir)?$/.test(text)) queue.push({ words: words.slice(at + 1), behind: false, direct: true, option: false }) })
+    if (name === "git") for (const each of ofGit(rest)) script(each, true)
+    // The binaries of the project's packages, besides its scripts
+    if (name === "yarn" && texts[1] === "run") queue.push({ words: words.slice(2), behind: false, direct: true, option: false })
+    if (!wraps && !behind && !NO_WRAPPERS.has(name)) {
+      for (let at = 1; at < Math.min(words.length, 40); at++) out.maybe.push(words.slice(at))
+      for (const word of rest) if (/\s/.test(word.text)) out.maybe.push(...commandsIn(word.text))
+    }
     if (name === "eval") script(joined(rest), true)
     else if (name === "trap") script(rest[0], true)
     // `watch 'git push'`, `env -S 'git push'`, `alias p='git push'`
     else if (wraps) for (const word of rest) if (name === "alias" || /\s/.test(word.text)) script(name === "alias" ? { ...word, text: word.text.replace(/^[^=]*=/, "") } : word, false)
+    if (/^(?:at|batch|crontab)$/.test(name) || (/^(?:source|\.)$/.test(name) && rest[0] && isInput(rest[0]))) out.unread = true
     if (!WITH_SCRIPT.has(name)) continue
     const at = texts.findIndex((text) => /^-[a-z]*c$/.test(text)), after = rest.slice(Math.max(0, at)).filter((word) => !/^[-+]/.test(word.text))
     if (at > 0) for (const word of new Set([after[0], after.find((each) => /\s/.test(each.text))])) script(word, true)
     // Without a file it reads its commands from the pipe in front of it
-    else if (direct && SHELL_RUNNERS.has(name) && !texts.includes("--version") && (after.length === 0 || texts.includes("-s") || /^\/dev\/(?:stdin|fd\/0)$/.test(after[0]!.text))) out.unread = true
+    else if (direct && SHELL_RUNNERS.has(name) && !texts.includes("--version") && (after.length === 0 || texts.includes("-s") || isInput(after[0]!))) out.unread = true
   }
   return out
 }
 
+/** Not a file whose name stands there, but what comes out of a pipe or of `<(…)` */
+const isInput = (word: Word): boolean => /^\/dev\/(?:stdin|fd\/\d+)$/.test(word.text) || word.parts.some((part) => "hidden" in part && part.hidden.startsWith("<("))
+
+/** The texts git hands to a shell: `submodule foreach x`, `rebase -x x`, `bisect run x`, and an alias that begins with `!` */
+function ofGit(rest: Word[]): Word[] {
+  const texts = rest.map((word) => word.text), found: Word[] = []
+  const at = texts.findIndex((text, index) => (text === "foreach" && texts[index - 1] === "submodule") || (text === "run" && texts[index - 1] === "bisect"))
+  if (at >= 0) found.push(...[joined(rest.slice(at + 1).filter((word) => !/^--?(?:recursive|quiet|q)$/.test(word.text)))].flatMap((word) => word ?? []))
+  if (texts.includes("rebase")) texts.forEach((text, index) => {
+    const own = /^(?:--exec=|-x(?=.))(.*)$/s.exec(text)?.[1]
+    if (own !== undefined) found.push({ ...rest[index]!, text: own })
+    else if ((text === "-x" || text === "--exec") && rest[index + 1]) found.push(rest[index + 1]!)
+  })
+  rest.forEach((word, index) => {
+    const own = /^(?:alias\.[^=]*=)?!(.*)$/s.exec(word.text)?.[1]
+    if (own !== undefined && (word.text.startsWith("alias.") || /^alias\./.test(texts[index - 1] ?? ""))) found.push({ ...word, text: own })
+  })
+  return found
+}
+
+/** ★ Kept short: a text like this can have commands in it that have texts like this */
+const commandsIn = (text: string): Word[][] => (text.length > 20_000 ? [] : scan(text).commands.map((each) => each.words))
+
 /** What `xargs` puts behind the command it is given */
-const FROM_STDIN: Word = { raw: "", text: "", parts: [{ hidden: "", bare: true }], literal: false, glob: false, quoted: false }
+export const FROM_STDIN: Word = { raw: "", text: "", parts: [{ hidden: "", bare: true }], literal: false, glob: false, quoted: false }
 
 function joined(words: Word[]): Word | undefined {
   return words[0] && { ...words[0], text: words.map((word) => word.text).join(" "), parts: words.flatMap((word) => word.parts) }
@@ -70,8 +108,27 @@ function joined(words: Word[]): Word | undefined {
 
 /** The same with the commands in those texts, and in the texts in them */
 export function allInside(command: ShellCommand, depth = 0): Inside {
-  const { words, scripts, unread } = inside(command, depth), deeper = scripts.map((each) => allInside(each, depth + 1))
-  return { words: [...words, ...deeper.flatMap((each) => each.words)], unread: unread || deeper.some((each) => each.unread) }
+  const { words, maybe, scripts, unread } = inside(command, depth), deeper = scripts.map((each) => allInside(each, depth + 1))
+  return {
+    words: [...words, ...deeper.flatMap((each) => each.words)], unread: unread || deeper.some((each) => each.unread),
+    maybe: [...maybe.map((each) => inside({ ...command, words: each, redirects: [] }, depth + 1)).flatMap((each) => [...each.words, ...each.maybe]), ...deeper.flatMap((each) => each.maybe)],
+  }
+}
+
+/** They compute with what they are given, and in `a[$(rm x)]` that runs the command, in quotes too */
+const COMPUTES: ReadonlySet<string> = new Set(["[[", "[", "test", "printf", "let", "declare", "typeset", "local", "export", "readonly"])
+/** `${x}`, `${#x}`, `${x:-y}`, `${x%y}`, `${x/y/z}`. The rest looks up `a[…]`, computes, or reads its value as shell text */
+const TELLS = /^\$\{#?\w+(?:(?::?[-=+?]|%|#|\/|\^|,)[^@]*)?\}$/s
+
+/** Commands in texts that the line itself may run after all: values of variables and what `[[` computes with */
+export function hiddenIn(line: ScanResult): { maybe: Word[][]; unread: boolean } {
+  const values = [...line.loose, ...line.loops.flatMap((loop) => loop.words), ...line.commands.flatMap((each) => [...each.assignments, ...(COMPUTES.has(each.words[0]?.text ?? "") ? each.words : [])])]
+  const all = [...values, ...line.commands.flatMap((each) => [...each.words, ...each.redirects.map((one) => one.target)])]
+  return {
+    // `GIT_PAGER='rm x' git log`
+    maybe: [...values.flatMap((word) => word.parts.flatMap((part) => ("text" in part && /\$\(|`/.test(part.text) ? [part.text] : []))), ...line.commands.flatMap((each) => each.assignments.map((one) => one.text.replace(/^[^=]*=/, "")))].flatMap(commandsIn),
+    unread: all.some((word) => word.parts.some((part) => "hidden" in part && part.hidden.startsWith("${") && !TELLS.test(part.hidden))),
+  }
 }
 
 /**

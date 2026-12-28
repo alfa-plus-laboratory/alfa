@@ -33,6 +33,7 @@ import type { Assessment } from "./auto/policy.ts"
 import { isProtectedPath } from "./auto/protected.ts"
 import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
 import { DEFAULT_MODE, runsFreely, type PermissionMode } from "./mode.ts"
+import type { Harmless } from "./quiet.ts"
 import { DEFAULTS, evaluate, type Action, type Ruleset } from "./rules.ts"
 import { canonicalPath, within } from "../fs/guard.ts"
 import { plainCommand } from "../tool/bash/scan.ts"
@@ -241,11 +242,11 @@ export class PermissionGate {
   /** @param queued Already running inside the queue. ⚠ Queueing again would wait on itself forever */
   private async decide(input: AskInput, queued: boolean): Promise<void> {
     if (input.signal?.aborted) throw cancelled(input, "Cancelled while waiting for permission")
-    const verdict = this.rules.decide(input)
+    const verdict = this.rules.decide(input, this.mode === "acceptEdits")
     if (verdict?.action === "deny") throw deniedByRule(verdict)
     const allowed = verdict?.action === "allow"
     const inPlan = this.mode === "plan" ? this.inPlan(input, allowed) : undefined
-    if (inPlan === "refuse") throw deniedByPlan(input.permission, input.patterns[0] ?? "", this.answerer(input))
+    if (inPlan === "refuse") throw deniedByPlan(input.permission, input.patterns[0] ?? "", this.answerer(input), this.plainly(input))
     if (verdict?.action === "ask") {
       await this.askUser(input, { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict)] }, queued)
       return
@@ -282,7 +283,7 @@ export class PermissionGate {
     if (INTERNAL.has(permission) || SEARCH.has(permission)) return "run"
     if (permission === "bash") {
       const view = shellView(input, this.root)
-      return view?.quiet && !view.creates ? (this.opensOutside(view) ? "ask" : "run") : "refuse"
+      return view?.harmless === "looks" ? (this.opensOutside(view) ? "ask" : "run") : "refuse"
     }
     if (permission === "edit") return "refuse"
     // Reading changes nothing. A secret or the network is still the user's decision
@@ -309,7 +310,7 @@ export class PermissionGate {
       forbidAlways: everything || (input.forbidAlways ?? false) || input.force === true || always === undefined,
       cause: everything ? "mode" : input.force ? "structure" : "rule",
       reasons: this.reasons(input),
-    }, queued)
+    }, queued, this.plainly(input))
     if ((decision !== "always" && decision !== "session") || !always) return
     const added: Ruleset = always.map((pattern) => ({ permission: input.permission, pattern, action: "allow" as Action }))
     if (decision === "session") { this.sessionApproved.push(...added); return }
@@ -338,15 +339,19 @@ export class PermissionGate {
   private shellByDefault(input: AskInput): boolean {
     const view = shellView(input, this.root)
     if (!view || this.opensOutside(view)) return false
-    // Making a file is an edit
-    if (view.quiet && (!view.creates || this.mode === "acceptEdits")) return true
+    if (this.runs(view.harmless)) return true
     // The danger isn't in a command's name then, it's in the structure around it
     return !input.force && !view.scan.forceAsk && !this.writesElsewhere(view) && this.undecided(view).length === 0
   }
 
+  /** Making, copying and moving files in the workspace is an edit */
+  private runs(harmless: Harmless | undefined): boolean {
+    return harmless === "looks" || (harmless === "edits" && this.mode === "acceptEdits")
+  }
+
   /** The commands of a line that neither are harmless nor were approved */
   private undecided(view: ShellView): CommandView[] {
-    return view.commands.filter((each) => !(each.quiet && !each.guarded && (!each.creates || this.mode === "acceptEdits")) &&
+    return view.commands.filter((each) => !this.runs(each.harmless) &&
       // `npm test` was approved for this project, and elsewhere it is another program
       (each.away || !this.isApproved("bash", approvalText(each.command))))
   }
@@ -381,7 +386,7 @@ export class PermissionGate {
 
   private async auto(input: AskInput, queued: boolean): Promise<void> {
     const view = input.permission === "bash" ? shellView(input, this.root) : undefined
-    if (view?.quiet) for (const path of view.outside) {
+    if (view?.harmless) for (const path of view.outside) {
       if (this.options.outsideReads?.open(path) === false) await this.options.outsideReads.ask(path, input)
     }
     const who = this.answerer(input)
@@ -491,6 +496,14 @@ export class PermissionGate {
     return typeof owner === "string" ? "main" : "user"
   }
 
+  /** For the model, after a command that nobody was there to approve or that plan mode refused: what would have run */
+  private plainly(input: AskInput): string | undefined {
+    const view = input.permission === "bash" ? shellView(input, this.root) : undefined
+    if (!view) return undefined
+    const why = view.harmless === "edits" ? "it changes files" : view.why
+    return `Without approval only a plain command runs, one that just looks at things${why ? `, and here ${why}` : ""}. Use ${callHint("read")}, ${callHint("grep")} or ${callHint("glob")}, or simple commands such as \`git log --oneline -20\` or \`ls src | head\`, without loops, variables or $(…).`
+  }
+
   private reasons(input: AskInput): string[] | undefined {
     return input.metadata?.["reasons"] as string[] | undefined
   }
@@ -528,10 +541,10 @@ function deniedByRule({ permission, target }: RuleVerdict): PermissionDeniedErro
       "Do not get the same effect another way. Go on without it, and say what you wanted to do and why.")
 }
 
-function deniedByPlan(permission: string, target: string, who: Answerer): PermissionDeniedError {
+function deniedByPlan(permission: string, target: string, who: Answerer, instead?: string): PermissionDeniedError {
   return new PermissionDeniedError(permission, target,
     `Permission denied: plan mode is on, and ${permission} on "${brief(target)}" could change something. It did not run. ` +
-      `Go on with reading and searching. ${AFTER_PLANNING[who]()}`, { who })
+      `${instead ?? "Go on with reading and searching."} ${AFTER_PLANNING[who]()}`, { who })
 }
 
 /** Only the main agent has exit_plan, and only where somebody can approve */

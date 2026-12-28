@@ -20,7 +20,7 @@ const PLAIN: ReadonlyArray<[RegExp, (what: string) => string]> = [
   [/^contains arithmetic/, () => uiText("has a calculation in it, $((…))", "含有算式 $((…))", "計算式 $((…)) を含みます")],
   [/^contains \$'/, () => uiText("writes characters as codes, $'…'", "用转义码书写字符 $'…'", "文字をコードで書いています（$'…'）")],
   [/^defines a function$/, () => uiText("defines a function", "定义了一个函数", "関数を定義します")],
-  [/^sets the variable (\S+) in a loop/, () => uiText("a loop in it changes a variable that decides what runs", "其中的循环会改动一个影响执行内容的变量", "中のループが、何が実行されるかに関わる変数を変えます")],
+  [/^contains a loop, a condition or a group$/, () => uiText("has a loop, a condition or a group in it", "含有循环、条件或命令组", "ループ・条件・グループを含みます")],
   [/^redirects a file/, () => uiText("reads or writes a file with < or >", "用 < 或 > 读写文件", "< や > でファイルを読み書きします")],
   [/^the command's name is only known/, (what) => uiText(`which command this is shows only when it runs: ${what}`, `运行时才能确定是哪条命令：${what}`, `どのコマンドかは実行時に決まります：${what}`)],
   [/^invoked by path/, (what) => uiText(`runs a program by its path: ${what}`, `按路径运行程序：${what}`, `パスを指定してプログラムを実行します：${what}`)],

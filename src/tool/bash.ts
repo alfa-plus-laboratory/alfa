@@ -22,10 +22,11 @@ import { authorizePath } from "../fs/guard.ts"
 import { z } from "zod"
 import { spawn } from "node:child_process"
 import { statSync } from "node:fs"
+import { homedir } from "node:os"
 import { relative, resolve } from "node:path"
-import { resolveShell } from "../env/shell.ts"
+import { resolveShell, withoutStartFiles } from "../env/shell.ts"
 import { lookingGitEnv } from "../env/git.ts"
-import { buildChildEnv, looksSecret } from "../env/whitelist.ts"
+import { buildChildEnv, looksSecret, plainEnv } from "../env/whitelist.ts"
 import { readShell } from "../permission/shell.ts"
 import { uiText } from "../i18n/index.ts"
 import { streamDecoder } from "../util/decode.ts"
@@ -33,7 +34,6 @@ import { adopt, start as startBackgroundJob, type StartInput } from "./bash/jobs
 import { groupAlive, killGroup, type KillOutcome } from "./bash/kill.ts"
 import { cleanOutput, OutputCollector } from "./bash/output.ts"
 import { describePipe, parsePipeStatus, STATUS_FD, withPipeStatus } from "./bash/pipe.ts"
-import { scan } from "./bash/scan.ts"
 import { callHint, isDeclared } from "./hint.ts"
 import { limitsOf } from "./present.ts"
 import type { ToolContext, ToolDef, ToolResult, ToolSetup } from "./types.ts"
@@ -107,6 +107,7 @@ const description = () => `Runs a shell command and returns its output and exit 
 - Every call starts in the workspace folder; \`cd\` and variables do not carry over to the next call. Join steps that belong together with \`&&\`.
 - Ask for the answer, not for everything: \`git log --oneline -20 | grep -i migration\`, \`git diff --stat\`. The result gives the exit code of every part of a pipe, so look at the one that counts. Do not hide error output.
 - Of a long output only the end comes back. The rest is in a file whose path you get: search that file with grep instead of running the command again.
+- A plain line that only looks runs without waiting for the user: \`ls\`, \`cat\`, \`grep\`, \`git log\` and the like, joined by \`|\` or \`&&\`. Loops, variables, \`$(…)\`, awk and xargs may need an approval even when they only look, so do without them where a plain line or a file tool will do.
 - There is no terminal and nobody to type. A program that asks for something fails or waits, so pass its option for that (\`-y\`, \`--no-edit\`).
 - Set \`background: true\` for a server, a watcher or anything longer than the timeout. You get a job name at once, a message when it ends, and the \`job\` tool reads and stops it. Do not start such a program with \`&\` or \`nohup\`.`
 
@@ -187,8 +188,14 @@ export const BashTool: ToolDef<Args> = {
     // be settled before authorization
     let shell = resolveShell()
 
+    // Where the command runs. `rm -rf build` executed in one directory or another is two
+    // entirely different things
+    const workdir = ctx.access ? await authorizePath(args.workdir ?? ctx.cwd, ctx, "read") : resolve(ctx.cwd, args.workdir ?? "")
+    // Otherwise the system says that there is no /bin/bash
+    if (!statSync(workdir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Nothing ran: there is no folder ${args.workdir ?? workdir}. ${args.workdir ? "Look for the right one with glob, or leave workdir out to run in the workspace." : "The workspace is gone, so tell the user."}`)
+
     // ── 1. Split ──
-    const scanned = scan(args.command)
+    const read = readShell(args.command, workdir, ctx.root, shell.posix), scanned = read.scan
 
     // ── 2. Authorize: one pattern per subcommand ──
     // When the parse can't be trusted (fail closed), fall back to the whole raw text and
@@ -196,15 +203,10 @@ export const BashTool: ToolDef<Args> = {
     const patterns = scanned.parseOk && scanned.segments.length > 0
       ? scanned.segments.map((s) => s.raw)
       : [args.command.trim()]
-
-    // Where the command runs. `rm -rf build` executed in one directory or another is two
-    // entirely different things
-    const workdir = ctx.access ? await authorizePath(args.workdir ?? ctx.cwd, ctx, "read") : resolve(ctx.cwd, args.workdir ?? "")
-    // Otherwise the system says that there is no /bin/bash
-    if (!statSync(workdir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Nothing ran: there is no folder ${args.workdir ?? workdir}. ${args.workdir ? "Look for the right one with glob, or leave workdir out to run in the workspace." : "The workspace is gone, so tell the user."}`)
     await ctx.ask({
       permission: "bash",
       patterns,
+      shell: read,
       // ★ Under a non-POSIX shell (PowerShell / cmd) the splitter can't be trusted: it
       //   splits a PowerShell command by POSIX rules, so what gets authorized may be
       //   **a different command**. So in that case always ask on the spot, and never
@@ -239,11 +241,13 @@ export const BashTool: ToolDef<Args> = {
     // ── 3. Execute ──
     const timeout = timeoutMs(args.timeout)
     const cwd = workdir
+    if (read.harmless) shell = withoutStartFiles(shell)
     if (ctx.access) shell = sandboxShell(shell, ctx.access, [{ path: cwd, mode: "read", directory: true, persistent: false }])
-    const { env, dropped } = buildChildEnv(process.env, process.platform, ctx.access?.unrestricted)
-    // ★ Nobody was asked about a line that only looks, so the git in it must not start what the
-    //   repository names. Any other line keeps its environment: `git commit` needs the hooks
-    if (/\bgit\b/.test(args.command) && readShell(args.command, workdir, ctx.root, shell.posix).quiet) Object.assign(env, lookingGitEnv())
+    // ★ A line that needs no review runs without the user's keys and settings in every mode, auto
+    //   included, and its git starts nothing. Any other keeps its environment: `git commit` needs
+    //   the hooks
+    if (read.harmless) shell = { ...shell, env: { ...plainEnv(), ...lookingGitEnv(), HOME: homedir(), PWD: cwd, GOTOOLCHAIN: "local", ...temporary(shell.env) } }
+    const { env, dropped } = read.harmless ? { env: {}, dropped: [] } : buildChildEnv(process.env, process.platform, ctx.access?.unrestricted)
 
     // Background: authorization went down **the same** path above (same rule table, same
     // prompt); here we just hand the process over to the job table instead of standing
@@ -393,6 +397,11 @@ export const BashTool: ToolDef<Args> = {
       },
     }
   },
+}
+
+/** The sandbox's own folder. In auto the rest of what it sets is the user's whole environment */
+function temporary(env: Record<string, string> = {}): Record<string, string> {
+  return Object.fromEntries(["TMPDIR", "TMP", "TEMP"].flatMap((name) => (env[name] === undefined ? [] : [[name, env[name]]])))
 }
 
 /**

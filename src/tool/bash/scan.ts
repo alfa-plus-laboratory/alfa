@@ -38,6 +38,7 @@ export interface ScanResult {
   /** Everything the text can run, nested commands included, as long as `complete` */
   commands: ShellCommand[]
   loops: Loop[]
+  loose: Word[]
   forms: ReadonlySet<Form>
   /** The text was read to the end, so `commands` leaves nothing out */
   complete: boolean
@@ -94,7 +95,7 @@ const NETWORK: ReadonlySet<string> = new Set(["curl", "wget", "nc", "ncat", "net
  * The few that look read-only but **start another program once given a certain flag**.
  *
  * What runs without a question is decided elsewhere, by a list of known options
- * (permission/shell.ts). This table is for the reason on the approval card, and for a user
+ * (permission/quiet.ts). This table is for the reason on the approval card, and for a user
  * whose rule allows `find *`: they thought of searching, not of `find … -delete`.
  *
  * Every entry has been checked to really execute, not just in theory:
@@ -159,7 +160,7 @@ export function plainCommand(command: ShellCommand): ShellCommand {
 }
 
 export function scan(command: string): ScanResult {
-  const { commands, loops, forms, complete, stop } = parseShell(command)
+  const { commands, loops, loose, forms, complete, stop } = parseShell(command)
   const details: Reason[] = []
   const structure = (text: string) => details.push({ kind: "structure", text })
   const whole = "could not split into sub-commands, authorising the whole line as written"
@@ -175,8 +176,8 @@ export function scan(command: string): ScanResult {
   if (forms.has("arithmetic")) structure("contains arithmetic ($((...)))")
   if (forms.has("ansi-quote")) structure("contains $'...' quoting, which can spell any character")
   if (forms.has("function")) structure("defines a function")
-  // `for PATH in .` decides which `ls` runs, and zsh has a `path` of the same kind
-  for (const { name } of loops) if (!/^(?!\w*path$)[a-z][a-z0-9_]*$/.test(name)) structure(`sets the variable ${name} in a loop`)
+  // `for PATH in .; do npm test; done` is no `npm test`
+  if (forms.has("control") || forms.has("group")) structure("contains a loop, a condition or a group")
   const redirects = commands.some((each) => each.redirects.some((one) => !harmlessRedirect(one)))
   if (redirects) structure("redirects a file (< / > / >>)")
   // ★ Pipes do **not** force a prompt. Every segment goes through the same rules as a command
@@ -196,6 +197,7 @@ export function scan(command: string): ScanResult {
     segments: top.map((each) => ({ raw: each.raw, tokens: [...each.assignments, ...each.words].map((word) => word.text) })),
     commands,
     loops,
+    loose,
     forms,
     complete,
     parseOk,

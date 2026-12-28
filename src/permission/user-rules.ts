@@ -15,15 +15,16 @@
  * ⚠ A rule that can't be read is an error, never skipped: whoever wrote a deny believes that
  *   it holds.
  */
-import { existsSync, statSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { canonicalPath, within } from "../fs/guard.ts"
 import type { AskInput } from "../tool/types.ts"
 import type { Action } from "./rules.ts"
 import { plainCommand } from "../tool/bash/scan.ts"
-import { allInside, mayBe, spellings } from "./inside.ts"
-import { filesBelow, shellView, type CommandView, type ShellView } from "./shell.ts"
+import { filesBelow, isFolder } from "./files.ts"
+import { allInside, hiddenIn, mayBe, spellings } from "./inside.ts"
+import { shellView, type CommandView, type ShellView } from "./shell.ts"
 import { isProtectedPath } from "./auto/protected.ts"
 import { isSecretPath } from "./auto/secrets.ts"
 import { match } from "./wildcard.ts"
@@ -157,11 +158,12 @@ export class UserRules {
     return undefined
   }
 
-  decide(input: AskInput): RuleVerdict | undefined {
+  /** @param editing Edits in the workspace run by themselves in this mode, so an allowed command may have some beside it */
+  decide(input: AskInput, editing = false): RuleVerdict | undefined {
     if (this.empty) return undefined
     if (input.permission === "bash") {
       const view = shellView(input, this.root)
-      return view ? this.shell(view) : this.plain(input)
+      return view ? this.shell(view, editing) : this.plain(input)
     }
     if (input.permission === "read" || input.permission === "edit") {
       const mode = input.permission === "edit" ? "write" : "read"
@@ -181,9 +183,13 @@ export class UserRules {
   unreadable(view: ShellView): boolean {
     const rules = this.rules.filter((rule) => rule.action !== "allow" && ["bash", "edit", "read"].includes(rule.permission))
     if (rules.length === 0) return false
-    if (!view.posix || !view.scan.complete || view.commands.some((each) => each.unread)) return true
+    const about = (permission: string) => rules.some((rule) => rule.permission === permission)
+    if (!view.posix || !view.scan.complete || view.commands.some((each) => each.unread || (each.unclear.read && about("read")) || (each.unclear.write && about("edit")))) return true
     const named = rules.flatMap((rule) => (rule.permission === "bash" && rule.specifier ? [rule.specifier] : []))
-    return named.length > 0 && view.commands.some((each) => !each.quiet && allInside(each.command).words.some((words) => named.some((specifier) => mayBe(words, specifier))))
+    if (named.length === 0 || view.harmless) return false
+    const hidden = hiddenIn(view.scan), found = view.commands.filter((each) => !each.harmless).map((each) => allInside(each.command))
+    return hidden.unread || found.some((each) => each.words.some((words) => named.some((specifier) => mayBe(words, specifier)))) ||
+      [...hidden.maybe, ...found.flatMap((each) => each.maybe)].some((words) => spellings(words).some((text) => named.some((specifier) => match(specifier, text))))
   }
 
   private plain(input: AskInput): RuleVerdict | undefined {
@@ -193,7 +199,7 @@ export class UserRules {
     }))
   }
 
-  private shell(view: ShellView): RuleVerdict | undefined {
+  private shell(view: ShellView, editing: boolean): RuleVerdict | undefined {
     const whole = this.rules.find((rule) => rule.permission === "bash" && rule.specifier === undefined)
     if (whole?.action === "deny") return { action: "deny", rule: whole, permission: "bash", target: view.text }
     const texts = new Map<CommandView, string[]>()
@@ -210,28 +216,29 @@ export class UserRules {
             if (textsOf(each).some((text) => match(rule.specifier!, text))) return { action, rule, permission: "bash", target: each.command.raw }
           } else if (rule.permission === "read" || rule.permission === "edit") {
             const mode = rule.permission === "edit" ? "write" : "read"
-            const path = (mode === "write" ? each.writes : each.reads).find((one) => this.hits(rule, one, mode, each.opens ?? ((files) => files)))
+            const path = (mode === "write" ? each.writes : each.reads).find((one) => this.hits(rule, one, mode, each.leavesOut ?? (() => false)))
             if (path !== undefined) return { action, rule, permission: rule.permission, target: path }
           }
         }
       }
     }
     if (whole) return { action: "allow", rule: whole, permission: "bash", target: view.text }
-    const allowed = this.allowsAll(view)
+    const allowed = this.allowsAll(view, editing)
     return allowed && { action: "allow", rule: allowed, permission: "bash", target: view.text }
   }
 
   /**
    * ★ An allow speaks for the command it names and for nothing that comes with it: every other
    *   command of the line has to be allowed or only look at things, and a redirect may write
-   *   only where an edit would run without a question.
+   *   only where an edit would run without a question. In a loop, a condition or a group the
+   *   same words can be another program.
    */
-  private allowsAll(view: ShellView): UserRule | undefined {
+  private allowsAll(view: ShellView, editing: boolean): UserRule | undefined {
     const { scan } = view
-    if (!view.posix || !scan.complete || scan.forms.has("background") || scan.forms.has("function")) return undefined
+    if (!view.posix || !scan.complete || (["background", "function", "control", "group"] as const).some((form) => scan.forms.has(form))) return undefined
     let first: UserRule | undefined
     for (const each of view.commands) {
-      if (each.quiet && !each.guarded) continue
+      if (each.harmless === "looks" || (editing && each.harmless)) continue
       const rule = this.rules.find((one) => one.action === "allow" && one.permission === "bash" && this.allowsOne(one, each, view))
       if (!rule) return undefined
       first ??= rule
@@ -255,10 +262,10 @@ export class UserRules {
   }
 
   /**
-   * @param opens Reading a folder reads what is in it, as `grep -r` does. Which of these files?
+   * @param leavesOut Reading a folder reads what is in it, as `grep -r` does. Which of the files not?
    * @param real Where it really is, if the caller knows
    */
-  private hits(rule: UserRule, path: string, mode: "read" | "write", opens?: (files: string[], folder: string) => string[], real = canonicalPath(path)): boolean {
+  private hits(rule: UserRule, path: string, mode: "read" | "write", leavesOut?: (file: string, folder: string) => boolean, real = canonicalPath(path)): boolean {
     if (rule.specifier === undefined) return true
     let pattern = this.paths.get(rule)
     if (!pattern) this.paths.set(rule, pattern = pathPattern(rule.specifier, this.root))
@@ -268,9 +275,8 @@ export class UserRules {
     if (matches(real) || matches(path)) return true
     // Moving or deleting a folder does it to everything inside
     if (mode === "write") return inside.some((place) => within(place, real)) && existsSync(real)
-    if (!opens || !isFolder(real)) return false
-    const found = filesBelow(real)?.filter((file) => matches(file))
-    return found === undefined || opens(found, real).length > 0
+    if (!leavesOut || !isFolder(real)) return false
+    return filesBelow(real)?.files.some((file) => matches(file) && !leavesOut(file, real)) !== false
   }
 }
 
@@ -305,10 +311,6 @@ function matches(rule: UserRule, target: string): boolean {
 /** `mcp__github` stands for all its tools */
 function namesMcpTool(specifier: string, id: string): boolean {
   return match(specifier, id) || id.startsWith(`${specifier}__`)
-}
-
-function isFolder(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true
 }
 
 /** Has to agree with toolID in mcp/tools.ts */

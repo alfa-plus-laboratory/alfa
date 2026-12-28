@@ -8,8 +8,8 @@
  *   · searching, and reading anything that isn't a secret (the first read outside the
  *     workspace is asked about separately; see security/access.ts);
  *   · edits inside the workspace, except protected paths (protected.ts) and secrets;
- *   · shell commands made only of read-only commands, read-only git, and mkdir / touch /
- *     cd inside the workspace.
+ *   · shell commands that plainly only look, git included, and mkdir / touch / cp / mv
+ *     inside the workspace (permission/quiet.ts, the same in every mode).
  * It matches Claude Code's auto mode: reads and working-directory edits are approved
  * outright, everything else goes to the classifier.
  *
@@ -30,13 +30,9 @@
  * Secrets, anywhere and by any route (read tool, `cat`, `git show HEAD:.env`). Reading
  * one sends it to the model provider, which is fine when the task needs it and is
  * exactly what the classifier's intent score is for. Also: edits outside the workspace
- * or to protected paths, deletion, moves, history rewrites, network, installs,
- * publishing, project scripts, anything scan.ts flags (substitution, privilege
- * escalation, `| sh`, exec flags), redirects that write, and any shape this file doesn't
- * recognize. Not recognizing something is a reason to ask the classifier, never a reason
- * to block.
- *
- * What a shell command does is read in permission/shell.ts, the same for every mode.
+ * or to protected paths, deletion, history rewrites, network, installs, publishing,
+ * project scripts, redirects that write, and any shell line that isn't plain. Not
+ * recognizing something is a reason to ask the classifier, never a reason to block.
  *
  * This classifies operations; it does not isolate processes or enforce OS permissions.
  */
@@ -58,7 +54,7 @@ export function isFastPath(input: AskInput, root: string): boolean {
   if (SEARCH.has(input.permission)) return true
   if (input.permission === "read") return input.patterns.every((path) => !isSecretPath(path, root))
   if (input.permission === "edit") return input.patterns.every((path) => editInWorkspace(path, root))
-  if (input.permission === "bash") return shellView(input, root)?.quiet === true
+  if (input.permission === "bash") return shellView(input, root)?.harmless !== undefined
   return false
 }
 

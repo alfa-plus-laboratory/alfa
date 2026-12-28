@@ -6,7 +6,7 @@
  * and made the advertised modes disagree with the access the user had selected.
  *
  * Read-only shell commands aren't listed here either. They used to be, by name, and a name
- * alone let `cat .env`, `git branch -D` and `date 0101…` through; see shell.ts.
+ * alone let `cat .env`, `git branch -D` and `date 0101…` through; see quiet.ts.
  */
 import { match } from "./wildcard.ts"
 
@@ -57,7 +57,7 @@ export const DEFAULTS: Ruleset = [
   ),
 
   // ── edit and bash: ask. What passes without a question depends on the mode and is decided in
-  // the gate: an edit in the workspace in acceptEdits, a command that only looks (shell.ts).
+  // the gate: an edit in the workspace in acceptEdits, a command that only looks (quiet.ts).
   // There was a table of the project's own commands here (`npm test *`, `make *`). It ran
   // whatever the repository says under these names, and the same work in another ecosystem
   // was asked about every time. An "always" does it per project and for every tool ──
