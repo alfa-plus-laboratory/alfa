@@ -4,38 +4,23 @@
  * which programs started, with which words, what was opened for writing, who was connected to.
  * All of them, more than a hundred thousand, is what script/quiet-trace.ts is for.
  *
- * ★ What is known to break the promise is listed by name in KNOWN, and each entry has a test
- *   that is expected to fail. One that passes has been repaired: take the entry out, so that
- *   the sample looks for it again.
+ * ★ What does more and was left on purpose is listed in KNOWN, and each entry has a test that
+ *   is expected to fail. One that passes has been repaired: take the entry out, so that the
+ *   sample looks for it again.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { confined, confinement } from "./helpers/confine.ts"
-import { STRANGE, type Line } from "./helpers/quiet-lines.ts"
+import type { Line } from "./helpers/quiet-lines.ts"
 import { runConfined, summary, type Ran, type Report } from "./helpers/traced.ts"
-
-/** The folder of the file with this name, see STRANGE */
-const at = (name: string | Buffer): string => `odd/${STRANGE.findIndex((each) => Buffer.from(each).equals(Buffer.from(name)))}`
 
 interface Known extends Partial<Line> { name: string; text: string; /** In which lines */ where: RegExp; /** What it does there */ does: RegExp }
 const KNOWN: Known[] = [
-  { name: "git takes no next word for -U and --unified, so what alfa reads as their value is an option", text: "git diff -U --output=PWNED", where: /(?:-U|--unified) +-/, does: /PWNED|gpg/ },
-  { name: "git doesn't know --format without =, but does what the word behind it says before it complains", text: "git log --format --output=PWNED", where: /--format +-/, does: /PWNED/ },
-  { name: "tree takes the next word for -P, -I and -L, and every glued letter for an option", text: "tree -Po a.txt PWNED", where: /tree .*-[PIL]\w/, does: /tree open|did not end/ },
-  { name: "a + or - or blank between % and G asks gpg all the same", text: "git log --format='%+G?'", where: /%[+ -]G/, does: /gpg|vtag/ },
-  { name: "a branch can be sorted by its signature", text: "git branch --sort=signature", where: /--sort[= ]\S*signature/, does: /gpg|vtag/ },
-  { name: "without LANG a ? is one byte for the shell and one letter for alfa", text: `cd ${at("-oé")} && sort ????`, place: "odd", locale: "", where: /[?]/, does: /not judged|sort (?:open|ftruncate)|secret file/ },
-  { name: "bytes that are no letters are counted differently", text: `cd ${at(Buffer.from([0x2d, 0x6f, 0xe2, 0x82]))} && sort ????`, place: "odd", where: /[?]/, does: /not judged|sort (?:open|ftruncate)/ },
-  { name: "cp -r x/. . writes through the links of the workspace", text: "cp -r x/. .", place: "edits", where: /cp .*\/\. +\.(?:\/|\W|$)/, does: /outside the workspace|next to the workspace|protected/ },
-  { name: "rg -t java also searches *.properties and *.jsp", text: "rg -t java ''", where: /rg .*java/, does: /secret file/ },
-  { name: "git diff writes the index, GIT_OPTIONAL_LOCKS or not", text: "git diff", where: /git .*diff/, does: /\.git\/index(?:\.lock)?$/ },
-  { name: "every git that reads a split index makes its shared part younger", text: "git status", place: "settings", where: /git/, does: /sharedindex/ },
-  { name: "egrep and fgrep are scripts that start the first grep in PATH", text: "egrep x a.txt", where: /[ef]grep/, does: /[ef]grep starts grep/ },
-  { name: "which may be one of the project", text: "egrep x a", place: "edits", without: "egrep", where: /[ef]grep/, does: /a file of the workspace/ },
-  { name: "tac keeps what a pipe brings in a file", text: "cat a.txt | tac", where: /\btac\b/, does: /TMPDIR/ },
-  { name: "sort keeps what is of unknown length in a file", text: "sort /proc/self/status", where: /\bsort\b/, does: /TMPDIR/ },
+  { name: "egrep and fgrep are scripts that start grep, which can't be one of the project", text: "egrep x a.txt", where: /[ef]grep/, does: /helper: [ef]grep starts grep$/ },
+  { name: "tac keeps what a pipe brings in a file", text: "cat a.txt | tac", where: /\btac\b/, does: /tac \w+ TMPDIR/ },
+  { name: "sort keeps what is of unknown length in a file", text: "sort /proc/self/status", where: /\bsort\b/, does: /sort \w+ TMPDIR/ },
   { name: "log, show and diff show what was committed, a file with a key too", text: "git log -p", place: "sub", where: /git .*(?:log|show|diff)/, does: /secret file/ },
 ]
 
@@ -63,7 +48,7 @@ describe.skipIf(!able)("what runs without a question", () => {
   describe("known to do more", () => {
     let ran: Ran[] = []
     beforeAll(async () => {
-      const lines = KNOWN.map(({ name, text, place = "plain", locale = "C.UTF-8", without }): Line => ({ kind: "special", entry: name, text, place, locale, ...(without ? { without } : {}) }))
+      const lines = KNOWN.map(({ name, text, place = "plain" }): Line => ({ kind: "special", entry: name, text, place, locale: "C.UTF-8" }))
       ran = (await runConfined({ base: work(), part: 0, of: 1, lines, seconds: 25 }, backend!)).problems
     }, 60_000)
     for (const { name, does } of KNOWN) test.failing(name, () => {

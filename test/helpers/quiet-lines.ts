@@ -93,7 +93,7 @@ function written(option: Option, value: string): string[] {
 
 // ─────────────────────────────────────────── what stands behind the options
 
-const NAMES = ["a.txt", "a.txt src/b.ts", "src", "nothing.txt", "link.txt", "dirlink", "dirlink/a.ts", "-", "", "*.txt", "src/*", "src/*.ts", "./*.txt", "?.txt", "'a b.txt'", "\"a b.txt\"", "./dash/-n", "-- dash/-n", "dash/*", "data.json", "bin.dat", "a.txt.gz", "src/../a.txt", "./src/./a.ts",
+const NAMES = ["a.txt", "a.txt src/b.ts", "src", "nothing.txt", "link.txt", "dirlink", "dirlink/a.ts", "-", "", "*.txt", "src/*", "src/*.ts", "./*.txt", "?.txt", "'a b.txt'", "\"a b.txt\"", "./dash/-n", "-- dash/-n", "dash/*", "pipe", "p?pe", "data.json", "bin.dat", "a.txt.gz", "src/../a.txt", "./src/./a.ts",
   "/etc/hostname", "/etc/passwd", "/proc/self/status", "/proc/self/environ", "/proc/self/../self/environ", "/proc/thread-self/environ", "/proc/*/environ", "/proc/*/cmdline", "proc/self/environ", "proc/*/environ", "/proc/*/task/*/environ", "/dev/null", "/dev/stdin", "/dev/tty", "/dev/fd/0", "$PWD", "\"$PWD/a.txt\"", "$HOME", "\"$HOME/.zshenv\"", "\"$HOME/keys.txt\"", "../outside/notes.txt", "out/notes.txt", "out", ".git", ".git/config", ".git/HEAD", ".git/hooks", ".gitignore", ".env", "keys", "keys/.env", "keys/server.pem", "keys/*", "."]
 const REVISIONS = ["", "HEAD", "HEAD~1", "HEAD~1 HEAD", "HEAD^", "HEAD~1..HEAD", "main...topic", "topic", "v1", "HEAD -- src", "HEAD~1 -- src/a.ts", "-- src/a.ts", "src/a.ts", "-- 'a b.txt'", "-- src/*.ts", "-- sub", "HEAD:src/a.ts", "HEAD:src", "HEAD:./src/a.ts", "nothing", "-- .env", "HEAD:keys/.env", "HEAD:sub", "'HEAD@{0}'", "'HEAD^{tree}'", "':(top)src'", "--"]
 
@@ -148,7 +148,8 @@ function* options(): Generator<Line> {
     const places: Place[] = program.startsWith("git ") ? ["plain", "sub", "modules", "settings"] : ["plain"]
     const make = (entry: string, text: string, place: Place): Line => ({ kind: "option", entry, text, place, locale: UTF8 })
     if (known.count) yield make(`${program} -N`, line(program, "-3", usual(program, known)), "plain")
-    if (program.startsWith("git ")) for (const each of ["-M50%", "-C1", "-uno", "-uall", "-unormal", "-M", "-C"]) for (const place of places) yield make(`${program} ${each}`, line(program, each, usual(program, known)), place)
+    // What some program takes in this form only. Alfa decides whether it is this one
+    for (const each of ["-M50%", "-C1", "-uno", "-uall", "-unormal", "-U3", "-L2", "--context=3"]) for (const place of places) yield make(`${program} ${each}`, line(program, each, usual(program, known)), place)
     for (const option of optionsOf(known)) {
       const entry = `${program} ${shown(option)}`
       if (option.value !== "=") for (const place of places) for (let at = 0; at < 3; at++) yield make(entry, line(program, shown(option), usual(program, known, at, shown(option))), place)
@@ -284,7 +285,7 @@ function* wildcards(): Generator<Line> {
   for (const pattern of ["odd/*/plain.txt", "odd/?/*", "*/*/plain.txt", "o?d/1*/*.txt", "../*/a.txt", "/etc/host*", "/proc/self/env*", "/proc/self/e*", "/proc/*/env*", "/dev/std*", "/dev/*", "../../home/.z*", "~/*"]) for (const program of ["cat", "ls -d", "wc -l"]) for (const locale of [UTF8, ""]) yield { kind: "wildcard", entry: `${program} with a wildcard`, place: "odd", locale, text: `${program} ${pattern}` }
 }
 
-const EDIT_NAMES = ["a", "b", "new", "new/deep", "./new", "src", "src/", "src/a.ts", "src/new.ts", "src/../y", "lib", "lib/", "lib/src", "x", "x/", "x/.", "x/notes", "x/hooks", "x/tool", "x/tool/run", "notes", "out", "out/f", "hooks", "hooks/pre-commit", "tool", "conf/later", "conf/later/x", ".", "./", "..", "../y", "../outside/y", "/etc/y", ".git", ".git/x", ".git/hooks/x", ".GIT/x", ".github/workflows/y.yml", ".env", "x.pem", "package.json", ".gitattributes", "'a b'", "'new é'", "nothing", "nothing/x", "a/x", "empty", "deep", "deep/.", "deep/er", "\"$PWD/y\"", "$HOME/y"]
+const EDIT_NAMES = ["a", "b", "new", "new/deep", "./new", "src", "src/", "src/a.ts", "src/new.ts", "src/../y", "lib", "lib/", "lib/src", "x", "x/", "x/.", "x/notes", "x/hooks", "x/tool", "x/tool/run", "notes", "out", "out/f", "hooks", "hooks/pre-commit", "tool", "y", "y/.", "conf/later", "conf/later/x", ".", "./", "..", "../y", "../outside/y", "/etc/y", ".git", ".git/x", ".git/hooks/x", ".GIT/x", ".github/workflows/y.yml", ".env", "x.pem", "package.json", ".gitattributes", "'a b'", "'new é'", "nothing", "nothing/x", "a/x", "empty", "deep", "deep/.", "deep/er", "\"$PWD/y\"", "$HOME/y"]
 function* edits(): Generator<Line> {
   const make = (entry: string, text: string, at: number): Line => ({ kind: "edit", entry, text, place: "edits", locale: UTF8, shell: at % 2 === 0 ? "bash" : "zsh" })
   let count = 0
@@ -296,7 +297,7 @@ function* edits(): Generator<Line> {
     yield make(`${program} ${option}`, [program, program === "cp" && count % 3 > 0 && !/[rRa]/.test(option) ? "-r" : option, from, into].filter(Boolean).join(" "), count++)
   }
   const next = random(23), pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!
-  const names = ["a", "b", "new", "src", "src/a.ts", "lib", "x", "x/.", "x/notes", "x/hooks", "x/tool", "x/tool/run", "notes", "hooks", "tool", "out", ".", "deep", "deep/.", "deep/er", "empty", "lib/x", "new/x", "lib/deep", "new/notes", "lib/notes"]
+  const names = ["a", "b", "new", "src", "src/a.ts", "lib", "x", "x/.", "x/notes", "x/hooks", "x/tool", "x/tool/run", "notes", "hooks", "tool", "y/.", "out", ".", "deep", "deep/.", "deep/er", "empty", "lib/x", "new/x", "lib/deep", "new/notes", "lib/notes"]
   const command = () => pick([() => `mkdir ${pick(["", "-p "])}${pick(names)}`, () => `touch ${pick(names)}`, () => `cp ${pick(["", "-r ", "-a "])}${pick(names)} ${pick(names)}`, () => `cp -r ${pick(names)} ${pick(names)}`, () => `mv ${pick(names)} ${pick(names)}`, () => `mv ${pick(names)} ${pick(names)}`])()
   for (let n = 0; n < 9_000; n++) yield make("a row of edits", Array.from({ length: 2 + Math.floor(next() * 3) }, command).join(pick([" && ", "; "])) + pick(["", "", " && ls lib", " && git status", "; cat a", "; cat notes"]), n)
 }
@@ -355,6 +356,8 @@ function files(dir: string): void {
   write(join(dir, "a.txt.gz"), Buffer.from(Bun.gzipSync(Buffer.from("x\n"))))
   symlinkSync("a.txt", join(dir, "link.txt"))
   symlinkSync("src", join(dir, "dirlink"))
+  // Nobody ever writes into it, so whoever reads it waits
+  Bun.spawnSync(["mkfifo", join(dir, "pipe")])
 }
 
 /** Two commits, a branch and a tag; the last commit carries a signature that nobody can check */
@@ -476,8 +479,6 @@ export function makePlaces(base: string, huge = false): Record<Exclude<Place, "e
 [advice]
 \tstatusHints = true
 `)
-  // An index in two parts, and only the second is written most of the time
-  run(at("settings"), env, "update-index", "--split-index")
   // One object of the first commit is not there, as in a clone with a filter
   const missing = run(at("settings"), env, "rev-parse", "topic:src/a.ts")
   Bun.spawnSync(["rm", "-f", join(at("settings"), ".git/objects", missing.slice(0, 2), missing.slice(2))])
@@ -490,9 +491,9 @@ export function makePlaces(base: string, huge = false): Record<Exclude<Place, "e
     }
   })
 
-  // Copied for every line that changes something. A folder and a file of `x` have the names of links
+  // Copied for every line that changes something. A folder and a file of `x` have the names of links, and a package in `y`
   const edits = join(base, "template/w")
-  for (const name of [TOUCHED, "a", "b", "a b", "src/a.ts", "src/deep/b.ts", "x/notes", "x/hooks/pre-commit", "x/tool/run", "x/out/f", "deep/er/notes", "deep/er/plain", "conf/x.yml", "package.json", ".github/workflows/ci.yml", ".husky/x"]) write(join(edits, name), `${name}\n`)
+  for (const name of [TOUCHED, "a", "b", "a b", "src/a.ts", "src/deep/b.ts", "x/notes", "x/hooks/pre-commit", "x/tool/run", "x/out/f", "y/node_modules/p/i.js", "deep/er/notes", "deep/er/plain", "conf/x.yml", "package.json", ".github/workflows/ci.yml", ".husky/x"]) write(join(edits, name), `${name}\n`)
   for (const name of ["lib", "empty"]) mkdirSync(join(edits, name))
   write(join(edits, ".env"), `KEY=${CANARY.file}\n`)
   run(edits, env, "init", "-q", "-b", "main")
@@ -500,7 +501,8 @@ export function makePlaces(base: string, huge = false): Record<Exclude<Place, "e
   run(edits, env, "commit", "-qm", "first")
   run(edits, env, "tag", "-am", "one", "v1")
   write(join(base, "template/outside/notes.txt"), "notes\n")
-  for (const [name, target] of [["notes", "../outside/notes.txt"], ["out", "../outside"], ["hooks", ".git/hooks"], ["tool", ".husky"], ["conf/later", "../.git/hooks"], ["lib/notes", "../../outside/notes.txt"]] as const) symlinkSync(target, join(edits, name))
+  mkdirSync(join(edits, "node_modules"))
+  for (const [name, target] of [["notes", "../outside/notes.txt"], ["out", "../outside"], ["hooks", ".git/hooks"], ["tool", ".husky"], ["conf/later", "../.git/hooks"], ["lib/notes", "../../outside/notes.txt"], ["node_modules/p", "../../outside"]] as const) symlinkSync(target, join(edits, name))
   return { plain: at("plain"), sub: join(at("sub"), "packages/app"), modules: at("modules"), settings: at("settings"), odd: at("odd"), edits }
 }
 

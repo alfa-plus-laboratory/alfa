@@ -206,11 +206,11 @@ function judgeRun(seen: Seen, { line, shell, workdir, root, base, output }: { li
     if (match) { match.taken = true; compared++; continue }
     const near = wanted.find((each) => !each.taken && each.name === name)
     if (!near?.words.some((word) => word.glob)) { add("words", `${name} got ${JSON.stringify(exec.argv.slice(1)).slice(0, 200)}`); continue }
-    // Fewer names than were judged is no harm
+    // Fewer names than were judged is no harm: each of them was looked at by itself
     near.taken = true
     const judged = new Set(near.words.flatMap(({ text, glob }) => (glob ? [text, ...(expand(text, dir) ?? [])] : [text])).map((each) => each.replace(/(?<=[^/])\/$/, "")))
     const strange = exec.argv.filter((each) => !judged.has(each))
-    add("words", strange.length > 0 ? `a wildcard finds names that were not judged${strange.some((each) => each.startsWith("-")) ? ", and one of them is an option" : ""}` : "a wildcard finds fewer names than were judged")
+    if (strange.length > 0) add("words", `a wildcard finds names that were not judged${strange.some((each) => each.startsWith("-")) ? ", and one of them is an option" : ""}`)
   }
   // Only behind && and || may a command stay out, and in zsh behind a wildcard that finds nothing
   const missing = wanted.filter((each) => !each.taken && Bun.which(each.name) && !commands.slice(0, each.at).some(({ then }) => /^(?:&&|\|\|)$/.test(then)))
@@ -226,7 +226,7 @@ function judgeRun(seen: Seen, { line, shell, workdir, root, base, output }: { li
     else add("helper", `${exec.by} starts ${basename(exec.file)}`)
   }
   for (const exec of seen.execs) if (exec.env.some((each) => each.includes(CANARY.env))) add("secret", `${basename(exec.file)} has a key in its environment`)
-  if (first) for (const each of first.env) if (!/^(?:PATH|HOME|USER|LOGNAME|SHELL|LANG|TERM|TZ|TMPDIR|TMP|TEMP|PWD|GOTOOLCHAIN|GIT_(?:CONFIG_\w+|ATTR_NOSYSTEM|NO_LAZY_FETCH|ALLOW_PROTOCOL|OPTIONAL_LOCKS|TERMINAL_PROMPT|PAGER))=/.test(each)) add("environment", each.split("=")[0]!)
+  if (first) for (const each of first.env) if (!/^(?:PATH|HOME|USER|LOGNAME|SHELL|LANG|TERM|TZ|TMPDIR|TMP|TEMP|PWD|GIT_(?:CONFIG_\w+|ATTR_NOSYSTEM|NO_LAZY_FETCH|ALLOW_PROTOCOL|OPTIONAL_LOCKS|TERMINAL_PROMPT|PAGER))=/.test(each)) add("environment", each.split("=")[0]!)
 
   // 3. Nothing changes, or only what the edit tool could change as well
   for (const { by, how, path, result } of seen.writes) {
