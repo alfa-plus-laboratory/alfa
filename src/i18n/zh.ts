@@ -43,6 +43,7 @@ export const zh: Catalog = {
   bypassBanner: "bypass —— 所有操作都不询问、不检查，直接执行 · /permission",
   bypassOnce: "仅本次会话有效。要每次启动都用，请到 /settings → 权限模式。",
   modeRenewed: "default 现在会在编辑前询问。已切换到 acceptEdits，行为与之前一致 · /permission",
+  oldDefault: (path: string) => `${path} 中的 "permission": "default" 按 0.20 之前的含义处理，即 acceptEdits。如需在每次编辑前询问，请加上 "permissionModes": 2。`,
   ownRulesTitle: (n: number) => `你设定的 ${n} 条规则，所有模式下都生效`,
   modeAutoHint: "独立执行；读取和工作区内编辑直接执行，其他操作先过风险检查",
   unknownMode: (value: string, known: string) => `未知模式“${value}”。可选：${known}`,

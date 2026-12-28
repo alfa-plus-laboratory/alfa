@@ -20,7 +20,7 @@
  */
 import { resolve } from "node:path"
 import { loadAuth } from "../config/auth.ts"
-import { type Config, InvalidProviderTypeError, loadConfig } from "../config/config.ts"
+import { configPath, hasOldDefault, InvalidProviderTypeError, loadConfig, type Config } from "../config/config.ts"
 import { hangupIgnored } from "../env/hangup.ts"
 import { programName } from "../env/program.ts"
 import { findWorkspaceRoot } from "../fs/workspace.ts"
@@ -126,6 +126,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   // so the user doesn't see one line in English followed by one in Chinese
   setInterfaceLanguage(config.language?.interface ?? "auto")
   setTheme(config.appearance?.theme ?? "terminal")
+  // A terminal session says it in its banner
+  if ((driven || oneShot) && !startMode && hasOldDefault()) process.stderr.write(`${t.oldDefault(configPath())}\n`)
 
   if (lines && flags["endpoint-stdin"] === true) {
     try {

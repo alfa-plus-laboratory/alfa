@@ -497,7 +497,7 @@ export function loadConfig(path = configPath()): Config {
       throw new Error(`${path}: "permission" must be one of ${ALL_MODES.map((m) => `"${m}"`).join(" | ")}.`)
     }
     config.permission = normalizeMode(mode) ?? UNKNOWN_MODE
-    if (config.permission === "default" && source["permissionModes"] !== MODES_AS_OF) config.permission = "acceptEdits"
+    if (isOldDefault(source)) config.permission = "acceptEdits"
   }
   if (source["permissions"] !== undefined) {
     const rules = checkRules(source["permissions"])
@@ -730,6 +730,13 @@ function saveJSON(value: unknown, path: string): void {
  * be is `acceptEdits`, so a file without this mark means that by it.
  */
 const MODES_AS_OF = 2
+const isOldDefault = (saved: Record<string, unknown>): boolean =>
+  saved["permissionModes"] !== MODES_AS_OF && typeof saved["permission"] === "string" && normalizeMode(saved["permission"]) === "default"
+
+/** For runs without a banner, which leave the file alone: somebody who wrote it by hand from today's manual gets less asking than they wanted */
+export function hasOldDefault(path = configPath()): boolean {
+  try { return isOldDefault(JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>) } catch { return false }
+}
 
 /**
  * Once after such an update, as the program starts: from here on `"default"` in this file is
@@ -740,7 +747,7 @@ export function renewPermissionMode(path = configPath()): boolean {
   try {
     const saved = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
     if (saved["permissionModes"] === MODES_AS_OF) return false
-    const renamed = typeof saved["permission"] === "string" && normalizeMode(saved["permission"]) === "default"
+    const renamed = isOldDefault(saved)
     saveJSON({ ...saved, ...(renamed ? { permission: "acceptEdits" } : {}), permissionModes: MODES_AS_OF }, path)
     return renamed
   } catch {

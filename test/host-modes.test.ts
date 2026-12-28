@@ -69,3 +69,18 @@ test("the rules of a host hold even where nothing is asked, and a rule that can'
   expect(existsSync(join(bench.root, "secret"))).toBe(false)
   await d.end()
 })
+
+test("★ a \"default\" from before 0.20 is announced to scripts and hosts too, and only there where it counts", async () => {
+  const old = scripted(() => ({ text: "hi" }), { permission: "default", permissionModes: undefined }), today = scripted(() => ({ text: "hi" }))
+  const line = /config\.json is read as acceptEdits.*"permissionModes": 2/
+  expect((await old.bench.run(["-p", "hello"])).stderr).toMatch(line)
+  // The file stays as it was, so the next run says it again
+  expect((await old.bench.run(["-p", "hello", "--output-format", "json"])).stderr).toMatch(line)
+  expect((await old.bench.run(["-p", "hello", "--permission-mode", "plan"])).stderr).not.toMatch(line)
+  expect((await today.bench.run(["-p", "hello"])).stderr).not.toMatch(line)
+  const d = drive(old.bench)
+  d.user("hello")
+  await d.result()
+  expect((await opened(d))["permissionMode"]).toBe("acceptEdits")
+  expect((await d.end()).stderr).toMatch(line)
+})
