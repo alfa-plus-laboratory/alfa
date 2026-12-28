@@ -28,7 +28,7 @@ describe("start", () => {
 
   test("★ every model of a server of one's own is described by what the server says", async () => {
     const server = modelServer({ get: { "/v1/models": { object: "list", data: [40_000, 50_000].map((max_model_len, at) => ({ id: `m${at}`, object: "model", owned_by: "vllm", max_model_len })) } } })
-    const bench = workspace(server, { permission: "default", model: "stub/m0", providers: { stub: { type: "openai-chat", baseURL: server.url, noKey: true, models: { m0: {}, m1: {} } } } })
+    const bench = workspace(server, { permission: "default", permissionModes: 2, model: "stub/m0", providers: { stub: { type: "openai-chat", baseURL: server.url, noKey: true, models: { m0: {}, m1: {} } } } })
     try {
       const d = drive(bench)
       const { response } = await d.control({ subtype: "initialize" })

@@ -11,7 +11,7 @@
  * is.
  */
 import type { ExtensionEntry } from "../extension/api.ts"
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
 import { ensureDirSync } from "../fs/dir.ts"
 import { dirname, join } from "node:path"
 import { FLOW_WINDOW, FLOW_WINDOW_MAX, FLOW_WINDOW_MIN, isFlowWindow } from "../agent/flow.ts"
@@ -321,6 +321,8 @@ export interface Config {
    *   auto I turned on last week is still on this week" is exactly invisible automation.
    *   Now it is saved, and the price must be paid back on the spot — an active non-default
    *   mode **must be spelled out** on the startup banner together with how to change it.
+   * ⚠ bypass is the exception: a mode switch never saves it, only the settings page does,
+   *   after a warning.
    */
   permission?: PermissionMode
   /** `{ "allow": [], "ask": [], "deny": [] }`, in force in every permission mode. See permission/user-rules.ts */
@@ -496,6 +498,7 @@ export function loadConfig(path = configPath()): Config {
       throw new Error(`${path}: "permission" must be one of ${ALL_MODES.map((m) => `"${m}"`).join(" | ")}.`)
     }
     config.permission = normalizeMode(mode) ?? UNKNOWN_MODE
+    if (config.permission === "default" && source["permissionModes"] !== MODES_AS_OF) config.permission = "acceptEdits"
   }
   if (source["permissions"] !== undefined) {
     const rules = checkRules(source["permissions"])
@@ -711,14 +714,40 @@ function parseLimit(value: unknown, where: string): ModelLimit {
 }
 
 export function saveConfig(config: Config, path = configPath()): void {
-  saveJSON(config, path)
+  saveJSON({ ...config, permissionModes: MODES_AS_OF }, path)
 }
 
 function saveJSON(value: unknown, path: string): void {
   ensureDirSync(dirname(path))
-  const tmp = `${path}.tmp-${process.pid}`
+  // The file may be a link into somebody's dotfiles, and stays one
+  const target = existsSync(path) ? realpathSync(path) : path
+  const tmp = `${target}.tmp-${process.pid}`
   writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n")
-  renameSync(tmp, path)
+  renameSync(tmp, target)
+}
+
+/**
+ * Up to 0.19 `default` let edits through. Since then it asks before each, and what it used to
+ * be is `acceptEdits`, so a file without this mark means that by it.
+ */
+const MODES_AS_OF = 2
+
+/**
+ * Once after such an update, as the program starts: from here on `"default"` in this file is
+ * the one of today. Changes nothing else in it.
+ * @returns whether the saved mode has another name now
+ */
+export function renewPermissionMode(path = configPath()): boolean {
+  try {
+    const saved = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+    if (saved["permissionModes"] === MODES_AS_OF) return false
+    const renamed = typeof saved["permission"] === "string" && normalizeMode(saved["permission"]) === "default"
+    saveJSON({ ...saved, ...(renamed ? { permission: "acceptEdits" } : {}), permissionModes: MODES_AS_OF }, path)
+    return renamed
+  } catch {
+    // Not there, not readable or not writable: then it is read the same way next time
+    return false
+  }
 }
 
 /**

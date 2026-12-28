@@ -37,7 +37,7 @@ import { VERSION as ALFA_VERSION } from "../update/release.ts"
 import { upgrade, sweepParkedBinary } from "../update/upgrade.ts"
 import { checkForUpdate } from "../update/check.ts"
 import { performReset, type ResetTarget } from "./reset.ts"
-import { loadConfig, saveConfig, InvalidProviderTypeError } from "../config/config.ts"
+import { loadConfig, rememberPermission, renewPermissionMode, saveConfig, InvalidProviderTypeError } from "../config/config.ts"
 import { setInterfaceLanguage, t, uiText } from "../i18n/index.ts"
 import { loadAuth } from "../config/auth.ts"
 import { authCommand, authUsage } from "./auth.ts"
@@ -1002,6 +1002,8 @@ function banner(deps: InteractiveDeps): void {
   // ★ The same rule at its strongest: the classifier switch is saved, and with it off auto
   //   runs everything unscored. Shown in every mode, since Shift-Tab is one key from auto
   if (!deps.models.classifierEnabled()) danger(t.classifierOffBanner)
+  if (deps.gate.permissionMode === "bypass") danger(t.bypassBanner)
+  if (renewPermissionMode()) warn(t.modeRenewed)
   // Remembered allows must be announced at startup. They make some tool calls **stop
   // asking you**, which is exactly "invisible automation" — who approved it last time, and
   // what, is forgotten within a week
@@ -1260,6 +1262,7 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
           rememberBlockedBy: () => deps.models.rememberBlockedBy(),
           setClassifier: spec => deps.models.setClassifier(spec),
           setClassifierEnabled: on => deps.models.setClassifierEnabled(on),
+          startInBypass: () => rememberPermission("bypass"),
           models: () => deps.models.choices(),
           setLimit: limit => deps.models.setLimit(limit),
           state: () => ({ sandbox: deps.access.sandboxEnabled, limit: deps.models.limit(), model: deps.spec(), classifier: deps.models.classifier(), classifierOff: !deps.models.classifierEnabled(), permission: deps.gate.permissionMode, trust: deps.trust.state(), interface: deps.language.interface, reply: deps.language.reply, check: deps.check.enabled(), thinking: deps.thinking(), effort: deps.effort(), agentflow: deps.agentflow(), autoCompact: deps.autoCompact(), theme: currentTheme(), toolOutput, animation, reasoning: reasoningDisplay }),

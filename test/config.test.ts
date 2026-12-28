@@ -10,11 +10,11 @@
  *     watching, nobody would ever notice.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { loadAuth, maskKey, removeCredential, saveAuth, setCredential } from "../src/config/auth.ts"
-import { InvalidProviderTypeError, loadConfig, rememberAgentflow, rememberClassifierEnabled, rememberClassifierModel, rememberEffort, removeProvider, repairProviderType, saveConfig } from "../src/config/config.ts"
+import { InvalidProviderTypeError, loadConfig, rememberAgentflow, rememberClassifierEnabled, rememberClassifierModel, rememberEffort, rememberPermission, removeProvider, renewPermissionMode, repairProviderType, saveConfig } from "../src/config/config.ts"
 import { FLOW_WINDOW } from "../src/agent/flow.ts"
 import { buildRegistry, defaultModelSpec, resolveProviders } from "../src/llm/setup.ts"
 import { performReset, resetScope } from "../src/cli/reset.ts"
@@ -301,6 +301,40 @@ describe("config file", () => {
       writeFileSync(conf, JSON.stringify({ classifier: { timeout } }))
       expect(() => loadConfig(conf)).toThrow(/timeout/)
     }
+  })
+
+  test("★ a default saved by 0.19 is acceptEdits, what it did there; from then on default is default", () => {
+    const path = join(dir, "config.json"), saved = () => JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+    writeFileSync(path, JSON.stringify({ permission: "default", something: { of: "its own" } }))
+    expect(loadConfig(path).permission).toBe("acceptEdits")
+    expect(renewPermissionMode(path)).toBe(true)
+    expect(saved()).toEqual({ permission: "acceptEdits", something: { of: "its own" }, permissionModes: 2 })
+    expect(renewPermissionMode(path)).toBe(false)
+    // Chosen since, in the program or by hand
+    rememberPermission("default", path)
+    expect(loadConfig(path).permission).toBe("default")
+    writeFileSync(path, JSON.stringify({ ...saved(), permission: "default" }))
+    expect(renewPermissionMode(path)).toBe(false)
+    expect(loadConfig(path).permission).toBe("default")
+  })
+
+  test("the update leaves other modes alone, and a default written by hand after it", () => {
+    const path = join(dir, "config.json")
+    writeFileSync(path, JSON.stringify({ permission: "confirm" }))
+    expect(renewPermissionMode(path)).toBe(false)
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), permission: "default" }))
+    expect(loadConfig(path).permission).toBe("default")
+    expect(renewPermissionMode(join(dir, "missing.json"))).toBe(false)
+    expect(existsSync(join(dir, "missing.json"))).toBe(false)
+  })
+
+  test("saving goes through a link instead of replacing it", () => {
+    const real = join(dir, "dotfiles.json"), path = join(dir, "config.json")
+    writeFileSync(real, "{}")
+    symlinkSync(real, path)
+    rememberPermission("plan", path)
+    expect(lstatSync(path).isSymbolicLink()).toBe(true)
+    expect(loadConfig(real).permission).toBe("plan")
   })
 
   test("a permission mode that isn't a string still errors", () => {

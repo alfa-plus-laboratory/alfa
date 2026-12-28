@@ -20,7 +20,7 @@ import {
   isFlowWindow,
   MAX_AGENT_JOBS,
 } from "../agent/flow.ts"
-import { rememberLanguage } from "../config/config.ts"
+import { loadConfig, rememberLanguage } from "../config/config.ts"
 import {
   isLanguageChoice,
   LANGUAGE_CHOICES,
@@ -813,7 +813,7 @@ async function permissionCommand(arg: string, deps: InteractiveDeps): Promise<vo
       const marker = mode === current ? theme.green("  ● ") : "    "
       lines.push(marker + theme.bold(mode.padEnd(12)) + theme.dim(modeInfo(mode).hint))
     }
-    lines.push(...rememberedLines(deps))
+    lines.push(...ownRuleLines(deps), ...rememberedLines(deps))
     lines.push(theme.dim(`  ${t.modeHowTo}`))
     deps.reply(lines.join("\n"))
     return
@@ -824,9 +824,19 @@ async function permissionCommand(arg: string, deps: InteractiveDeps): Promise<vo
     return
   }
   await deps.setMode(mode)
-  deps.reply(theme.dim("  ") + t.currentMode(theme.bold(mode), modeInfo(mode).hint))
+  deps.reply(theme.dim("  ") + t.currentMode(theme.bold(mode), modeInfo(mode).hint) + (mode === "bypass" && loadConfig().permission !== "bypass" ? `\n${theme.red(`  ${t.bypassOnce}`)}` : ""))
 }
 
+/** The rules of the configuration and of a host, in the order they are decided */
+function ownRuleLines(deps: InteractiveDeps): string[] {
+  const rules = deps.gate.listRules()
+  if (rules.length === 0) return []
+  const lines = (["deny", "ask", "allow"] as const).flatMap((action) => rules.filter((rule) => rule.action === action).map((rule) => theme.cyan("  · ") + theme.dim(action.padEnd(6)) + terminalText(rule.text)))
+  return ["", theme.dim("  ") + t.ownRulesTitle(rules.length), ...lines.slice(0, RULES_LISTED), ...(lines.length > RULES_LISTED ? [theme.dim(`    ${t.rememberedMore(lines.length - RULES_LISTED)}`)] : [])]
+}
+
+/** And of one's own rules, which are looked through for a typing mistake */
+const RULES_LISTED = 40
 /** List at most this many remembered allows. Beyond that, go look at the json */
 const REMEMBERED_SHOWN = 8
 

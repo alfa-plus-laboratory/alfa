@@ -3,6 +3,9 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { approvalsPath } from "../src/permission/approvals.ts"
+import { PermissionGate, type PromptRequest } from "../src/permission/gate.ts"
+import { configPath } from "../src/config/config.ts"
+import { permissionSuggestions } from "../src/host/stream-requests.ts"
 import type { AskInput } from "../src/tool/types.ts"
 import { stubServer, type StubReply, type StubServer } from "./helpers/cli.ts"
 import { hostBench, type HostBench } from "./helpers/host.ts"
@@ -64,6 +67,36 @@ test("★ the approval of a project's MCP server ends when its command changes",
       expect(await waiting()).toBe(true)
     }
   } finally { delete process.env["ALFA_TEST_TOKEN"] }
+})
+
+test("★ switching to bypass lasts for the session; other modes are remembered", async () => {
+  const saved = () => (JSON.parse(readFileSync(configPath(), "utf8")) as { permission?: string }).permission
+  const host = await bench.open({ persist: true })
+  await host.setMode("acceptEdits")
+  expect(saved()).toBe("acceptEdits")
+  await host.setMode("bypass")
+  expect(host.gate.permissionMode).toBe("bypass")
+  expect(saved()).toBe("acceptEdits")
+})
+
+test("★ the question about a first look outside says that it is about every file, and a host is offered that", async () => {
+  const asked: PromptRequest[] = []
+  const host = await bench.open({ mode: "auto" }, { permission: async (request) => { asked.push(request); return "once" } })
+  writeFileSync(join(dirname(bench.root), "elsewhere"), "x")
+  await host.access.authorize(join(dirname(bench.root), "elsewhere"), bench.root, "read")
+  expect(permissionSuggestions(asked[0]!, "Read").map((one) => one["directories"])).toEqual([["/"], ["/"]])
+})
+
+test("★ a host is offered the shorter permission first, and none that lasts for what can't be taken back", async () => {
+  const offered = async (command: string) => {
+    let request: PromptRequest | undefined
+    const gate = new PermissionGate(async (one) => { request = one; return "once" }, { root: bench.root })
+    await gate.ask(bash(command))
+    return permissionSuggestions(request!, "Bash").map((one) => [one["destination"], ...(one["rules"] as Array<{ ruleContent: string }>).map((rule) => rule.ruleContent)])
+  }
+  expect(await offered("npm test")).toEqual([["session", "npm test:*"], ["localSettings", "npm test:*"]])
+  expect(await offered("npm publish")).toEqual([])
+  expect(await offered("terraform destroy")).toEqual([])
 })
 
 test("a host's rules hold in bypass, for the file tools too, and can be replaced while it runs", async () => {

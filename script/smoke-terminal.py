@@ -80,7 +80,7 @@ server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
 threading.Thread(target=server.serve_forever,daemon=True).start()
 base=f'http://127.0.0.1:{server.server_port}/v1'
 config=work/'config/alfa';config.mkdir(parents=True)
-(config/'config.json').write_text(json.dumps({'model':'mock/mock','sandbox':True,'check':False,'providers':{'mock':{'type':'openai-chat','baseURL':base,'noKey':True,'models':{'mock':{}}}},'language':{'interface':'en'},'permission':'default','folders':{str(work/'repo'):{'trust':'trusted','seenAt':'2026-01-01'}}}))
+(config/'config.json').write_text(json.dumps({'model':'mock/mock','sandbox':True,'check':False,'providers':{'mock':{'type':'openai-chat','baseURL':base,'noKey':True,'models':{'mock':{}}}},'language':{'interface':'en'},'permission':'acceptEdits','folders':{str(work/'repo'):{'trust':'trusted','seenAt':'2026-01-01'}}}))
 env={**os.environ,'XDG_CONFIG_HOME':str(work/'config'),'XDG_DATA_HOME':str(work/'data'),'ALFA_NO_UPDATE':'1','TERM':'xterm-256color','ALFA_TRUST_FIXTURE_TOKEN':'inherited-fixture-only'}
 # Remove inherited model overrides; this fixture must never call an external endpoint.
 for key in list(env):

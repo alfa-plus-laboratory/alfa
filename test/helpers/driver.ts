@@ -41,7 +41,7 @@ export const opened = (d: DriverProcess): Promise<Wire> => d.wait((line) => line
 export function scripted(script: (body: any, turn: number) => StubReply | Response, config: Record<string, unknown> = {}, model: Record<string, unknown> = {}): { server: StubServer; bench: Workspace } {
   let turn = 0
   const server = stubServer((body) => isTitle(body) ? { text: "A title" } : script(body, turn++))
-  const bench = workspace(server, { permission: "default", ...config }, model)
+  const bench = workspace(server, { permission: "default", permissionModes: 2, ...config }, model)
   afterAll(async () => {
     // Left over by a test that failed. Alive it would write its directory again
     await Promise.all([...children].map((child) => { child.kill("SIGKILL"); return child.exited }))

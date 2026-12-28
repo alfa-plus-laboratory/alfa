@@ -1823,8 +1823,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           "タスクを停止中のため、権限モードは変更されませんでした。停止後に再試行してください。",
         ))
       }
-      // A plan is about one task; the next session is a new one
-      if (mode !== "plan") save(() => rememberPermission(mode))
+      // A plan is about one task; the next session is a new one. And one word typed today must
+      // not leave the next session, in another folder, without a single question
+      if (mode !== "plan" && mode !== "bypass") save(() => rememberPermission(mode))
       gate.setMode(mode, options)
     },
     thinking: () => thinking === true,
