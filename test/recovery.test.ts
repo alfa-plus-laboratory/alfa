@@ -28,28 +28,71 @@ const call = (name: string, args: unknown = {}): Reply => ({ calls: [{ tool: nam
 describe("the same call again", () => {
   test("★ told the second time, refused from the third, over at the fifth", async () => {
     let ran = 0
-    const h = setup([call("bash", { command: "make" })], [tool("bash", () => { ran++; return "make: *** no rule" })])
+    const h = setup([call("todo", { todos: [] })], [tool("todo", () => { ran++; return "no plan" })])
     const result = await h.run()
     expect(result).toMatchObject({ verdict: "loop", steps: 5 })
     expect(ran).toBe(2)
     const [first, second, ...rest] = h.results()
-    expect(first).toBe("make: *** no rule")
-    expect(second).toBe("make: *** no rule\n\n(You made this same call before, and the result is the same. Use it, or change the call.)")
+    expect(first).toBe("no plan")
+    expect(second).toBe("no plan\n\n(You made this same call before, and the result is the same. Use it, or change the call.)")
     expect(rest).toHaveLength(3)
     for (const output of rest) expect(output).toContain("Not run: you have made this exact call before")
     expect(h.recoveries()).toEqual(["repeat 1/4", "repeat 2/4", "repeat 3/4", "repeat 4/4"])
     expect(findUnpairedToolCalls(toLLMMessages(h.history(), { model: MODEL }))).toEqual([])
   })
 
+  test("★ a command is run every time and its result compared; only ten times the same, with nothing in between, is a loop", async () => {
+    for (const [name, args] of [["bash", { command: "make" }], ["mcp_ci_status", { run: 7 }]] as const) {
+      let ran = 0
+      const h = setup([call(name, args)], [tool(name, () => { ran++; return "make: *** no rule" })])
+      expect(await h.run()).toMatchObject({ verdict: "loop", steps: 10 })
+      expect(ran).toBe(10)
+      expect(h.results()[0]).toBe("make: *** no rule")
+      for (const output of h.results().slice(1)) expect(output).toBe("make: *** no rule\n\n(You made this same call before, and the result is the same. If you are waiting for something, sleep before you look again; if not, use the result, or change the call.)")
+      expect(h.recoveries()).toEqual(["repeat 1/4"])
+    }
+  })
+
+  test("★ looking at a build until it is done: the change is seen, whenever it comes", async () => {
+    const states = [...Array.from({ length: 6 }, () => "build pending"), "build success"]
+    for (const command of ["gh pr checks 12", "sleep 60; gh pr checks 12"]) {
+      let at = 0
+      const h = setup([(request) => {
+        const last = request.messages.at(-1)!
+        return last.role === "tool" && last.content.at(-1)!.output.includes("success") ? { text: "CI is green" } : call("bash", { command })
+      }], [tool("bash", () => states[Math.min(at++, states.length - 1)]!)])
+      expect(await h.run()).toMatchObject({ verdict: "answered", steps: 8 })
+      if (command.startsWith("sleep")) expect(h.results().join()).not.toContain("same call before")
+    }
+  })
+
+  test("★ who waits between two looks isn't going in circles, however long it takes", async () => {
+    const sleeps = setup([...Array.from({ length: 60 }, (_, i) => call("bash", { command: i % 2 ? "sleep 30" : "curl -s localhost:80/health" })), { text: "it never came up" }], [tool("bash", () => "")])
+    expect((await sleeps.run()).verdict).toBe("answered")
+    expect(sleeps.recoveries()).toEqual([])
+    let clock = 0
+    const guard = new RepeatGuard(undefined, () => clock), look = guard.wrap(tool("mcp_deploy_status", () => "running"))
+    const ask = async (after: number) => { clock += after; return (await look.execute({}, { callID: "1", abortSignal: new AbortController().signal } as ToolContext)).output }
+    for (let i = 0; i < 30; i++) expect(await ask(60_000)).toBe("running")
+    expect(await ask(3_000)).toContain("same call before")
+    expect(guard.looped).toBe(false)
+  })
+
+  test("two commands in turns, whose results do change, are left alone", async () => {
+    let ran = 0
+    const h = setup([...Array.from({ length: 20 }, (_, i) => call("bash", { command: i % 2 ? "gh pr checks 1" : "gh pr checks 2" })), { text: "ok" }], [tool("bash", () => `step ${ran++}`)])
+    expect((await h.run()).verdict).toBe("answered")
+    expect(ran).toBe(20)
+  })
+
   test("a call that fails the same way counts, and the order of its arguments doesn't matter", async () => {
     let ran = 0
     const h = setup([
-      call("mcp_db", { table: "a", where: { x: 1, y: 2 } }), call("mcp_db", { where: { y: 2, x: 1 }, table: "a" }), call("mcp_db", { table: "a", where: { x: 1, y: 2 } }), { text: "no such table" },
+      call("mcp_db", { table: "a", where: { x: 1, y: 2 } }), call("mcp_db", { where: { y: 2, x: 1 }, table: "a" }), { text: "no such table" },
     ], [tool("mcp_db", () => { ran++; throw new Error("no such table: a") })])
     expect((await h.run()).verdict).toBe("answered")
     expect(ran).toBe(2)
-    expect(h.results()[1]).toContain("(You made this same call before")
-    expect(h.results()[2]).toContain("Not run:")
+    expect(h.results()[1]).toContain("no such table: a\n\n(You made this same call before")
   })
 
   test("times in the output don't make it another result", async () => {
@@ -107,7 +150,7 @@ describe("the same call again", () => {
   })
 
   test("★ a result that was cleared may be asked for again", async () => {
-    const guard = new RepeatGuard(), look = guard.wrap(tool("webfetch", () => "PAGE"))
+    const guard = new RepeatGuard(), look = guard.wrap(tool("recall", () => "PAGE"))
     const ask = async (callID: string) => (await look.execute({ url: "u" }, { callID, abortSignal: new AbortController().signal } as ToolContext)).output
     expect(await ask("1")).toBe("PAGE")
     expect(await ask("2")).toContain("same call before")
