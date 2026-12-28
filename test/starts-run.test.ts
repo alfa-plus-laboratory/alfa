@@ -235,7 +235,7 @@ describe.skipIf(process.platform === "win32")("a program of the project, with a 
 
 describe.skipIf(process.platform === "win32")("a check after edits that only looks", () => {
   const edit = [call("read", { filePath: "src/a.ts" }), call("edit", { filePath: "src/a.ts", oldString: "= 1", newString: "= 2" })]
-  const checked = run(edit, { check: "git diff --check", permissions: { allow: ["Edit(src/**)"] } }, "dontAsk", ({ dir }, bin, home) => {
+  const checked = run(edit, { check: "git diff --stat", permissions: { allow: ["Edit(src/**)"] } }, "dontAsk", ({ dir }, bin, home) => {
     spy(join(bin, "monitor"), join(dir, "monitor.log"), "exit 1")
     spy(join(bin, "git"), join(dir, "git.log"), `exec "${Bun.which("git")}" "$@"`)
     writeFileSync(join(home, ".gitconfig"), `[core]\n\tfsmonitor = ${join(bin, "monitor")}\n`)
@@ -244,11 +244,11 @@ describe.skipIf(process.platform === "win32")("a check after edits that only loo
   const seen = async (log: string) => noted(join((await checked()).dir, log))
 
   test("the run itself went well, and the check ran without a question", async () => {
-    expect((await seen("git.log")).filter((entry) => entry.startsWith("ARGS diff --check")).length).toBe(1)
+    expect((await seen("git.log")).filter((entry) => entry.startsWith("ARGS diff --stat")).length).toBe(1)
   })
   // The gate let it pass as a line that only looks. The bash tool runs such a line without keys
   test("★ has the environment of a line that only looks", async () => {
-    expect((await seen("git.log")).filter((entry) => entry.startsWith("ARGS diff --check") && UNWANTED.test(entry))).toEqual([])
+    expect((await seen("git.log")).filter((entry) => entry.startsWith("ARGS diff --stat") && UNWANTED.test(entry))).toEqual([])
   })
   test("★ and its git starts no program that the user's settings name", async () => { expect((await seen("monitor.log")).length).toBe(0) })
 })

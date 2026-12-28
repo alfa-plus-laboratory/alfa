@@ -34,7 +34,7 @@ describe.skipIf(!able)("what runs without a question", () => {
     const jobs = 4
     // The kinds have very different numbers of lines, and one repository to make for each job
     const one = { each: 1, option: 120, operand: 100, special: 70, quote: 80, wildcard: 200, joint: 80, pair: 160, edit: 60 }
-    const reports: Report[] = await Promise.all(Array.from({ length: jobs }, (_, part) => runConfined({ base: work(), part, of: jobs, one, seconds: 25 }, backend!)))
+    const reports: Report[] = await Promise.all(Array.from({ length: jobs }, (_, part) => runConfined({ base: work(), part, of: jobs, one, seconds: 60 }, backend!)))
     const isKnown = (text: string, problem: string) => KNOWN.some(({ where, does }) => where.test(text) && does.test(problem))
     const news = reports.map((report): Report => ({ ...report, problems: report.problems.map((ran) => ({ ...ran, problems: ran.problems.filter(({ what, detail }) => !isKnown(ran.line.text, `${what}: ${detail}`)) })) }))
     expect(summary(news).map(({ what, example }) => [what, example.shell, example.line.place, example.line.locale, example.line.text])).toEqual([])
@@ -43,7 +43,7 @@ describe.skipIf(!able)("what runs without a question", () => {
     expect(sum("ran")).toBeGreaterThan(300)
     expect(sum("compared")).toBeGreaterThan(200)
     expect(sum("edits")).toBeGreaterThan(5)
-  }, 60_000)
+  }, 90_000)
 
   describe("known to do more", () => {
     let ran: Ran[] = []

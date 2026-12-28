@@ -37,6 +37,7 @@ const MORE_THAN_LOOKING: Record<string, string[]> = {
   "a program that reads or opens the device": ["wc /dev/zero", "md5sum /dev/random", "wc -l /dev/*", "file /dev/tty"],
   "it never ends": ["tail -cf a.txt", "tail -nf a.txt", "rev src", "rev a.txt"],
   "go counts its calls in a file": ["go version"],
+  "without the refresh of the index it answers wrongly": ["git diff --exit-code"],
   "*.properties belongs to java": ["rg -t java x", "rg --type=java --hidden x"],
 }
 /** What people really write, next to all that */
@@ -119,7 +120,7 @@ describe("what git does on the side", () => {
     expect([looking("diff"), looking("diff", "--stat", "HEAD")]).toEqual(["", ""])
     expect(readFileSync(index).equals(before)).toBe(true)
     expect(looking("diff", "--name-only")).toBe("a.txt\nb.txt\n")
-    for (const line of ["git diff --name-only", "git diff --name-status HEAD", "git diff --quiet", "git diff --exit-code -- a.txt"]) expect([line, judge(line, root, root).why]).toEqual([line, expect.stringContaining("git status --short")])
+    for (const line of ["git diff --name-only", "git diff --name-status HEAD", "git diff --quiet -- a.txt"]) expect([line, judge(line, root, root).why]).toEqual([line, expect.stringContaining("git status --short")])
   })
 
   test("★ an index in two parts, whose shared part gets a new time", () => {
