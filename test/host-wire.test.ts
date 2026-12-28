@@ -46,9 +46,9 @@ describe("calls", () => {
     expect(wireTool(tool, input, naming)).toEqual({ name, input: expected })
   })
 
-  test("a question's header is short, the recommended option comes first and says so", () => {
+  test("a question gets no header the model didn't write, the recommended option comes first and says so", () => {
     expect(wireQuestion({ question: "Which database should the service use?", options: [{ label: "A" }, { label: "B", recommended: true }] })).toEqual({
-      question: "Which database should the service use?", header: "Which databa", multiSelect: false,
+      question: "Which database should the service use?", header: "", multiSelect: false,
       options: [{ label: "B (Recommended)", description: "" }, { label: "A", description: "" }],
     })
   })

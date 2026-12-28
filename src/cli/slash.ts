@@ -43,7 +43,7 @@ import { killAll as killAllJobs } from "../tool/bash/jobs.ts"
 import { type ApprovalDraft } from "./confirm.ts"
 import { renderContextReport, renderCacheMetrics } from "./context.ts"
 import { LiveRegion } from "./live.ts"
-import { compact as compactNumber } from "../util/format.ts"
+import { compact as compactNumber, windowSize } from "../util/format.ts"
 import { Renderer, toolDetails } from "./render.ts"
 import { replay } from "./replay.ts"
 import { rewindCommand } from "./rewind.ts"
@@ -728,7 +728,7 @@ async function settingCommand(deps: InteractiveDeps): Promise<void> {
  */
 async function modelCommand(arg: string, deps: InteractiveDeps): Promise<void> {
   const snapshot = deps.meter.snapshot
-  const window = t.modelWindow(compactNumber(snapshot.limit), compactNumber(snapshot.budget))
+  const window = t.modelWindow(windowSize(snapshot.limit), compactNumber(snapshot.budget))
 
   if (arg.length === 0) {
     const current = deps.spec()
@@ -776,7 +776,7 @@ async function modelCommand(arg: string, deps: InteractiveDeps): Promise<void> {
   const lines = [
     theme.dim("  ") +
       theme.bold(t.modelSwitched(arg)) +
-      theme.dim(` · ${t.modelWindow(compactNumber(after.limit), compactNumber(after.budget))}`),
+      theme.dim(` · ${t.modelWindow(windowSize(after.limit), compactNumber(after.budget))}`),
     theme.dim(`  ${t.modelKeepsHistory}`),
   ]
   // Switching to a model that doesn't support it while /think is on: from then on that

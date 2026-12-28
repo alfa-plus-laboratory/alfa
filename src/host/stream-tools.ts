@@ -35,7 +35,6 @@ export interface ToolNaming {
 
 export const INTERRUPTED_CALL = "[Request interrupted by user for tool use]"
 export const SKIPPED_ANSWER = "The user skipped this question."
-const ASK_HEADER = 12
 
 const NAMES: Record<string, string> = {
   read: "Read", write: "Write", edit: "Edit", apply_patch: "Edit", bash: "Bash", grep: "Grep", glob: "Glob",
@@ -150,7 +149,8 @@ export function wireQuestion(raw: Record<string, unknown>): WireQuestion {
   const ordered = [...options.filter((one) => one["recommended"] === true), ...options.filter((one) => one["recommended"] !== true)]
   return {
     question,
-    header: [...(question.split(/[?？.。]/)[0] ?? "")].slice(0, ASK_HEADER).join("").trim(),
+    // Nobody gave one, and the first letters of the question say nothing it doesn't
+    header: "",
     multiSelect: raw["multiple"] === true,
     options: ordered.map((one) => ({ label: string(one["label"]).trim() + (one["recommended"] === true ? RECOMMENDED : ""), description: string(one["description"]) })),
   }

@@ -10,7 +10,7 @@ import { uiText } from "../src/i18n/index.ts"
 import type { PermissionMode } from "../src/permission/mode.ts"
 import { describe, expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
-import { compact, duration, firstLine } from "../src/util/format.ts"
+import { compact, duration, firstLine, windowSize } from "../src/util/format.ts"
 import { Renderer, commandLines, outcomeLine, relativize, shortenPaths, summarize, toolDetails, toolFailed } from "../src/cli/render.ts"
 import { askingJob, confirm, looksLikeIme, optionsLine, renderRequest } from "../src/cli/confirm.ts"
 import { Editor } from "../src/cli/editor.ts"
@@ -124,6 +124,8 @@ describe("render helpers", () => {
     expect(compact(1500)).toBe("1.5k")
     expect(compact(23_400)).toBe("23k")
     expect(compact(2_400_000)).toBe("2.4M")
+    // A window has a name, and the server's own page says 32K
+    expect([32_768, 131_072, 1_048_576, 128_000, 200_000, 256_000, 1_000_000, 30_001].map(windowSize)).toEqual(["32k", "128k", "1M", "128k", "200k", "256k", "1M", "30k"])
   })
 
   test("duration", () => {

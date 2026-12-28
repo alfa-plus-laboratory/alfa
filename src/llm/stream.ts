@@ -182,9 +182,12 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
 
   /** Calls that can't run, and why, in words for the model */
   const badCalls = new Map<string, string>()
+  /** Known when the model is done. The SDK reports it once the tools are too, and an interrupted turn never gets there */
+  let counted: Tokens | undefined
   const metrics = createRequestMetrics()
   const result = withRequestMetrics(metrics, () => streamText({
-    model: typeof resolved.model === "string" || nativeApplyPatch ? resolved.model : wrapLanguageModel({ model: resolved.model as never, middleware: ownCallIDs }),
+    model: typeof resolved.model === "string" ? resolved.model
+      : wrapLanguageModel({ model: resolved.model as never, middleware: [seeUsage((usage) => { counted = usage }), ...(nativeApplyPatch ? [] : [ownCallIDs])] }),
     // v7: system must go through instructions; putting it in messages throws
     // InvalidPromptError
     ...(instructions.length > 0 ? { instructions } : {}),
@@ -239,6 +242,10 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
           if (cut) yield { type: "error", error: cut }
         } else yield event
       }
+      if (!tokens && counted && counted.input > 0) {
+        tokens = counted
+        yield { type: "step-finish", finishReason: "tool-calls", tokens }
+      }
     } finally {
       over.abort()
       reportUsage({
@@ -286,6 +293,25 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
     target: { modelID: request.model.modelID, ...(baseURL !== undefined ? { baseURL } : {}) },
   }
 }
+
+const seeUsage = (seen: (tokens: Tokens) => void): LanguageModelMiddleware => ({
+  specificationVersion: "v4",
+  async wrapStream({ doStream }) {
+    const { stream, ...rest } = await doStream()
+    return {
+      ...rest,
+      stream: stream.pipeThrough(new TransformStream({
+        transform(part, controller) {
+          if (part.type === "finish") {
+            const { inputTokens: input, outputTokens: output } = part.usage
+            seen(toTokens({ inputTokens: input.total, outputTokens: output.total, inputTokenDetails: { cacheReadTokens: input.cacheRead, cacheWriteTokens: input.cacheWrite }, outputTokenDetails: { reasoningTokens: output.reasoning } }))
+          }
+          controller.enqueue(part)
+        },
+      })),
+    }
+  },
+})
 
 /**
  * Replaces the server's ids at the source, so everything downstream only ever sees ours.

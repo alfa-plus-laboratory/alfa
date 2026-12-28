@@ -39,7 +39,7 @@ import type { AssistantMessage, ToolPart } from "../session/schema.ts"
 import { Store } from "../session/store.ts"
 import { kill as killCommand, list as listCommands, read as readCommand } from "../tool/bash/jobs.ts"
 import { brief, PermissionDeniedError, type Answer, type AskDecision, type Question } from "../tool/types.ts"
-import { compact as compactNumber } from "../util/format.ts"
+import { compact as compactNumber, windowSize } from "../util/format.ts"
 import { redact } from "../util/redact.ts"
 
 export const CAPABILITIES = ["ask_user_question_unanswered_v1", "msg_lifecycle_v1", "alfa_partial_v1", "rewind_files_v1", "interrupt_send_now_v1"]
@@ -436,7 +436,7 @@ export class Driver {
       return {
         value: spec,
         displayName: spec.slice(spec.indexOf("/") + 1),
-        description: info ? uiText(`${compactNumber(info.limit.context)} context`, `${compactNumber(info.limit.context)} 上下文`, `コンテキスト ${compactNumber(info.limit.context)}`) : "",
+        description: info ? uiText(`${windowSize(info.limit.context)} context`, `${windowSize(info.limit.context)} 上下文`, `コンテキスト ${windowSize(info.limit.context)}`) : "",
         supportedEffortLevels: [...(info?.efforts ?? REASONING_EFFORTS)],
         images: info?.images !== false,
       }
@@ -700,7 +700,7 @@ export class Driver {
             : uiText(`Compaction failed: ${outcome.reason}`, `压缩失败：${outcome.reason}`, `圧縮に失敗しました：${outcome.reason}`))
       } else if (name === "context") {
         const { slices, used, limit } = host.measure()
-        this.command.push([`${compactNumber(used)} / ${compactNumber(limit)}`, ...slices.filter((one) => one.tokens > 0).map((one) => `${one.key}: ${compactNumber(one.tokens)}`)].join("\n"))
+        this.command.push([`${compactNumber(used)} / ${windowSize(limit)}`, ...slices.filter((one) => one.tokens > 0).map((one) => `${one.key}: ${compactNumber(one.tokens)}`)].join("\n"))
       } else {
         this.command.push(uiText(`/${name} works in the terminal only.`, `/${name} 只能在终端里使用。`, `/${name} はターミナルでのみ使えます。`))
       }

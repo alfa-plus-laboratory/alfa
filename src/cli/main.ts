@@ -72,7 +72,7 @@ import { LiveRegion } from "./live.ts"
 import { FileIndex } from "./mentions.ts"
 import { displayPath, saveClipboardImage, saveDataImages } from "../host/attachments.ts"
 import { pickSession } from "./picker.ts"
-import { compact as compactNumber } from "../util/format.ts"
+import { compact as compactNumber, windowSize } from "../util/format.ts"
 import { commandLines, Renderer, userLines } from "./render.ts"
 import { Shell } from "./shell.ts"
 import { Activity, turnReceipt } from "./activity.ts"
@@ -960,7 +960,7 @@ function banner(deps: InteractiveDeps): void {
   // session can go on, and finding out halfway through that it's only 120k is too late
   const snapshot = deps.meter.snapshot
   renderer.line(
-    label(t.bannerWindow) + theme.dim(t.bannerWindowValue(compactNumber(snapshot.limit), compactNumber(snapshot.budget))),
+    label(t.bannerWindow) + theme.dim(t.bannerWindowValue(windowSize(snapshot.limit), compactNumber(snapshot.budget))),
   )
   renderer.line(label(t.bannerCwd) + theme.dim(deps.cwd))
   if (deps.root !== deps.cwd) renderer.line(label(t.bannerRoot) + theme.dim(deps.root))

@@ -8,7 +8,7 @@ import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { summarizeDiagnostics, groupDiagnosticsByModelEffort, type DiagnosticSnapshot } from "../llm/diagnostics.ts"
 import { WARN_AT } from "../agent/tokens.ts"
 import { t, uiText as tr } from "../i18n/index.ts"
-import { compact } from "../util/format.ts"
+import { compact, windowSize } from "../util/format.ts"
 import { color256, theme } from "./theme.ts"
 import { displayWidth, padToWidth } from "./width.ts"
 
@@ -145,7 +145,7 @@ export function renderContextReport(report: ContextReport, model: string): strin
   // Model name and window go together: the window size is a property of **this model**;
   // written separately, someone who switched models would read this report with the
   // previous model in mind
-  lines.push(theme.dim(`  ${model} · ${t.ctxWindow(compact(report.limit), compact(report.budget))}`))
+  lines.push(theme.dim(`  ${model} · ${t.ctxWindow(windowSize(report.limit), compact(report.budget))}`))
   if (report.limitSource === "default") lines.push(theme.dim(`  ${t.ctxWindowGuessed}`))
   lines.push(theme.dim(`  ${t.ctxMessages(report.messages)}${report.folded > 0 ? ` · ${t.ctxFolded(report.folded)}` : ""}`))
   // Spend: **not the same kind of thing** as the numbers above, so it gets its own line,
