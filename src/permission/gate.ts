@@ -36,7 +36,7 @@ import { DEFAULT_MODE, runsFreely, type PermissionMode } from "./mode.ts"
 import { runsProjectScript } from "./routine.ts"
 import { DEFAULTS, evaluate, type Action, type Ruleset } from "./rules.ts"
 import { shellView, type ShellView } from "./shell.ts"
-import { parseRules, UserRules, type PermissionRules, type RuleVerdict } from "./user-rules.ts"
+import { parseRules, UserRules, type PermissionRules, type RuleVerdict, type UserRule } from "./user-rules.ts"
 
 export interface PromptRequest {
   permission: string
@@ -160,6 +160,9 @@ export class PermissionGate {
     this.refuseInsteadOfAsk = options.dontAsk === true
   }
 
+  /** The rules the user or the host wrote, for the UI. A mistake in one is seen there or nowhere */
+  listRules(): readonly UserRule[] { return this.rules.list }
+
   /** The always rules currently in effect, for the UI / debugging. */
   listApproved(): Ruleset {
     return [...this.approved, ...this.sessionApproved]
@@ -245,7 +248,8 @@ export class PermissionGate {
       await this.askUser(input, { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict)] }, queued)
       return
     }
-    if (!verdict && runsFreely(this.mode) && this.unreadable(input)) {
+    // An allow for `git *` is no answer to `git $sub` while there is a deny for `git push *`
+    if ((allowed || runsFreely(this.mode)) && this.unreadable(input)) {
       await this.askUser(input, { cause: "structure", reasons: this.reasons(input) }, queued,
         "Its parts could not be told apart, so the user's rules could not be checked; write it as simple commands.")
       return
@@ -266,9 +270,8 @@ export class PermissionGate {
 
   /** The user's rules are about single commands and files; a line that can't be read hides them */
   private unreadable(input: AskInput): boolean {
-    if (input.permission !== "bash" || !this.rules.restrictsShell()) return false
-    const view = shellView(input, this.root)
-    return view !== undefined && !(view.posix && view.scan.complete)
+    const view = input.permission === "bash" ? shellView(input, this.root) : undefined
+    return view !== undefined && this.rules.unreadable(view)
   }
 
   private inPlan(input: AskInput, allowed: boolean): "run" | "ask" | "refuse" {

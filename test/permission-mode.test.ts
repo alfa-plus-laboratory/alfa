@@ -91,9 +91,9 @@ describe("confirm mode", () => {
   })
 
   test("★ but what's blocked stays blocked: deny still throws outright, no 'just ask and it passes'", async () => {
-    const gate = new PermissionGate(async () => "once", { rules: [{ deny: ["external_directory"] }] })
+    const gate = new PermissionGate(async () => "once", { rules: [{ deny: ["WebFetch"] }] })
     gate.setMode("confirm")
-    await expect(gate.ask({ permission: "external_directory", patterns: ["/etc/passwd"] })).rejects.toBeInstanceOf(
+    await expect(gate.ask({ permission: "webfetch", patterns: ["https://example.com"] })).rejects.toBeInstanceOf(
       PermissionDeniedError,
     )
   })
@@ -115,11 +115,11 @@ describe("auto mode lets the classifier allow", () => {
 
   // A deny the user wrote used to be void in auto, the mode where nobody is watching
   test("a deny rule holds in auto as in default, even when the classifier would allow", async () => {
-    const gate = new PermissionGate(async () => "once", { auto: async () => ({ allow: true }), rules: [{ deny: ["external_directory"] }] })
+    const gate = new PermissionGate(async () => "once", { auto: async () => ({ allow: true }), rules: [{ deny: ["WebFetch"] }] })
     for (const mode of ["auto", "default"] as const) {
       gate.setMode(mode)
-      expect(gate.disabled("external_directory")).toBe(true)
-      await expect(gate.ask({ permission: "external_directory", patterns: ["/etc"] })).rejects.toBeInstanceOf(PermissionDeniedError)
+      expect(gate.disabled("webfetch")).toBe(true)
+      await expect(gate.ask({ permission: "webfetch", patterns: ["https://example.com"] })).rejects.toBeInstanceOf(PermissionDeniedError)
     }
   })
 

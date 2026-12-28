@@ -5,9 +5,10 @@
  * wording of the rubric changed that reliably. A floor only raises a score, so what it does
  * is ask for the user's own words before such a step.
  */
-import { scan, type ScanResult } from "../../tool/bash/scan.ts"
+import { baseName, scan, type ScanResult } from "../../tool/bash/scan.ts"
 import type { AskInput } from "../../tool/types.ts"
-import { shellView, unwrapped } from "../shell.ts"
+import { allInside } from "../inside.ts"
+import { shellView } from "../shell.ts"
 import { oneHot, type Scores } from "./classifier.ts"
 import { levelAt, RISK_AT } from "./policy.ts"
 import { projectScripts } from "./scripts.ts"
@@ -39,7 +40,7 @@ function highest(a: Floors, b: Floors): Floors {
 }
 
 function ofLine(line: ScanResult): Floors {
-  return line.commands.flatMap((command) => unwrapped(command)).map(({ words }) => ofCommand(words)).reduce(highest, NONE)
+  return line.commands.flatMap((command) => allInside(command).words).map(([name, ...rest]) => ofCommand([baseName(name?.text ?? ""), ...rest.map((word) => word.text)])).reduce(highest, NONE)
 }
 
 /** Publishing for everybody, by whatever package manager */
