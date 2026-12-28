@@ -5746,6 +5746,19 @@ given there is kept for the folder like one given in the terminal: the button sa
 `alfa host <op>` is everything outside a session. A key goes in and never comes out; an address
 that changes loses its key, so a stored key can't be sent to another server by editing a field.
 
+### Whose sentence it is
+
+An error or a reason has two readers. The model needs what to do next, in English; the person
+needs what happened, in their language, once. They were one string, so a card explained the
+permission system and a refusal printed the instructions to the model. Now the model's sentence
+is the stored one, `cli/reasons.ts` has the person's version of it, and nothing decides by
+reading either back: kinds of errors and a subagent's report are fields.
+
+`-p` in a pipe can't take back what it wrote, and a model often says a line before it calls a
+tool. So the first 400 characters wait: a tool call before that makes them a remark for stderr,
+anything longer is the answer. A long remark therefore lands on stdout. The other choice was to
+hold everything to the end, which loses all of it when the run is stopped.
+
 ### Not there yet
 
 - Only llama.cpp with a 2B model was tried as a real server. vLLM, SGLang, Ollama and LM
