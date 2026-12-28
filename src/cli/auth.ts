@@ -384,7 +384,7 @@ function list(): number {
   out.write("\n")
   if (config.model) out.write(theme.dim(`  ${uiText("default model", "默认模型", "デフォルトモデル")}  ${config.model}\n`))
   out.write(theme.dim(`  ${uiText("settings", "设置", "設定")}       ${configPath()}\n`))
-  out.write(theme.dim(`  ${uiText("keys", "密钥", "認証情報")}    ${authPath()}\n`))
+  out.write(theme.dim(`  ${uiText("keys    ", "密钥", "キー")}       ${authPath()}\n`))
   if (providers.some((p) => p.source === "env")) {
     out.write(theme.dim(uiText(`\n  "env" means an environment variable is in effect and overrides the stored value.\n`, `\n  “env”表示环境变量正在生效，并覆盖已保存的值。\n`, `\n  「env」は環境変数が有効で、保存値より優先されていることを示します。\n`)))
   }
