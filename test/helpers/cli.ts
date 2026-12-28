@@ -67,7 +67,7 @@ export interface Workspace {
   /** @param options.under a program to start it with, such as nohup */
   spawn(args: string[], options?: { stdin?: string; env?: Record<string, string>; keepOpen?: boolean; under?: string[] }): Bun.Subprocess<"pipe", "pipe", "pipe">
   /** The interactive CLI on a pseudo terminal (Bun.Terminal) */
-  terminal(terminal: unknown): Bun.Subprocess
+  terminal(terminal: unknown, under?: string[]): Bun.Subprocess
   run(args: string[], options?: { stdin?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<{ exit: number; stdout: string; stderr: string }>
   remove(): void
 }
@@ -97,7 +97,7 @@ export function workspace(server: { url: string }, config: Record<string, unknow
   }
   return {
     root, dir, spawn,
-    terminal: (terminal) => Bun.spawn(command, { env: environment({ TERM: "xterm-256color" }), terminal } as never),
+    terminal: (terminal, under = []) => Bun.spawn([...under, ...command], { env: environment({ TERM: "xterm-256color" }), terminal } as never),
     database: join(dir, "data", "alfa", "sessions.db"),
     async run(args, options = {}) {
       const child = spawn(args, options)

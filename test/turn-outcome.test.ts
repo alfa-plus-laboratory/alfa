@@ -92,11 +92,12 @@ test.each([["-p", "SIGTERM", 143], ["-p", "SIGINT", 130], ["-p", "SIGHUP", 129],
   expect(await gone(pid)).toBe(true)
 }, 20_000)
 
-test.skipIf(process.platform === "win32")("★ closing the terminal window takes them down as well", async () => {
+// setsid makes it the controlling terminal, as a window has it. Without one no signal comes
+test.skipIf(process.platform !== "linux" || !Bun.which("setsid"))("★ closing the terminal window takes them down as well", async () => {
   const started = withJob()
   let screen = ""
   const terminal = new (Bun as any).Terminal({ cols: 100, rows: 30, data: (_: unknown, bytes: Uint8Array) => { screen += new TextDecoder().decode(bytes) } })
-  const child = space.terminal(terminal)
+  const child = space.terminal(terminal, ["setsid", "--ctty", "--wait"])
   // Typed before the input box is there, the line is lost
   for (let i = 0; i < 250 && !screen.includes("stub/m"); i++) await Bun.sleep(40)
   await Bun.sleep(300)
