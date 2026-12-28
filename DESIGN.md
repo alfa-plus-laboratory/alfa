@@ -1092,7 +1092,14 @@ for this (`ReasoningReplay` in `llm/registry.ts`):
 |---|---|---|
 | `signed` | anthropic | Only the signed ones. It can't take unsigned ones — sending them back is a 400, and stripping the signature and sending them back is **also** a 400 |
 | `text` | openai-chat (default) | Sent back as plain text; the SDK serializes it as `reasoning_content` |
-| `none` | OpenAI Responses; or compatible endpoints configured with `replayReasoning: false` | Nothing is sent. Responses summaries lack item metadata and can't be legally replayed |
+| `encrypted` | OpenAI Responses | The encrypted item, in front of the call it led to. A summary alone can't be sent back |
+| `none` | compatible endpoints configured with `replayReasoning: false` | Nothing is sent |
+
+Signed thinking often has no text at all: current Claude models send a signature with an
+empty block. The signature is what counts, so an empty part that has one is kept. The newest
+ones also refuse a block whose conversation has changed in front of it
+(`ModelInfo.thinkingBound`). After a fold or a cleared result all older thinking stays
+behind, never only a part from the middle.
 
 `text` is the default because without it, models on compatible endpoints are permanently in
 the state of "can't see what I was thinking a step ago". Verified in real runs: the same key
@@ -4954,8 +4961,8 @@ SQLite reopen and same-provider/model replay; old and synthetic text gains no in
 phase. Explicit commentary keeps the loop running and is excluded from summary answers.
 The installed SDK silently skips unknown phase chunks, so the raw event boundary rejects
 unknown phases rather than losing text unnoticed. The criterion is a local SSE → store →
-wire round trip, including late metadata and model switches. This does not implement raw
-item or encrypted-reasoning replay; store:false and disabled reasoning replay remain.
+wire round trip, including late metadata and model switches. store:false remains, so reasoning
+goes back as its encrypted item.
 
 **Codex behavior is an explicit Responses profile, not a model-name guess.**
 A configured openai-codex profile selects an independently authored template and
@@ -5633,7 +5640,13 @@ costs one more read, a result too long costs the history.
 **The window is the server's, not the configuration's.** A local server is asked at the start,
 on a change of model and after an overflow. If the configuration says more, the server wins.
 Nobody to ask means 32K for a local endpoint: a guess too small compacts early, a guess too
-large fails in the middle of a task.
+large fails in the middle of a task. The name of a known hosted model on a private address is
+a gateway and keeps the hosted window. A guess never folds a session by itself, since what is
+folded is gone and a refusal costs one request.
+
+**Too small a window never locks anybody out.** Setup and `/model` ask the server before they
+save. A start in a terminal opens with the reason and `/model`; without a terminal it ends
+with that reason.
 
 **Two profiles.** `compact` has one short template and seven tools at 32K; the others sit
 behind `more_tools`, which lists them in one line each and runs them through the ordinary
@@ -5670,7 +5683,8 @@ done; what the user wants is never a paraphrase. A second refusal ends the turn 
 
 | Reply | What the model is told | In a row |
 |---|---|---|
-| the same call, same result | a line behind the result, then instead of it | 4 |
+| the same read, same result | a line behind the result, then instead of it | 4 |
+| the same command, same result, within a minute each | it is run every time, with a line behind the result | 10 |
 | a call written as text | run if the text is that call and nothing else; otherwise: send it again | 2 |
 | nothing | go on, or say that you are done | 2 |
 | an answer cut off by the limit | go on from there; the parts become one answer | 2 |

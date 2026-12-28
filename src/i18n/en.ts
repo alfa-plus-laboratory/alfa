@@ -161,7 +161,7 @@ export const en = {
   ctxFree: "free",
   ctxWindow: (window: string, full: string) =>
     `window ${window} — ${full} counts as full; the rest is held back for the reply and for compacting`,
-  ctxWindowGuessed: "this model did not report a window size, so 256k is used — change it in /setting → Context & output limits",
+  ctxWindowGuessed: (window: string) => `this model did not report a window size, so ${window} is used — change it in /settings → Model window`,
   ctxMessages: (n: number) => (n === 1 ? "1 message in context" : `${n} messages in context`),
   ctxFolded: (n: number) => `${n} already folded away`,
   /**

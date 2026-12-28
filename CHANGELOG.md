@@ -12,8 +12,13 @@ This release also closes several security holes. Please update.
 Local models
 
 - alfa asks a local server (llama.cpp, vLLM, SGLang, Ollama, LM Studio) which window it
-  really runs with and plans with that number. 32K tokens are enough to work with; below
-  16K alfa says so at the start.
+  really runs with and plans with that number. 32K tokens are enough to work with. Below
+  16K setup and `/model` don't take a model and say how to start its server with more; a
+  start with one still opens, so that you can choose another.
+- **A server that doesn't say its window is taken to have 32K tokens**, no longer 256K, and
+  alfa says so below the banner. Set the real one in `/settings` → Model window. Models with
+  the name of a known hosted one (Claude, GPT, Gemini, …) behind a gateway of your own keep
+  the full window, and no session is folded because of an assumed number.
 - Local models and small windows get a short prompt and a short tool list. The other tools
   are still there, behind one called `more_tools`. `"profile": "full"` or `"compact"` in a
   model's settings chooses by hand.
@@ -24,7 +29,18 @@ Local models
   is still loading its model is waited for, one that isn't there is an error within seconds.
 - A tool call with a wrong name or a number written as text is put right and run. The same
   call again and again, an empty reply, a call written as text, an answer cut off half-way:
-  alfa tells the model, and after a few tries ends the turn and says why.
+  alfa tells the model, and after a few tries ends the turn and says why. Commands are
+  always run; only the same result many times in a row ends the turn, so waiting for a
+  build is fine.
+
+Hosted models
+
+- Claude and GPT models get back what they thought before each tool call. Current Claude
+  models return it without readable text, and alfa dropped it as empty.
+- Claude Opus 5.6, Sonnet 5.6 and 5.5, Haiku 5.5 and Fable 5.2 are known with their window
+  of 1M tokens. A Claude released later gets the same.
+- A request the provider refuses, and a reply that breaks off, are errors with a reason. They
+  looked like a finished answer before.
 
 Long work
 

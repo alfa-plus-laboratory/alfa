@@ -16,6 +16,7 @@ import { InputCancelled, readLine, readSecret } from "./secret-input.ts"
 import { programName } from "../env/program.ts"
 import { theme } from "./theme.ts"
 import { uiText } from "../i18n/index.ts"
+import { windowTooSmall } from "../agent/limits.ts"
 
 /** See env/program.ts: the name in command examples must match what the user just typed. */
 export function authUsage(): string {
@@ -226,7 +227,11 @@ async function verifyCandidates(
     const result = await verifyAttempt(spec, presets[index]!)
     if (result.ok) {
       output.write(theme.green(uiText("ok\n", "成功\n", "成功\n")))
-      return index
+      // Only now: Ollama says how large the window is once a request has loaded the model
+      const small = windowTooSmall(spec, await presets[index]!.probe(spec))
+      if (!small) return index
+      output.error(theme.red(`  ${small}\n`))
+      return undefined
     }
     failure = result
     if (result.status !== 404 || index === presets.length - 1) break

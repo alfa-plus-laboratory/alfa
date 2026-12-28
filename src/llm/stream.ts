@@ -25,7 +25,7 @@ import { createRequestMetrics, withRequestMetrics, finishRequestMetrics, capture
 import type { CacheUsage } from "./cache/index.ts"
 import { reportUsage } from "./usage.ts"
 import { streamText, wrapLanguageModel, type LanguageModelMiddleware, type ModelMessage, type TextStreamPart, type ToolSet } from "ai"
-import { contextLimits } from "../agent/limits.ts"
+import { contextLimits, LARGER_WINDOW } from "../agent/limits.ts"
 import { adaptTools } from "./adapt-tools.ts"
 import { adjust, type Sent } from "./adjust.ts"
 import { LLMError } from "./errors.ts"
@@ -284,9 +284,9 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
     if (context === undefined || estimate * 0.8 <= context || tokens.input > context) return undefined
     return new ContextOverflowError(
       uiText(
-        `The server loaded the model with a window of ${context} tokens and dropped the start of the conversation. Start it with a larger one: OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
-        `服务器加载模型时的窗口只有 ${context} tokens，并丢弃了对话开头。请用更大的窗口启动：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
-        `サーバーは ${context} トークンのウィンドウでモデルを読み込み、会話の先頭を破棄しました。より大きいウィンドウで起動してください：OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
+        `The server loaded the model with a window of ${context} tokens and dropped the start of the conversation. Start it with a larger one: ${LARGER_WINDOW.ollama}`,
+        `服务器加载模型时的窗口只有 ${context} tokens，并丢弃了对话开头。请用更大的窗口启动：${LARGER_WINDOW.ollama}`,
+        `サーバーは ${context} トークンのウィンドウでモデルを読み込み、会話の先頭を破棄しました。より大きいウィンドウで起動してください：${LARGER_WINDOW.ollama}`,
       ),
       { promptTokens: estimate, contextTokens: context },
     )

@@ -445,7 +445,7 @@ describe("the server refuses the request as too long", () => {
     let context = 8_192, asked = 0
     const h = setup([(request) => request.messages.length < 3 && context < 10_000 ? refused(9_000, context) : { text: "done" }], [], {
       info: () => ({ ...INFO, limit: { context, output: 4_096 } }), relieve: async () => "nothing",
-      refresh: async () => { asked++; context = 65_536 },
+      ready: async (outgrown) => { if (outgrown) { asked++; context = 65_536 } return undefined },
     })
     expect((await h.run()).verdict).toBe("context-too-small")
     expect(asked).toBe(0)

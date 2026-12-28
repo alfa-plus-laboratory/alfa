@@ -49,7 +49,7 @@ export interface SettingsHost {
   command(text: string): Promise<unknown>
   reload(): void
   /** Switches **and saves it as the default**; a returned sentence = not switched */
-  switch(spec: string): string | undefined
+  switch(spec: string): Promise<string | undefined>
   /** The env variable that overrides the saved model at startup, if set */
   rememberBlockedBy(): string | undefined
   /** A returned sentence = not changed. undefined = same as the conversation's model */
@@ -113,7 +113,7 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
         else if (model !== "back") {
           const spec = model === "manual" ? (await form.ask(tr("provider/model", "provider/model", "provider/model"))).trim() : model
           if (spec) {
-            const error = host.switch(spec)
+            const error = await host.switch(spec)
             if (error) form.say(error)
             else {
               form.say(tr(`Active model: ${spec}`, `当前模型：${spec}`, `現在のモデル: ${spec}`))
@@ -222,7 +222,7 @@ async function classifierMenu(form: Form, host: SettingsHost, s: SettingsState):
 async function providers(form: Form, host: SettingsHost, addModels = false): Promise<void> {
   try {
     const spec = await (addModels ? addProviderModels(form) : manageProviders(form))
-    if (spec) { host.reload(); const error = host.switch(spec); if (error) form.say(error); else form.say(tr(`Active model: ${spec}`, `当前模型：${spec}`, `現在のモデル: ${spec}`)) }
+    if (spec) { host.reload(); const error = await host.switch(spec); if (error) form.say(error); else form.say(tr(`Active model: ${spec}`, `当前模型：${spec}`, `現在のモデル: ${spec}`)) }
   } finally { host.reload() }
 }
 

@@ -571,13 +571,13 @@ export class Driver {
     this.send({ type: "system", subtype: "status", status: null, permissionMode: mode })
   }
 
-  private setModel(host: HostSession, raw: unknown): Json {
+  private async setModel(host: HostSession, raw: unknown): Promise<Json> {
     const known = host.models.choices(), start = this.options.session.model.spec
     const wanted = typeof raw === "string" && raw !== "" && raw !== "default" ? raw : start
     const current = host.spec(), provider = current.slice(0, current.indexOf("/"))
     // A bare name stays with the provider in use; a model's own name may contain a slash
     const spec = known.includes(wanted) || wanted === start ? wanted : known.includes(`${provider}/${wanted}`) || !wanted.includes("/") ? `${provider}/${wanted}` : wanted
-    const problem = host.models.switch(spec, false)
+    const problem = await host.models.switch(spec, false)
     if (problem) throw new Error(problem)
     return {}
   }

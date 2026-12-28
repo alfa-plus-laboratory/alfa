@@ -65,6 +65,8 @@ export interface InteractiveDeps extends HostSession {
    * history that's being folded.
    */
   setBusy(busy: boolean): void
+  /** What the session had to say before there was a banner. Called once, under it */
+  sayEarly(): void
   onBusy(handler: (busy: boolean) => void): void
   ui: {
     preview(label: string, text: string): void
@@ -762,7 +764,7 @@ async function modelCommand(arg: string, deps: InteractiveDeps): Promise<void> {
     return
   }
 
-  const failure = deps.models.switch(arg)
+  const failure = await deps.models.switch(arg)
   if (failure) {
     deps.reply(theme.red(`  ${failure}`) + theme.dim(`\n  ${t.modelUsage}`))
     return

@@ -61,10 +61,11 @@ export interface LoopDeps {
   /** The model as known now; a server may say more about itself at any request. Without it nothing is known before the first reply, and no room is made before then */
   info?(): ModelInfo
   /**
-   * Ask the server again what it runs with. Before the next turn when one ended because the
-   * window was too small: the user was told to start the server with a larger one.
+   * Asked before each run: can this model be worked with? A returned sentence says why not.
+   * `outgrown` = the last run ended because the window was too small. The user was told to
+   * start the server with a larger one, so what is known about it may be old.
    */
-  refresh?(): Promise<void>
+  ready?(outgrown: boolean): Promise<string | undefined>
   /** Asked once per run: the list can't change under a turn without the server reading everything again */
   tools(): ToolDef<any>[]
   /** Asked once per run, like the tools. What changes meanwhile has to be told in a message */
@@ -250,7 +251,7 @@ export class Loop {
     let hitStepLimit = false
     let verifyRounds = 0
     let gaveUp: Verdict | undefined
-    if (this.outgrown) await this.deps.refresh?.()
+    const unusable = await this.deps.ready?.(this.outgrown)
     this.outgrown = false
     let info = this.deps.info?.()
     /**
@@ -297,6 +298,12 @@ export class Loop {
         continue
       }
       if (!latestUser(history)) break // no user message at all, nothing to answer
+      if (unusable) {
+        gaveUp = "context-too-small"
+        error = new ContextOverflowError(unusable)
+        this.fail(input, latestUser(history)!.info.id, error)
+        break
+      }
 
       const isLastStep = steps + 1 >= maxSteps
       if (isLastStep && !told) {

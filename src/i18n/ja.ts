@@ -127,8 +127,8 @@ export const ja: Catalog = {
   ctxFree: "空き",
   ctxWindow: (window: string, full: string) =>
     `ウィンドウ ${window} —— ${full} で満杯とみなします。残りは返答と圧縮のために取ってあります`,
-  ctxWindowGuessed:
-    "モデルからウィンドウサイズが返されないため 256k として計算しています。/setting → コンテキストと出力上限で変更できます",
+  ctxWindowGuessed: (window: string) =>
+    `モデルからウィンドウサイズが返されないため ${window} として計算しています。/settings → モデル上限で変更できます`,
   ctxMessages: (n: number) => `コンテキストに ${n} 件のメッセージ`,
   ctxFolded: (n: number) => `ほかに ${n} 件は折りたたみ済み`,
   ctxSplitEstimated: "現在のコンテキスト使用量は provider の測定値、内訳はローカル推定です",

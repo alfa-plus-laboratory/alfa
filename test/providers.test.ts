@@ -10,7 +10,7 @@ import { loadAuth } from "../src/config/auth.ts"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { LLAMA_MODELS, LLAMA_PROPS, modelServer } from "./helpers/model-server.ts"
+import { finish, LLAMA_MODELS, LLAMA_PROPS, modelServer, text } from "./helpers/model-server.ts"
 test("named endpoint source, disabled state and keyless local models are each preserved", () => {
   const config = { providers: { local: { type:"openai-chat" as const, baseURL:"http://127.0.0.1:11434/v1", noKey:true, models:{ enabled:{}, disabled:{disabled:true} } }, off:{type:"anthropic" as const,disabled:true} } }
   expect(resolveProviders({config,env:{}}).some(p=>p.id==="off")).toBe(false)
@@ -83,6 +83,35 @@ test("the window offered for a server of one's own is the one it runs with", asy
     ask: async (label) => { labels.push(label); return answers.shift() ?? "" }, say() {},
   }).finally(() => server.stop())
   expect(labels.at(-1)).toContain("[49152]")
+})
+
+test("★ setup tests the window behind the test request: Ollama only knows it once the model is loaded", async () => {
+  let loaded = false, window = 4_096
+  const server = modelServer({
+    get: { "/v1/models": { data: [{ id: "tiny" }] }, "/api/ps": () => Response.json({ models: loaded ? [{ name: "tiny", model: "tiny", context_length: window }] : [] }) },
+    post: { "/api/show": () => ({ capabilities: [] }) },
+    chat: () => { loaded = true; return [text("ok"), finish()] },
+  })
+  const dir = mkdtempSync(join(tmpdir(), "alfa-provider-")), before = { config: process.env.XDG_CONFIG_HOME, data: process.env.XDG_DATA_HOME }
+  process.env.XDG_CONFIG_HOME = join(dir, "config"); process.env.XDG_DATA_HOME = join(dir, "data")
+  const answers = ["fixture", server.url], said: string[] = []
+  const choices = ["custom", "openai-chat", "none", "tiny", "test", "test", "default"]
+  try {
+    expect(await configureProvider({
+      choose: async () => {
+        // Back in the form, with nothing saved. The user starts the server with more
+        if (choices.length === 2) { expect(loadConfig()).toEqual({}); window = 32_768 }
+        return choices.shift() ?? "cancel"
+      },
+      ask: async () => answers.shift() ?? "", say: (line) => { said.push(line) },
+    }, undefined, { startup: true })).toBe("fixture/tiny")
+    expect(said.join("\n")).toContain("fixture/tiny has a context window of 4096 tokens. alfa needs at least 16384. Start the server with a larger one: OLLAMA_CONTEXT_LENGTH=32768 ollama serve")
+    expect(loadConfig().model).toBe("fixture/tiny")
+  } finally {
+    server.stop()
+    for (const [key, value] of [["XDG_CONFIG_HOME", before.config], ["XDG_DATA_HOME", before.data]] as const) value === undefined ? delete process.env[key] : process.env[key] = value
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("official provider setup reaches the optional context-window prompt without repeated advanced protocol prompts", async () => {

@@ -8,7 +8,7 @@ import { InputCancelled } from "../src/cli/secret-input.ts"
 
 const state = (): SettingsState => ({ sandbox: true, limit: { context: 128000, output: 8192 }, model: "local/test", classifier: undefined, classifierOff: false, permission: "default", trust: "trusted", interface: "zh", reply: "auto", check: true, thinking: false, agentflow: 4, autoCompact: true, theme: "terminal", toolOutput: "compact", animation: "on", reasoning: "preview" })
 function host(commands: string[], current = state()): SettingsHost {
-  return { setLimit(limit) { current.limit = limit }, state: () => current, models: () => [current.model], command: async text => { commands.push(text); if (text === "/think on") current.thinking = true }, reload() {}, switch() { return undefined }, rememberBlockedBy: () => undefined, setClassifier(spec) { current.classifier = spec; return undefined }, setClassifierEnabled(on) { current.classifierOff = !on }, appearance() {}, access: { list: () => [], add() {}, async revoke() {} } }
+  return { setLimit(limit) { current.limit = limit }, state: () => current, models: () => [current.model], command: async text => { commands.push(text); if (text === "/think on") current.thinking = true }, reload() {}, async switch() { return undefined }, rememberBlockedBy: () => undefined, setClassifier(spec) { current.classifier = spec; return undefined }, setClassifierEnabled(on) { current.classifierOff = !on }, appearance() {}, access: { list: () => [], add() {}, async revoke() {} } }
 }
 
 test("opening or cancelling settings triggers no check, compaction or toggle change", async () => {
@@ -37,7 +37,7 @@ test("cancelling a submenu returns to settings, and after a change the state is 
 test("model selection offers the existing candidates, never asks to retype the model name", async () => {
   const commands: string[] = [], h = host(commands)
   let switched = ""
-  h.switch = spec => { switched = spec; return undefined }
+  h.switch = async spec => { switched = spec; return undefined }
   await settings({ ask: async () => { throw new Error("must not ask for a typed model name") }, say() {}, choose: async (_title, items) => { expect(items.some(item => item.value === "local/test")).toBe(true); return "local/test" } }, h, "model")
   expect(switched).toBe("local/test")
 })

@@ -8,12 +8,13 @@
  * Adding models reuses the saved connection and writes only model records. Returning a
  * model spec means the user explicitly chose to switch; saving alone returns nothing.
  */
+import { MIN_CONTEXT, windowTooSmall } from "../agent/limits.ts"
 import { uiText } from "../i18n/index.ts"
 import { loadConfig, saveConfig, type ProviderConfig } from "../config/config.ts"
 import { loadAuth, saveAuth } from "../config/auth.ts"
 import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import { discoverModels } from "../llm/discover.ts"
-import { isLocalEndpoint, isPrivateAddress } from "../llm/endpoint.ts"
+import { isPrivateAddress } from "../llm/endpoint.ts"
 import { PROVIDER_TEMPLATES } from "../llm/templates.ts"
 import { verifyConfiguredModel, verifyModel, type VerifyOutput } from "./auth.ts"
 import { choose, section, type Choice, type Form } from "./form.ts"
@@ -132,20 +133,23 @@ ${provider.baseURL}`)
         env: process.env,
       })
       // A server of the user's own says how large its window is; without that the form shows a guess
-      if (isLocalEndpoint(provider)) await registry.probe(`${id}/${model}`)
-      const effectiveLimit = registry.resolve(`${id}/${model}`).info.limit
-      const window = (await form.ask(tr(
+      const { limit: effectiveLimit, ...known } = await registry.probe(`${id}/${model}`)
+      // Then there is nothing to choose. The test asks again, in case it has more by then
+      const small = known.limitSource === "server" ? windowTooSmall(`${id}/${model}`, { ...known, limit: effectiveLimit }) : undefined
+      if (small) form.say(small)
+      const window = small ? "" : (await form.ask(tr(
         `Context window tokens [${effectiveLimit.context}]`,
         `最大上下文 token 数 [${effectiveLimit.context}]`,
         `最大コンテキスト token 数 [${effectiveLimit.context}]`,
       ))).trim()
       if (window) {
         const context = Number(window)
-        if (!Number.isSafeInteger(context) || context <= 0 || context < effectiveLimit.output) {
+        const least = Math.max(MIN_CONTEXT, effectiveLimit.output)
+        if (!Number.isSafeInteger(context) || context < least) {
           form.say(tr(
-            `Enter a positive integer no smaller than the maximum output (${effectiveLimit.output}).`,
-            `请输入不小于最大输出（${effectiveLimit.output}）的正整数。`,
-            `最大出力（${effectiveLimit.output}）以上の正の整数を入力してください。`,
+            `Enter a whole number of at least ${least}.`,
+            `请输入不小于 ${least} 的整数。`,
+            `${least} 以上の整数を入力してください。`,
           ))
           continue
         }
@@ -246,6 +250,10 @@ export async function addProviderModels(form: Form): Promise<string | undefined>
           record.limit = limit
         }
         continue
+      }
+      if (action === "default" || action === "switch") {
+        const small = windowTooSmall(spec, await buildRegistry({ config: draft, auth }).probe(spec))
+        if (small) { form.say(small); continue }
       }
       if (action === "default") draft.model = spec
       saveConfig(draft)
