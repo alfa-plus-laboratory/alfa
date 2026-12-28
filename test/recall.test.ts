@@ -141,7 +141,7 @@ describe("what stands in for the folded history", () => {
   test("★ in the middle of a turn it says to go on, and carries the user's words and the plan verbatim", () => {
     const history = [said("build the whole site"), ran("bash", {}, "ok"), note("reminder"), ran("bash", {}, "ok")]
     const text = compactionMessage(history, { text: "GOAL: x" }, full, { plan: [{ text: "pages", status: "active" }, { text: "scaffold", status: "done" }] })
-    expect(text).toContain("Go on with the user's last request, from NEXT in the summary")
+    expect(text).toContain("Go on with the user's request above, from NEXT in the summary")
     expect(text).toContain("1. build the whole site")
     expect(text).not.toContain("reminder")
     expect(text).toContain("[>] pages")
@@ -154,7 +154,7 @@ describe("what stands in for the folded history", () => {
     const history = [said("first"), ended("ok"), said("second"), ran("bash", {}, "ok")]
     const kept = compactionMessage(history, { text: "GOAL: x", keptFrom: history[2]!.info.id }, full)
     expect(kept).not.toContain("<user-messages>")
-    expect(kept).toContain("from where the messages below end")
+    expect(kept).toContain("Go on with the user's request, from where the messages below end")
     expect(compactionMessage(history, { text: "GOAL: x", keptFrom: history[3]!.info.id }, full)).toContain("1. second")
   })
 
@@ -165,7 +165,8 @@ describe("what stands in for the folded history", () => {
   test("★ a small model gets the first request and the newest ones, cut; the last one whole", () => {
     const history = [said(`FIRST ${"a ".repeat(2_000)}`), ended("x"), ...Array.from({ length: 30 }, (_, i) => [said(`rule ${i} ${"b".repeat(100)}`), ended("y")]).flat(), said(`LAST ${"c ".repeat(400)}END`), ran("bash", {}, "ok")]
     const text = compactionMessage(history, { text: "GOAL: x" }, compact)
-    expect(text).toMatch(/1\. FIRST [a ]+… \(cut, \d+ more characters\)/)
+    expect(text).toMatch(/1\. FIRST [a ]+ …\(\d+ characters left out\)… [a ]+\n/)
+    expect(text).toMatch(/long ones are cut in the middle, and \d+ from earlier are not listed:/)
     expect(text).toContain("rule 29")
     expect(text).not.toContain("rule 0 ")
     expect(text).toContain("c END")
@@ -175,6 +176,32 @@ describe("what stands in for the folded history", () => {
     expect(text.length).toBeLessThan(3_500)
     // a large model has the index and the goal, and gets the last one
     expect(compactionMessage(history, { text: "GOAL: x" }, full)).not.toContain("FIRST")
+  })
+
+  test("★ a line typed while the work runs, or after stopping it, doesn't take the place of the task", () => {
+    const stopped = message("assistant", { type: "text", text: "I will" })
+    Object.assign(stopped.info, { finish: "interrupted" })
+    for (const between of [ran("bash", {}, "ok"), stopped]) for (const info of [full, compact]) {
+      const text = compactionMessage([said("what is this?"), ended("A server."), said("TASK with eight conditions"), between, said("use tabs please"), ran("bash", {}, "ok")], { text: "GOAL: x" }, info)
+      expect(text).toMatch(/\d\. TASK with eight conditions\n\d\. use tabs please\n<\/user-messages>/)
+      expect(text).toContain("Go on with the user's request above")
+    }
+    // Of many such lines the newest, and it says that there were more
+    const many = [said("TASK"), ...Array.from({ length: 40 }, (_, i) => [ran("bash", {}, "ok"), said(`hint ${i} ${"b".repeat(400)}`)]).flat(), ran("bash", {}, "ok")]
+    const text = compactionMessage(many, { text: "GOAL: x" }, compact)
+    for (const kept of ["1. TASK", "hint 39", "from earlier are not listed"]) expect(text).toContain(kept)
+    expect(text).not.toContain("hint 3 ")
+    expect(text.length).toBeLessThan(9_000)
+  })
+
+  test("★ of a long message its end stays: the task stands under what was pasted", () => {
+    const pasted = `It crashes:\n${"    at handler (/srv/users.ts:1:13)\n".repeat(2_000)}\nFix it. RULE-42: do not change the public API.`
+    for (const info of [full, compact]) {
+      const text = compactionMessage([said(pasted), ran("bash", {}, "ok"), ran("bash", {}, "ok")], { text: "GOAL: x" }, info)
+      expect(text).toContain("1. It crashes:")
+      expect(text).toContain("RULE-42: do not change the public API.")
+      expect(text.length).toBeLessThan(pasted.length)
+    }
   })
 
   test("★ the notes and the repo snapshot of the first message come along as they were, unless that message is kept", () => {

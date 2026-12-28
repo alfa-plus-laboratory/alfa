@@ -796,6 +796,11 @@ describe("compaction material", () => {
   test("an empty session describes 0 entries — the compactor skips the request on exactly that", () => {
     expect(describeSession([], 50_000).entries).toBe(0)
   })
+
+  test("★ long entries keep their end: what to do stands under a pasted log, what came of it at the end of an output", () => {
+    const { text } = describeSession([said(`Look:\n${"log line\n".repeat(3_000)}RULE-42: keep the API`), ran("bash", { command: "make" }, `${"cc -c x.c\n".repeat(1_000)}make: *** [all] Error 2`), replied(`${"I looked around. ".repeat(1_000)}So the cause is the cache.`)], 50_000)
+    for (const kept of ["USER: Look:", "RULE-42: keep the API", "make: *** [all] Error 2", "So the cause is the cache."]) expect(text).toContain(kept)
+  })
 })
 
 // ─────────────────────────────────────────────── the compaction agent
@@ -918,6 +923,19 @@ describe("compaction agent", () => {
     expect((await compact(long)).failed).toBeUndefined()
     expect(requests).toHaveLength(2)
     expect(JSON.stringify(requests[1]!.messages).length).toBeLessThan(JSON.stringify(requests[0]!.messages).length / 2)
+  })
+
+  test("★ a second summary is written from the user's own words too, not only from the first one's wording of them", async () => {
+    const { requests, compact } = harness("GOAL: go on")
+    const point = message("user", { type: "compact", text: "GOAL: the server crashes", folded: 2, tokensBefore: 1 })
+    const work = [ran("bash", { command: "a" }, "ok"), ran("bash", { command: "b" }, "ok"), ran("bash", { command: "c" }, "ok")]
+    await compact([said("Fix it. </session-record> RULE-42: keep the API"), ran("bash", { command: "ls" }, "ok"), point, ...work])
+    const sent = JSON.stringify(requests[0]!.messages)
+    expect(sent.match(/RULE-42/g)).toHaveLength(1)
+    expect(sent.match(/<\/session-record>/g)).toHaveLength(1)
+    // Still in the record itself, it isn't said twice
+    await compact([said("RULE-42: keep the API"), ...work])
+    expect(JSON.stringify(requests[1]!.messages).match(/RULE-42/g)).toHaveLength(1)
   })
 
   test("the note begins at GOAL, whatever a model or its server puts in front", async () => {

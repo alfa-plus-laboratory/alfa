@@ -174,6 +174,8 @@ export function createCompactor(options: CompactOptions): CompactFn {
     // already-aborted signal won't fire the abort event again, so with only a listener
     // attached, the request would go out regardless
     if (signal?.aborted) return { ...outcome, failed: "interrupted" }
+    // Of what an earlier fold took, the record holds only that summary's wording of it
+    const earlier = pinnedWords(history, new Set(live.map((entry) => entry.info.id)), { limit, ...(profile ? { profile } : {}) }, limits).lines
 
     const controller = new AbortController()
     const abort = () => controller.abort()
@@ -182,7 +184,7 @@ export function createCompactor(options: CompactOptions): CompactFn {
 
     const write = async (budget: number): Promise<{ text: string; dropped: number }> => {
       const material = describeSession(live.slice(0, cut), budget, {
-        tail: kept > 0, words: wordLimit(limits.context), ...(request.focus ? { focus: request.focus } : {}),
+        tail: kept > 0, words: wordLimit(limits.context), earlier, ...(request.focus ? { focus: request.focus } : {}),
       })
       const llm: LLMRequest = {
         model: options.model(),
@@ -369,16 +371,18 @@ export interface SessionMaterial {
  * stated outright, so the model knows it has a hole.
  *
  * @param live The stretch to fold: neither what an earlier compaction folded nor the tail
+ * @param options.earlier What the user typed in front of it, word for word
  */
 export function describeSession(
   live: MessageWithParts[],
   budgetTokens: number,
-  options: { tail?: boolean; words?: number; focus?: string } = {},
+  options: { tail?: boolean; words?: number; focus?: string; earlier?: readonly string[] } = {},
 ): SessionMaterial {
   const entries = live.map(describeMessage).filter((entry) => entry.text.length > 0)
   if (entries.length === 0) return { text: "", entries: 0, dropped: 0 }
 
-  const budget = Math.max(1_000, budgetTokens)
+  const earlier = options.earlier?.length ? inRecord(["USER, word for word, before this part:", ...options.earlier].join("\n")) : ""
+  const budget = Math.max(1_000, budgetTokens - estimateTokens(earlier))
   /**
    * Entries held at the start — "what to do". The end ("where things stand") has no fixed
    * count: it's filled from the newest back for as long as the budget lasts
@@ -415,7 +419,7 @@ export function describeSession(
       ...files.slice(0, MAX_FILES).map((path) => `  ${path}`), "",
     )
   }
-  lines.push("<session-record>")
+  lines.push("<session-record>", ...(earlier ? [earlier] : []))
   let gap = false
   for (let at = 0; at < entries.length; at++) {
     if (!kept.has(at)) {
@@ -482,10 +486,12 @@ function describeMessage(message: MessageWithParts): Entry {
     else if (message.info.finish === "error") lines.push(`(this turn failed: ${message.info.error?.message ?? "error"})`)
   }
 
-  // Text from a file or a page must not end the record early
-  const text = lines.join("\n").replace(/<(\/?)\s*(session-record)\b[^>]*>/gi, "[$1$2]")
+  const text = inRecord(lines.join("\n"))
   return { text, tokens: estimateTokens(text, 3.3) }
 }
+
+/** Text from a file or a page must not end the record early */
+const inRecord = (text: string): string => text.replace(/<(\/?)\s*(session-record)\b[^>]*>/gi, "[$1$2]")
 
 /** Who a text the program put into the conversation speaks for: a subagent, a session, alfa */
 function speaker(text: string): string {
@@ -526,7 +532,7 @@ export function compactionMessage(
   const plan = state.plan?.length ? planLines(state.plan) : []
   return [
     summaryNote(result.text, [...background(history, kept, limits), ...(state.lines ?? [])]),
-    ...(words.length > 0 ? [`The user's own messages up to here, word for word; long ones are cut:\n<user-messages>\n${words.join("\n")}\n</user-messages>`] : []),
+    ...(words.lines.length > 0 ? [`The user's own messages up to here, word for word; long ones are cut in the middle${words.missing > 0 ? `, and ${words.missing} from earlier are not listed` : ""}:\n<user-messages>\n${words.lines.join("\n")}\n</user-messages>`] : []),
     note([
       ...(plan.length > 0 ? [`Your plan (keep it up to date with ${callHint("todo")}):`, ...plan, ""] : []),
       next(live, kept),
@@ -539,10 +545,11 @@ function next(live: MessageWithParts[], kept: ReadonlySet<string>): string {
   const spoke = live.findLastIndex(typed), answered = live.findLastIndex((entry) => entry.info.role === "assistant")
   const working = answered > spoke && unseenFrom(live) <= answered
   if (!working) return "The conversation goes on after this message. The summary leaves details out: read a file again before you edit it or quote it."
+  const request = `Go on with the user's request${kept.has(live[spoke]?.info.id ?? "") ? "" : " above"}`
   const rest = "Write no recap, do not repeat what is done, and do not ask whether to continue. Read a file again before you edit it."
   return kept.size > 0
-    ? `Go on with the user's last request from where the messages below end. ${rest}`
-    : `Go on with the user's last request, from NEXT in the summary. ${rest}`
+    ? `${request}, from where the messages below end. ${rest}`
+    : `${request}, from NEXT in the summary. ${rest}`
 }
 
 /**
@@ -571,32 +578,56 @@ function isGitSnapshot(part: Part): boolean {
 
 /**
  * What the user typed, where it is folded now. A summary paraphrases, and a paraphrase is
- * what drifts. A large model keeps the goal and has the index, so it gets the last message;
- * a small one gets the first, the last, and the newest of the others that fit.
+ * what drifts, so everything typed in the current turn is here: the request that opened it and
+ * the last message as long as a summary, what came between as far as it fits. A large model
+ * keeps the goal of the older turns and has the index; a small one also gets the first message
+ * and the newest of the others.
  *
- * The last one is what the work is about, so it stays whole up to the size of a summary.
+ * ★ The request, not only the last message. "Use tabs please", typed while the work ran, once
+ *   stood here alone, and the task with its eight conditions was gone.
  */
-function pinnedWords(history: MessageWithParts[], kept: ReadonlySet<string>, info: Pick<ModelInfo, "limit" | "profile">, limits: ContextLimits): string[] {
-  const all = history.filter(typed)
-  const last = all.at(-1)
-  const folded = all.filter((entry) => !kept.has(entry.info.id))
+function pinnedWords(history: MessageWithParts[], kept: ReadonlySet<string>, info: Pick<ModelInfo, "limit" | "profile">, limits: ContextLimits): { lines: string[]; missing: number } {
+  const folded = history.filter((entry) => typed(entry) && !kept.has(entry.info.id))
   const pinned = new Map<string, string>()
-  let left = Math.floor(info.limit.context * PIN_SHARE)
-  const pin = (entry: MessageWithParts, force: boolean): boolean => {
-    if (pinned.has(entry.info.id)) return true
-    const text = clipTokens(typedText(entry), entry === last ? Math.max(PIN_TOKENS, limits.summaryTokens) : PIN_TOKENS)
-    const cost = estimateTokens(text)
+  const whole = Math.max(PIN_TOKENS, limits.summaryTokens)
+  let left = whole
+  const pin = (entry: MessageWithParts | undefined, max: number, force: boolean): boolean => {
+    if (!entry || kept.has(entry.info.id) || pinned.has(entry.info.id)) return true
+    const text = clipTokens(typedText(entry), max), cost = estimateTokens(text)
     if (!force && cost > left) return false
     left -= Math.min(cost, PIN_TOKENS)
     pinned.set(entry.info.id, text)
     return true
   }
-  if (last && !kept.has(last.info.id)) pin(last, true)
-  if (info.profile === "compact" && folded.length > 0) {
-    pin(folded[0]!, true)
-    for (const entry of folded.toReversed()) if (!pin(entry, false)) break
+  const turn = history.slice(turnStart(history)).filter(typed)
+  pin(turn[0], whole, true)
+  pin(turn.at(-1), whole, true)
+  for (const entry of turn.toReversed()) if (!pin(entry, PIN_TOKENS, false)) break
+  if (info.profile === "compact") {
+    left = Math.floor(info.limit.context * PIN_SHARE) - (whole - left)
+    pin(folded[0], PIN_TOKENS, true)
+    for (const entry of folded.toReversed()) if (!pin(entry, PIN_TOKENS, false)) break
   }
-  return folded.filter((entry) => pinned.has(entry.info.id)).map((entry, index) => `${index + 1}. ${pinned.get(entry.info.id)!}`)
+  const lines = folded.filter((entry) => pinned.has(entry.info.id)).map((entry, index) => `${index + 1}. ${pinned.get(entry.info.id)!}`)
+  return { lines, missing: folded.length - lines.length }
+}
+
+/**
+ * Where the turn began that the last typed message belongs to: behind the last real answer. A
+ * line typed while tools ran, or after stopping them, goes with the request before it.
+ */
+function turnStart(history: MessageWithParts[]): number {
+  let start = 0
+  for (let at = history.length - 1, seen = false; at >= 0; at--) {
+    if (typed(history[at]!)) { start = at; seen = true }
+    else if (seen && answers(history[at]!)) break
+  }
+  return start
+}
+
+function answers({ info, parts }: MessageWithParts): boolean {
+  if (info.role !== "assistant" || ["interrupted", "error", "length"].includes(info.finish ?? "")) return false
+  return !parts.some((part) => part.type === "tool") && parts.some((part) => part.type === "text" && part.text.trim().length > 0 && part.responses?.phase !== "commentary")
 }
 
 function typed(entry: MessageWithParts): boolean {
@@ -702,23 +733,31 @@ function json(value: unknown): string {
   }
 }
 
+/**
+ * At most `max` characters of a text: a third from its start, the rest from its end.
+ *
+ * ★ Never only the start. Whoever pastes a log writes what to do with it underneath, a command
+ *   says at its end what came of it, and that was what every fold threw away.
+ */
 function clip(text: string, max: number): string {
-  return text.length <= max ? text : text.slice(0, max) + ` …(+${text.length - max} chars)`
+  if (text.length <= max) return text
+  const head = Math.floor(max / 3)
+  return `${text.slice(0, head)} …(${text.length - max} characters left out)… ${text.slice(head - max)}`
 }
 
-/** The start of a text, at most this many tokens, and how much is missing */
+/** The same, by tokens */
 function clipTokens(text: string, max: number): string {
   if (estimateTokens(text) <= max) return text
-  let low = 0, high = text.length
+  let low = 1, high = text.length
   while (low < high) {
     const mid = Math.ceil((low + high) / 2)
-    if (estimateTokens(text.slice(0, mid)) <= max) low = mid
+    if (estimateTokens(clip(text, mid)) <= max) low = mid
     else high = mid - 1
   }
-  return `${text.slice(0, low)} … (cut, ${text.length - low} more characters)`
+  return clip(text, low)
 }
 
 function describe(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
-  return clip(message.split("\n")[0] ?? "unknown error", 80)
+  return (message.split("\n")[0] ?? "unknown error").slice(0, 80)
 }
