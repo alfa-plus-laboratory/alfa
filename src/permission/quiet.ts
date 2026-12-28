@@ -362,6 +362,8 @@ class Judge {
     if (sub === "diff" && ["name-only", "name-status", "quiet"].some((each) => read.options.has(each)) && !["cached", "staged"].some((each) => read.options.has(each)) && !operands.some(({ text }) => text.includes(".."))) {
       no("this git diff would also name files that only have a new time. `git status --short` and `git diff --stat` tell what has changed")
     }
+    // `git diff HEAD:keys HEAD:src` compares two folders with each other, and `.ssh/config` is `config` there
+    if (sub === "diff" && operands.some(({ text }) => text.includes(":"))) no("this git diff compares parts of commits, and doesn't tell where their files are. `git diff HEAD~1 -- src` does")
     if (known.operands === "files") for (const { text } of operands) {
       // Git looks for files by itself, and compares two files outside of the repository
       if (/[*?[\\]|^[:!]|^\/|(?:^|[/:])\.\.(?:\/|$)/.test(text)) no(`${text} is not a plain name for git`)

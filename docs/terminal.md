@@ -320,8 +320,11 @@ is plain in every part:
   version of node, bun, deno, python, rustc and cargo unless a version manager answers for
   them, and `cd` into a folder of the workspace as the first step;
 - `git status`, `log`, `diff`, `show`, `blame`, `ls-files`, `rev-parse` and `branch` with
-  options that only look. Where one prints a patch, alfa asks git which files are in it, and
-  a file that may hold secrets makes it a question, as `cat .env` is.
+  options that only look, formats and sort orders of everyday fields included. `git diff
+  --name-only`, `--name-status` and `--quiet` only between two commits (`main...HEAD`) or with
+  `--cached`: for the files on the disk git would have to write its index first. Where one
+  prints a patch, alfa asks git which files are in it, and a file that may hold secrets makes
+  it a question, as `cat .env` is.
 
 Everything else goes the way of the mode: loops, conditions, variables, `$(…)`, comments,
 `xargs`, `awk`, `find -exec`, an option nobody has listed. That is most often harmless, and
