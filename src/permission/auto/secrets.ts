@@ -19,8 +19,8 @@
  */
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
-import { canonicalPath, within } from "../../fs/guard.ts"
+import { join, resolve, sep } from "node:path"
+import { canonicalPath } from "../../fs/guard.ts"
 import { configDir, dataDir } from "../../util/xdg.ts"
 import { DEFAULTS } from "../rules.ts"
 import { compile } from "../wildcard.ts"
@@ -42,6 +42,13 @@ const NAMES = DEFAULTS.filter((rule) => rule.permission === "read").reduce<Array
   return groups
 }, []).map(({ secret, sources }) => ({ secret, pattern: new RegExp(sources.join("|"), "s") })).reverse()
 
+/**
+ * What a name must contain for any of those rules to ask, in one expression: a search tests
+ * every file of a repository, and nearly all of them end here
+ */
+const ANY_NAME = new RegExp(DEFAULTS.filter((rule) => rule.permission === "read" && rule.action !== "allow")
+  .map((rule) => compile(rule.pattern).source.replace(/^\^\.\*/, "").replace(/\.\*\$$/, "")).join("|"), "s")
+
 /** By the default rules alone, without looking at the disk */
 function askedByName(path: string): boolean {
   return NAMES.find((each) => each.pattern.test(path))?.secret === true
@@ -50,41 +57,43 @@ function askedByName(path: string): boolean {
 /** For files that are certainly no symlinks, when there are many of them */
 export function hasSecretName(path: string): boolean {
   const folded = path.toLowerCase()
-  return askedByName(path) || ACCOUNT_SECRETS.test(path) || (folded !== path && askedByName(folded))
+  return ACCOUNT_SECRETS.test(path) || (ANY_NAME.test(folded) && (askedByName(path) || (folded !== path && askedByName(folded))))
 }
 
 /**
  * @param path Workspace-relative or absolute (as permission patterns are), or a shell
  *   argument; `~` is expanded. Relative paths resolve against `base` for the location
  *   checks.
+ * @param real Where the file really is, if the caller knows; asking the disk takes longer
+ *   than everything else here
  */
-export function isSecretPath(path: string, base: string): boolean {
+export function isSecretPath(path: string, base: string, real?: string): boolean {
   const expanded = path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path
   const absolute = resolve(base, expanded)
   // ★ Both spellings: a symlink in the workspace named `notes.txt` that points at
   //   ~/.ssh/id_ed25519 is only caught on the resolved side. And both cases: on macOS
   //   and Windows `.ENV` opens `.env`, while the patterns are written in lower case. On
   //   a case-sensitive system the folded check only errs toward review
-  return [...new Set([absolute, canonicalPath(absolute)])].some((candidate) => hasSecretName(candidate) || ownFile(candidate) || ownFile(candidate.toLowerCase(), true))
+  return [...new Set([absolute, real ?? canonicalPath(absolute)])].some((candidate) => hasSecretName(candidate) || ownFile(candidate))
 }
 
 /** alfa's keys and sessions; the saved tool output is there to be read back */
-function ownFile(absolute: string, folded = false): boolean {
-  const fold = (path: string) => (folded ? path.toLowerCase() : path)
-  if (ownPlaces(configDir()).some((config) => within(absolute, fold(config)))) return true
-  const data = ownPlaces(dataDir()).map(fold)
-  return data.some((dir) => within(absolute, dir)) && !data.some((dir) => within(absolute, join(dir, "tool-output")))
+function ownFile(absolute: string): boolean {
+  const { closed, open } = ownPlaces(), path = absolute.toLowerCase() + sep
+  return closed.some((dir) => path.startsWith(dir)) && !open.some((dir) => path.startsWith(dir))
 }
 
-const places = new Map<string, string[]>()
+let places: { key: string; until: number; closed: string[]; open: string[] } | undefined
 
-/** The folder under its own name and where it really is */
-function ownPlaces(dir: string): string[] {
-  let known = places.get(dir)
-  // Not kept while it isn't there: it may yet become a link
-  if (!known) {
-    known = [...new Set([dir, canonicalPath(dir)])]
-    if (existsSync(dir)) places.set(dir, known)
+/** The folders in lower case with a separator behind them, each under its own name and where it really is */
+function ownPlaces(): { closed: string[]; open: string[] } {
+  const { XDG_CONFIG_HOME, XDG_DATA_HOME, HOME } = process.env, key = [XDG_CONFIG_HOME, XDG_DATA_HOME, HOME].join("\0")
+  if (places?.key !== key || performance.now() > places.until) {
+    const both = (dir: string) => [...new Set([resolve(dir), canonicalPath(dir)])].map((each) => each.toLowerCase() + sep)
+    const config = configDir(), data = dataDir()
+    // While one isn't there, only for a moment: it may yet become a link
+    const until = existsSync(config) && existsSync(data) ? Infinity : performance.now() + 1_000
+    places = { key, until, closed: [...both(config), ...both(data)], open: both(join(data, "tool-output")) }
   }
-  return known
+  return places
 }

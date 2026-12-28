@@ -875,7 +875,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
         history: () => store.listAll(sessionID),
         // The same object as the catalogue in system; see the star above
         skills: () => visibleSkills(),
-        mayRead: (path) => gate.mayRead(path),
+        mayRead: (path, real) => gate.mayRead(path, real),
         // The tool the model uses to look at its own context (see tool/context-window.ts).
         // Computed live — it's asked **in the middle** of a turn, and that turn has already
         // stuffed quite a lot into the window.

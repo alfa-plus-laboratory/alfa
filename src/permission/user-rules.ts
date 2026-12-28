@@ -116,11 +116,15 @@ export class UserRules {
       : rule.specifier === undefined && samePermission(rule, permission)))
   }
 
-  /** The strongest rule about a file, for tools that reach it without asking for a permission of their own */
-  file(path: string, mode: "read" | "write"): RuleVerdict | undefined {
+  /**
+   * The strongest rule about a file, for tools that reach it without asking for a permission of their own
+   *
+   * @param real Where it really is, if the caller knows
+   */
+  file(path: string, mode: "read" | "write", real?: string): RuleVerdict | undefined {
     const permission = mode === "write" ? "edit" : "read"
     for (const rule of this.rules) {
-      if (rule.permission === permission && this.hits(rule, path, mode)) return { action: rule.action, rule, permission, target: path }
+      if (rule.permission === permission && this.hits(rule, path, mode, false, real)) return { action: rule.action, rule, permission, target: path }
     }
     return undefined
   }
@@ -215,11 +219,11 @@ export class UserRules {
   }
 
   /** @param deep Reading a folder reads what is in it, as `grep -r` does */
-  private hits(rule: UserRule, path: string, mode: "read" | "write", deep = false): boolean {
+  private hits(rule: UserRule, path: string, mode: "read" | "write", deep = false, real = canonicalPath(path)): boolean {
     if (rule.specifier === undefined) return true
     let pattern = this.paths.get(rule)
     if (!pattern) this.paths.set(rule, pattern = pathPattern(rule.specifier, this.root))
-    const { matches, inside } = pattern, real = canonicalPath(path)
+    const { matches, inside } = pattern
     // An allow has to hold for what is really opened
     if (rule.action === "allow") return matches(real)
     if (matches(real) || matches(path)) return true
