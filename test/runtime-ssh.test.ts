@@ -32,8 +32,8 @@ test("SSH arguments bypass the local shell and can't inject options", () => {
 })
 test("an unexpanded SSH alias isn't reported as success, and config inspection never claims a connection", () => {
   expect(inspectSshConfig("hostname pc1\nproxycommand secret\n", "pc1")).toContain("Hostname is unchanged")
-  const result = inspectSshConfig("hostname 192.168.1.52\nproxyjump imini\nproxycommand secret\n", "pc1")
-  expect(result).toContain("proxyjump imini")
+  const result = inspectSshConfig("hostname 192.0.2.52\nproxyjump jump\nproxycommand secret\n", "pc1")
+  expect(result).toContain("proxyjump jump")
   expect(result).toContain("No SSH connection")
   expect(result).not.toContain("secret")
 })
@@ -116,13 +116,13 @@ test("cancelling while awaiting approval starts no SSH, and a run timeout report
 test.skipIf(!existsSync("/usr/bin/ssh"))("system OpenSSH keeps alias and jump-host resolution without connecting", async () => {
   const dir = mkdtempSync(join(tmpdir(), "alfa-ssh-config-"))
   const config = join(dir, "config"), executable = join(dir, "ssh-fixture")
-  writeFileSync(config, "Host pc1\n HostName 192.0.2.52\n User fixture\n ProxyJump imini\nHost imini\n HostName 192.0.2.53\n")
+  writeFileSync(config, "Host pc1\n HostName 192.0.2.52\n User fixture\n ProxyJump jump\nHost jump\n HostName 192.0.2.53\n")
   writeFileSync(executable, '#!/bin/sh\nexec /usr/bin/ssh -F "' + config + '" "$@"\n', { mode: 0o700 })
   try {
     const result = await runSsh({ host: "pc1", action: "inspect" }, { cwd: dir, executable, signal: new AbortController().signal, prompt: async () => "once", onProgress() {} })
     expect(result.metadata.exit).toBe(0)
     expect(result.output).toContain("hostname 192.0.2.52")
-    expect(result.output).toContain("proxyjump imini")
+    expect(result.output).toContain("proxyjump jump")
     expect(result.output).toContain("No SSH connection")
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
