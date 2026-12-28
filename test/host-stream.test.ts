@@ -188,6 +188,36 @@ describe("permission", () => {
     await d.end()
   })
 
+  test("★ a field that the user took out or put in is a change too, in the units of the tool", async () => {
+    const edit = { filePath: "f.txt", oldString: "one", newString: "two", replaceAll: true }
+    const first: StubReply[] = [{ tools: [{ name: "read", args: { filePath: "f.txt" } }] }, { tools: [{ name: "edit", args: edit }] }, { tools: [{ name: "bash", args: { command: "sleep 30; touch late" } }] }, { tools: [{ name: "bash", args: { command: "sleep 1; touch waited", background: true } }] }]
+    let step = 0
+    // The model sends what it is told to, with its fields in another order
+    const { server, bench } = scripted((body) => {
+      const told = /exactly this input: (\{.*\})/.exec(String(body.messages.at(-1).content))?.[1]
+      if (told) return { tools: [{ name: step === 2 ? "edit" : "bash", args: Object.fromEntries(Object.entries(JSON.parse(told)).reverse()) }] }
+      return body.messages.at(-1).role === "tool" && step !== 1 ? { text: "ok" } : first[step++]!
+    })
+    writeFileSync(join(bench.root, "f.txt"), "one\none\n")
+    const d = drive(bench)
+    const change = async (turn: number, to: (input: Wire) => Wire) => {
+      d.user("go")
+      const from = d.lines.length, question = await d.wait(asks, { from })
+      d.send(allow(question, { updatedInput: to(question["request"].input) }))
+      await d.result(turn)
+      return [d.lines.slice(from).filter(asks).length, String(blocks(d.lines, "tool_result").at(-1)!["content"])] as const
+    }
+    const [questions, result] = await change(1, ({ replace_all, ...input }) => { expect(replace_all).toBe(true); return input })
+    // The two places are no longer to be changed, so the call can't be carried out
+    expect([questions, readFileSync(join(bench.root, "f.txt"), "utf8"), result]).toEqual([1, "one\none\n", expect.stringContaining("replaceAll")])
+    const [asked, stopped] = await change(2, (input) => ({ ...input, timeout: 1_000 }))
+    expect([asked, existsSync(join(bench.root, "late")), stopped]).toEqual([1, false, expect.stringMatching(/1 ?s|time/i)])
+    await change(3, ({ run_in_background, ...input }) => { expect(run_in_background).toBe(true); return input })
+    expect(existsSync(join(bench.root, "waited"))).toBe(true)
+    expect(JSON.stringify(server.requests.at(-1))).toContain("the user changed the call")
+    await d.end()
+  })
+
   test("a refusal reaches the model with the user's words, and hosts read it as one", async () => {
     const { server, bench } = scripted((_body, turn) => turn === 0 ? bash("install -d x") : { text: "ok" })
     const d = drive(bench)

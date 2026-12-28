@@ -8,7 +8,7 @@ import { LineWriter } from "../src/host/stdio.ts"
 import { Partials } from "../src/host/stream-partial.ts"
 import { parseAnswers } from "../src/host/stream-requests.ts"
 import { SessionStream } from "../src/host/stream-session.ts"
-import { changedInput, wireQuestion, wireResult, wireTool } from "../src/host/stream-tools.ts"
+import { callKey, changedInput, withChanges, wireQuestion, wireResult, wireTool } from "../src/host/stream-tools.ts"
 import type { AssistantMessage, ReasoningPart, TextPart, ToolPart } from "../src/session/schema.ts"
 import { setInterfaceLanguage } from "../src/i18n/index.ts"
 import { EndpointUnreachableError, explain, StalledError, storedError } from "../src/llm/errors.ts"
@@ -56,9 +56,27 @@ describe("calls", () => {
     })
   })
 
-  test("only a field the call has can have been changed", () => {
-    expect(changedInput({ file_path: "a", old_string: "x" }, { file_path: "a", old_string: "y", answers: {} })).toEqual({ oldString: "y" })
-    expect(changedInput({ command: "ls" }, { command: "ls" })).toBeUndefined()
+  test("★ the answer takes the place of the whole input: changed, taken away or added, in the tool's own names and units", () => {
+    const sent = { file_path: "/w/a", old_string: "x", new_string: "y", replace_all: true }, { replace_all: _, ...once } = sent
+    expect(changedInput(sent, { ...sent, old_string: "z", answers: {} }, "edit")).toEqual({ oldString: "z" })
+    expect(changedInput(sent, once, "edit")).toEqual({ replaceAll: undefined })
+    expect(changedInput(once, sent, "edit")).toEqual({ replaceAll: true })
+    expect(changedInput({ command: "ls", timeout: 60_000 }, { command: "ls", timeout: 5_000 }, "bash")).toEqual({ timeout: 5 })
+    expect(changedInput({ command: "ls" }, { command: "ls", run_in_background: true }, "bash")).toEqual({ background: true })
+  })
+
+  test("what says nothing about the call is no change of it", () => {
+    const sent = { command: "ls", description: "look" }
+    for (const received of [{}, sent, { command: "ls" }, { ...sent, run_in_background: false, timeout: null }, { ...sent, dangerouslyDisableSandbox: true, answers: {} }]) expect([received, changedInput(sent, received, "bash")]).toEqual([received, undefined])
+    // A tool with names of its own, from a server for example
+    expect(changedInput({ to: "a", cc: "b" }, { to: "a", annotations: {} }, "mcp__mail__send")).toEqual({ cc: undefined })
+  })
+
+  test("the changed call has the shape the model has to send, also behind a wrapper, and is known again whatever the order of its fields", () => {
+    expect(withChanges("edit", { filePath: "a", replaceAll: true }, { replaceAll: undefined, newString: "b" })).toEqual({ filePath: "a", newString: "b" })
+    expect(withChanges("more_tools", { name: "webfetch", arguments: { url: "a", format: "text" } }, { url: "b" })).toEqual({ name: "webfetch", arguments: { url: "b", format: "text" } })
+    expect(callKey("bash", { command: "ls", nested: { a: 1, b: [1, 2] } })).toBe(callKey("bash", { nested: { b: [1, 2], a: 1 }, command: "ls" }))
+    expect(callKey("bash", { command: "ls" })).not.toBe(callKey("bash", { command: "ls", background: true }))
   })
 })
 

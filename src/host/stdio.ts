@@ -21,7 +21,7 @@ import { commandTaskID, compactPart, encodeLine, errorKind, errorLine, handBack,
 import { openSession } from "./session.ts"
 import { SessionStream } from "./stream-session.ts"
 import { outputFile, sweepTaskOutput, Tasks } from "./stream-tasks.ts"
-import { changedInput, wireQuestion, wireTool, wireToolName, type ToolNaming, type WireQuestion } from "./stream-tools.ts"
+import { callKey, changedInput, innerCall, withChanges, wireQuestion, wireTool, wireToolName, type ToolNaming, type WireQuestion } from "./stream-tools.ts"
 import { Partials } from "./stream-partial.ts"
 import type { HostOptions, HostSession, HostView, LimitCaps, TurnInput, TurnOutcome } from "./types.ts"
 import { answerText } from "../agent/answer.ts"
@@ -825,7 +825,7 @@ export class Driver {
     if (signal?.aborted) return "reject"
     const input = part && "input" in part.state ? part.state.input : undefined
     const call = part ? wireTool(part.tool, input, this.naming) : callOf(request)
-    if (part && this.allowed.delete(`${part.tool} ${JSON.stringify(input)}`)) return "once"
+    if (part && this.allowed.delete(callKey(part.tool, input))) return "once"
     if (this.ruled(request)) return "once"
     const suggestions = permissionSuggestions(request, call.name)
     const reason = [...new Set(request.reasons ?? [])].join(" ")
@@ -850,13 +850,15 @@ export class Driver {
       if (!comment) return "reject"
       throw new PermissionDeniedError(request.permission, target, undefined, { comment })
     }
-    const changed = changedInput(call.input, asRecord(response["updatedInput"]))
+    const tool = part ? innerCall(part.tool, input).tool : "", changed = changedInput(call.input, asRecord(response["updatedInput"]), tool)
     if (changed) {
+      // A patch has no such fields. The model makes the change its own way, and is asked about it
+      if (tool === "apply_patch") throw denied(request, `Permission denied for this input: the user changed the call. Nothing ran. Make this change instead: ${JSON.stringify({ ...call.input, ...changed })}`)
       // The tool holds the input it was called with. Running that one would do what the user
       // has just corrected, so the model sends the call again, and then it isn't asked about.
       // A question from outside any call, about a path, is asked again for the new one
-      const next = part ? { ...asRecord(input), ...changed } : changed
-      if (part) this.allowed.add(`${part.tool} ${JSON.stringify(next)}`)
+      const next = part ? withChanges(part.tool, asRecord(input), changed) : changed
+      if (part) this.allowed.add(callKey(part.tool, next))
       throw denied(request, `Permission denied for this input: the user changed the call. Nothing ran. ${part ? "Send it again with exactly this input" : "Use this instead"}: ${JSON.stringify(next)}`)
     }
     // A mode picked along with a plan holds before the plan is carried out, or the first
