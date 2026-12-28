@@ -132,7 +132,7 @@ A `Bash` rule is compared with each command of the line, also in loops, in `$(�
 
 `permission` is the mode to start in. Keep `"permissionModes": 2` next to it: without it, alfa reads `"default"` as versions before 0.20 meant it, which is `acceptEdits`, and says so.
 
-This is judgment, not isolation: what alfa runs has your account's access, and the check can be wrong. An experimental sandbox for shell commands can be turned on in `/settings` → OS sandbox. With it, commands write only to the workspace, a temporary folder and what you granted; files that usually hold secrets are hidden, and git's configuration and hooks and `.alfa` are read-only. It doesn't limit the network. It needs macOS, or Linux with bubblewrap (`bwrap`); on Windows it works inside WSL. While it is on and can't work, shell commands are refused.
+This is judgment, not isolation: what alfa runs has your account's access, and the check can be wrong. An experimental sandbox for shell commands can be turned on in `/settings` → OS sandbox. With it, commands write only to the workspace, a temporary folder and what you granted; `.env` files, private keys and the usual places of credentials are hidden, and git's configuration and hooks and `.alfa` are read-only. It doesn't limit the network. It needs macOS, or Linux with bubblewrap (`bwrap`); on Windows it works inside WSL. While it is on and can't work, shell commands are refused.
 
 ## Scripts and other programs
 

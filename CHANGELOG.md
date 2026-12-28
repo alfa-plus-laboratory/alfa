@@ -83,9 +83,9 @@ Permissions
   settings can keep it, after a warning. `--permission dontAsk` refuses what would have asked.
 - "Always allow" saves the command as it stands, and the card shows exactly what it saves. Only
   a few everyday ones, such as `npm test`, `pytest`, `cargo build`, `git commit` and
-  `make lint`, are saved with whatever follows them. There is none for commands that delete,
-  publish or change servers. An approval counts in the workspace only, and wider ones saved by
-  an older version are asked for again.
+  `make lint`, are saved with whatever follows them. There is none for pushing, publishing,
+  throwing uncommitted work away or changing servers. An approval counts in the workspace
+  only, and wider ones saved by an older version are asked for again.
 - Leaving `auto` no longer stops the running turn, subagents and background commands. The new
   mode holds from the next call on.
 - The plan stays in the transcript, and instead of a yes or no you can type what should

@@ -254,10 +254,16 @@ and Enter does not send it meanwhile.
 as it stands: with another word in it, it asks again. Only a few everyday ones are stored with
 whatever follows them: `npm test` and `npm run <name>` (also with `pnpm`, `yarn` and `bun`),
 `pytest`, `go test`, `cargo test`, `build`, `check` and `clippy`, `git add`, `git commit` and
-`make <target>`. An option that runs another program or takes the command out of the workspace
-asks again there too. Neither is offered for commands that delete, publish or reach machines,
-for redirects and `$(…)`, and for a line that leaves the workspace. What is stored counts for a
-command that stands by itself or in a row, not inside a loop, a condition or a group.
+`make <target>`, but no name with deploy, publish or release in it. There too it asks again for
+an option that runs another program, for a path outside the workspace, for an option in front
+of the `--` of npm, and for a second target of make.
+
+Neither is offered for `git push`, publishing (`npm publish`, `docker push`,
+`gh release create` and their like), throwing uncommitted work away (`git reset --hard`,
+`git checkout .`, `git clean -f`, `git stash clear`), `terraform apply`, `kubectl apply` and
+`delete`, `helm upgrade` and their like, for redirects, `$(…)`, loops, conditions and groups, in
+a folder outside the workspace, and where the line names a protected file or one with secrets.
+What is stored counts for a command that stands by itself or in a row.
 
 A command that only looks runs without a question if it is plain: `git status`, `rg name src`,
 `ls | head`. With loops, variables, substitutions, or options alfa doesn't know, it asks, and
@@ -317,7 +323,10 @@ is plain in every part:
   options that only look, formats and sort orders of everyday fields included.
 
 A line that would show a file which may hold secrets, or one that a `Read` rule is about, is not
-plain, also where it only searches the folder or git prints a patch of the file.
+plain, also where it only searches the folder or git prints a patch of the file. Names, sizes
+and times, as from `ls`, `stat` and `find`, are plain. In `.git`, `node_modules` and
+`site-packages` a search from above looks for files of your rules, not for secrets. A file
+outside the workspace is asked about by itself, as with the file tools.
 
 Everything else goes the way of the mode: loops, conditions, variables, `$(…)`, comments,
 `xargs`, `awk`, `find -exec`, an option nobody has listed. That is most often harmless, and
@@ -328,7 +337,8 @@ command or tool does the same.
 Such a line gets a small environment without your keys, and git looks without your own git
 settings. Git is not plain in a linked worktree, in a repository inside the workspace, with
 a split index, and where the repository's config names a program, as `git lfs install
---local` does: there it asks, and the first message to the model has no list of changed files.
+--local` does, or has a setting alfa doesn't know: there it asks, and the first message to the
+model has no list of changed files.
 
 alfa starts git, ripgrep and bubblewrap only from outside the workspace, also if a folder of
 the project comes first in your `PATH`.
@@ -358,6 +368,7 @@ border against that is the sandbox and the rights of your account.
 
 - Covered are commands joined by `&&`, `||`, `;`, `|` or a new line, those in loops,
   conditions, groups and `$(…)`, and the text behind `sh -c`, `bash -c`, `zsh -c` and `eval`.
+  Where alfa can't follow the syntax, it goes on with the next command of the line.
 - `sudo`, `env`, `nohup`, `nice`, `timeout`, `time`, `stdbuf`, `command`, `exec`, `xargs` with
   their options and variables set in front (`CI=1 …`) are skipped. Quotes, extra blanks and the
   folder of the program make no difference: `/usr/bin/git` is `git`.
@@ -373,8 +384,9 @@ border against that is the sandbox and the rights of your account.
   only look, and a file it writes with `>` is an edit. It doesn't count in a loop, a condition
   or a group.
 
-**Files.** `Read` and `Edit` hold in full for alfa's own tools, notes and `@` included, and a link
-counts as the file it leads to. In a shell line they cover
+**Files.** `Read` and `Edit` hold in full for alfa's own tools, for `@`, and for the
+instructions, skills and notes that alfa loads by itself; a link counts as the file it leads to.
+`grep` and `glob` leave out the files of a deny or ask and say so. In a shell line they cover
 
 - redirections: `< x`, `> x`, `>> x`;
 - for `Read` the files named behind `cat`, `head`, `tail`, `less`, `more`, `nl`, `tac`, `wc`,
