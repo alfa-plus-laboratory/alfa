@@ -1,5 +1,5 @@
 /** The translation between what alfa stores and what a host reads, without a process */
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { EventEmitter } from "node:events"
 import type { UIEvent } from "../src/agent/events.ts"
 import { inputLines } from "../src/host/input.ts"
@@ -236,18 +236,21 @@ describe("progress of an answer", () => {
   const message = { id: "m", sessionID: "s", role: "assistant", parentID: "u", providerID: "p", modelID: "x", cost: 0, timeCreated: 1 } as const
   const text = (content: string): TextPart => ({ ...base, id: "t", type: "text", text: content })
   const thought = (content: string): ReasoningPart => ({ ...base, id: "r", type: "reasoning", text: content })
-  const run = async (events: Array<UIEvent | number>, everyMs = 0): Promise<Line[]> => {
+  // On a clock of its own: on a busy machine 60 ms of real sleep can take 80
+  beforeEach(() => { jest.useFakeTimers() })
+  afterEach(() => { jest.useRealTimers() })
+  const run = (events: Array<UIEvent | number>, everyMs = 0): Line[] => {
     const lines: Line[] = [], partials = new Partials((line) => lines.push(line), naming, everyMs)
     for (const event of events) {
-      if (typeof event === "number") await Bun.sleep(event)
+      if (typeof event === "number") jest.advanceTimersByTime(event)
       else partials.handle(event)
     }
     return lines
   }
 
-  test("reading, thinking, writing, and the target of a call before its arguments are complete", async () => {
+  test("reading, thinking, writing, and the target of a call before its arguments are complete", () => {
     const pending = call("write", { status: "pending" }, "w")
-    const lines = await run([
+    const lines = run([
       { type: "message.start", message }, { type: "prefill", message, processed: 100, total: 2_000, cached: 50 },
       { type: "part.delta", part: thought("hmm"), delta: "hmm" }, { type: "part.end", part: thought("hmm") },
       { type: "part.delta", part: text("Hello"), delta: "Hello" }, { type: "part.end", part: text("Hello") },
@@ -265,8 +268,8 @@ describe("progress of an answer", () => {
     expect(lines[4]!["estimated_tokens"]).toBeGreaterThan(1_000)
   })
 
-  test("at most one line per interval, the newest, and none about a block that is finished", async () => {
-    const lines = await run([
+  test("at most one line per interval, the newest, and none about a block that is finished", () => {
+    const lines = run([
       { type: "message.start", message },
       ...["a", "ab", "abc", "abcd"].map((content): UIEvent => ({ type: "part.delta", part: text(content), delta: "" })), 60,
       { type: "part.delta", part: text("abcde"), delta: "" }, { type: "part.end", part: text("abcde") }, 60,
@@ -274,8 +277,8 @@ describe("progress of an answer", () => {
     expect(lines.map((line) => line["text"])).toEqual(["a", "abcd"])
   })
 
-  test("nothing more comes of a reply that broke off, and the next try counts from zero", async () => {
-    const lines = await run([
+  test("nothing more comes of a reply that broke off, and the next try counts from zero", () => {
+    const lines = run([
       { type: "message.start", message }, { type: "part.delta", part: text("x".repeat(400)), delta: "" },
       { type: "part.delta", part: text("x".repeat(800)), delta: "" }, { type: "message.restart", message }, 60,
       { type: "part.delta", part: text("Hi"), delta: "" }, 60,
@@ -283,8 +286,8 @@ describe("progress of an answer", () => {
     expect(lines.map((line) => [(line["text"] as string).length, line["estimated_tokens"]])).toEqual([[400, expect.any(Number)], [2, 1]])
   })
 
-  test("of a long text only its end goes out", async () => {
-    const [line] = await run([{ type: "part.delta", part: text(`${"x".repeat(10_000)}END`), delta: "" }])
+  test("of a long text only its end goes out", () => {
+    const [line] = run([{ type: "part.delta", part: text(`${"x".repeat(10_000)}END`), delta: "" }])
     expect(line!["text"]).toHaveLength(4_096)
     expect(line!["text"]).toEndWith("END")
   })
