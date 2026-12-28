@@ -85,8 +85,10 @@ export const INDIRECT_EXEC: ReadonlySet<string> = new Set([
   ".",
 ])
 
-/** Ones that start a subshell to run an arbitrary string. */
-export const SHELL_RUNNERS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
+/** Is it a shell, which runs whatever text it is given? `bash-5.2` and `ksh93` are too */
+export function isShell(name: string): boolean {
+  return /^(?:r?bash|sh|d?ash|r?zsh|(?:[lmr]|pd|o)?ksh|yash|posh|fish|t?csh|pwsh|powershell)(?:-?\d[\d.]*)?$/.test(name)
+}
 
 /** Network egress — can pull things in as well as send things out. */
 const NETWORK: ReadonlySet<string> = new Set(["curl", "wget", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "rsync", "telnet"])
@@ -237,18 +239,18 @@ function nameReasons(command: ShellCommand): { reasons: Reason[]; indirect: bool
   /** A file of the project, named as it can only be named */
   const own = (word: Word | undefined) => word !== undefined && isPlain(word) && /^[\w.]/.test(word.text) && !word.text.split("/").includes("..")
   if (first.includes("/")) {
-    const indirect = SHELL_RUNNERS.has(baseName(first)) || INDIRECT_EXEC.has(baseName(first))
+    const indirect = isShell(baseName(first)) || INDIRECT_EXEC.has(baseName(first))
     // `./gradlew test`, `.venv/bin/pytest`
     if (indirect || !own(name)) because(`invoked by path rather than by name: ${first}`)
     return { reasons, indirect }
   }
   // `bash scripts/test.sh` is what `./scripts/test.sh` is
-  if (SHELL_RUNNERS.has(first) && own(rest[0])) return { reasons, indirect: false }
+  if (isShell(first) && own(rest[0])) return { reasons, indirect: false }
   // Every other command of a Python project begins with it
   if ((first === "source" || first === ".") && rest.length === 1 && isPlain(rest[0]!) && /^[\w./-]*\/bin\/activate$/.test(rest[0]!.text)) return { reasons, indirect: false }
-  const indirect = INDIRECT_EXEC.has(first) || SHELL_RUNNERS.has(first)
+  const indirect = INDIRECT_EXEC.has(first) || isShell(first)
   if (INDIRECT_EXEC.has(first)) because(`elevates privileges or runs something indirectly: ${first}`)
-  if (SHELL_RUNNERS.has(first)) because(`invokes a shell directly: ${first}`)
+  if (isShell(first)) because(`invokes a shell directly: ${first}`)
   if (NETWORK.has(first)) because(`reaches the network: ${first}`)
   const tokens = rest.map((word) => word.text)
   if (first === "git" && tokens[0] === "push") because("pushes to a remote")

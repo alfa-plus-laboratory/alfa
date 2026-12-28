@@ -8,10 +8,11 @@
 import type { Answer, AskInput, PlanDecision, Question, ToolContext } from "./types.ts"
 
 /** What belongs to one call. The host hands in the functions that need the call id, and gets it filled in */
-type PerCall = "messageID" | "callID" | "abortSignal" | "ask" | "inquire" | "exitPlan" | "onProgress" | "metadata"
+type PerCall = "messageID" | "callID" | "abortSignal" | "ask" | "askRules" | "inquire" | "exitPlan" | "onProgress" | "metadata"
 
 export interface ToolContextDeps extends Omit<ToolContext, PerCall> {
   ask(input: AskInput): Promise<void>
+  askRules?(input: AskInput): Promise<void>
   /** Not wired = no UI on this path, see tool/ask.ts */
   inquire?(question: Question): Promise<Answer>
   /** The call is named so the question lands on its card */
@@ -25,7 +26,7 @@ export interface ToolContextDeps extends Omit<ToolContext, PerCall> {
  * UI matches a question or an output to its card (see AskInput.callID in types.ts).
  */
 export function createToolContext(
-  { ask, inquire, exitPlan, onProgress, onMetadata, ...rest }: ToolContextDeps,
+  { ask, askRules, inquire, exitPlan, onProgress, onMetadata, ...rest }: ToolContextDeps,
   call: { messageID: string; callID: string; abortSignal: AbortSignal },
 ): ToolContext {
   const { callID } = call
@@ -33,6 +34,7 @@ export function createToolContext(
     ...rest,
     ...call,
     ask: (input) => ask({ ...input, callID }),
+    ...(askRules ? { askRules: (input: AskInput) => askRules({ ...input, callID }) } : {}),
     onProgress: (text) => onProgress(callID, text),
     metadata: (patch) => onMetadata(callID, patch),
     ...(inquire ? { inquire: (question: Question) => inquire({ ...question, callID }) } : {}),

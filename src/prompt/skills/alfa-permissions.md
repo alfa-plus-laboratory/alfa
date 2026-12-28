@@ -38,7 +38,9 @@ A command only looks when that is plain to see: simple commands joined by `|`, `
 } }
 ```
 
-A path that starts with `//` is absolute, `~/` is the home directory, and any other path belongs to the workspace; the patterns are those of .gitignore. `Edit` covers every tool that writes, and what a shell command visibly writes. An MCP tool is named like `mcp__github__create_issue` or `mcp__github__*`. Deny is stronger than ask, and ask is stronger than allow. The rules hold in every mode, `bypass` included, and `/permission` lists them. A name that no tool has stops the start.
+A path that starts with `//` is absolute, `~/` is the home directory, and any other path belongs to the workspace; the patterns are those of .gitignore. `Edit` covers every tool that writes, and what a shell command visibly writes; `Read` covers what `git show` prints, too. An MCP tool is named like `mcp__github__create_issue` or `mcp__github__*`, a site like `WebFetch(domain:docs.example.com)`. Deny is stronger than ask, and ask is stronger than allow. The rules hold in every mode, `bypass` included, and `/permission` lists them.
+
+A `Bash` rule is about one command, without `&&`, `|` or `>`. It finds it anywhere in a line, also with options between its words or behind `sudo`. A formatter that would go over a denied file asks. What a script does is not covered. A rule that could never apply stops the start, and the message says how to write it.
 
 Without a rule of the user:
 

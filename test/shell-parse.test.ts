@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { parseShell, type ShellCommand } from "../src/tool/bash/parse.ts"
-import { INDIRECT_EXEC, scan } from "../src/tool/bash/scan.ts"
+import { INDIRECT_EXEC, isShell, scan } from "../src/tool/bash/scan.ts"
 import { corpus, runInBash, runInZsh } from "./helpers/shell-corpus.ts"
 
 /** Could these words have become these arguments? A word that isn't literal can be none or many */
@@ -109,6 +109,22 @@ test("the text and the pieces of what is read are the words bash would pass", ()
   expect(words(`echo 'a b' "c d" e\\ f $'g\\x41'`)).toEqual([["echo", "a b", "c d", "e f", "gA"]])
   expect(words("A=1 npm test > out 2>&1")).toEqual([["npm", "test"]])
   expect(parseShell("A=1 npm test > out 2>&1").commands[0]).toMatchObject({ raw: "A=1 npm test > out 2>&1", redirects: [{ op: ">", target: { text: "out" } }, { op: ">&" }] })
+})
+
+test("the sign behind a command, the descriptor of a redirect, and what a here-document gives it to read", () => {
+  const read = (text: string) => parseShell(text).commands
+  expect(read("a && b || c | d; e & f\ng $(h; i)").map((each) => [each.words[0]!.text, each.then])).toEqual([["a", "&&"], ["b", "||"], ["c", "|"], ["d", ";"], ["e", "&"], ["f", "\n"], ["g", undefined], ["h", ";"], ["i", undefined]])
+  expect(read("a 2> x 3< y > z")[0]!.redirects.map((each) => each.fd)).toEqual(["2", "3", undefined])
+  const body = (text: string) => read(text)[0]!.redirects[0]!.body
+  expect(body("sh <<E\nrm x\nls\nE")).toBe("rm x\nls")
+  expect(body("sh <<-'E'\n\trm $x\n\tE")).toBe("rm $x")
+  // The shell puts something in its place, so this isn't what the command reads
+  for (const text of ["$x", "`x`", "$(x)", "a\\$b"]) expect([text, body(`sh <<E\n${text}\nE`)]).toEqual([text, undefined])
+})
+
+test("a shell is one under each of its names, and with its version", () => {
+  for (const name of ["sh", "bash", "rbash", "bash5", "bash-5.2", "zsh", "zsh-5.9", "dash", "ash", "ksh93", "mksh", "fish", "tcsh", "pwsh"]) expect([name, isShell(name)]).toEqual([name, true])
+  for (const name of ["shfmt", "ssh", "bashate", "fisher", "hash", "sha256sum", "crash"]) expect([name, isShell(name)]).toEqual([name, false])
 })
 
 test("what can't be read is said to be so, never guessed", () => {

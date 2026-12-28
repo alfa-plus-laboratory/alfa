@@ -60,8 +60,8 @@ describe("persisting to disk", () => {
   // What 0.19 stored for `python3 -c …`, `node x.js`, `rm x` and the like
   test("★ records of 0.19 for a whole interpreter, or for deleting and deploying, are dropped", () => {
     const path = scratch()
-    const broad = ["python3 *", "node *", "npx *", "perl *", "ruby *", "php *", "bash *", "sh *", "uv *", "sudo *", "make *", "rm *", "git push *", "terraform apply *", "kubectl delete *", "npm publish *", "docker *", "docker run *", "deno eval *", "find *", "sed *", "ssh *"]
-    const fine = ["npx tsc *", "python3 script.py *", "npm test *", "git commit *", "cargo test *", "tsc *", "docker build *", "cp *"]
+    const broad = ["python3 *", "node *", "npx *", "perl *", "ruby *", "php *", "bash *", "sh *", "uv *", "sudo *", "make *", "rm *", "git push *", "terraform apply *", "kubectl delete *", "npm publish *", "docker *", "docker run *", "deno eval *", "find *", "sed *", "ssh *", "python3.12 *", "nodejs *", "mise *", "npx cross-env *", "dotenv *", "docker-compose *", "deno run *", "elixir *"]
+    const fine = ["npx tsc *", "python3 script.py *", "npm test *", "git commit *", "cargo test *", "tsc *", "docker build *", "cp *", "python3.12 -m pytest *", "mise run test", "npx cross-env A=1 jest"]
     writeFileSync(path, JSON.stringify({ version: 1, workspaces: { "/repo": [...broad, ...fine].map((pattern) => ({ permission: "bash", pattern, time: 1 })) } }))
     expect(loadApprovals("/repo", path).map((one) => one.pattern)).toEqual(fine)
   })
@@ -143,6 +143,15 @@ describe("the gate side", () => {
     next.gate.restoreApproved(toRuleset(first.saved.map((r) => ({ ...r, time: 0 }))))
     await next.gate.ask({ permission: "bash", patterns: ["npm run build --force"] })
     expect(next.asks()).toBe(0)
+  })
+
+  test("★ a wide rule is no yes to a program that runs another one, or to code on the line", async () => {
+    const { gate, asks } = makeGate("once")
+    gate.restoreApproved(["mise *", "cross-env *", "python3.12 *", "go test *", "mise run lint"].map((pattern) => ({ permission: "bash", pattern, action: "allow" as const })))
+    for (const [command, asked] of [["go test ./...", 0], ["mise run lint", 0], ["mise run lint --fix", 1], ["mise exec -- node x.js", 2], ["cross-env A=1 node x.js", 3], ["python3.12 -c 1", 4], ["go test -exec ./x ./...", 5]] as const) {
+      await gate.ask({ permission: "bash", patterns: [command] })
+      expect([command, asks()]).toEqual([command, asked])
+    }
   })
 
   test("restoreApproved rejects deny — saved data can't overturn the gate's verdict", () => {

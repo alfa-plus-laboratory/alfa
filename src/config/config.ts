@@ -504,6 +504,8 @@ export function loadConfig(path = configPath()): Config {
     if (typeof rules === "string") throw new Error(`${path}: "permissions" ${rules}.`)
     config.permissions = rules
   }
+  const misplaced = misplacedRules(source)
+  if (misplaced) throw new Error(`${path}: ${misplaced}`)
 
   if (source["check"] !== undefined) {
     const check = source["check"]
@@ -518,6 +520,18 @@ export function loadConfig(path = configPath()): Config {
   }
 
   return config
+}
+
+/**
+ * An unknown key does nothing, which is right for one of a newer version. ★ Not for rules
+ * under a wrong name: whoever wrote `permisions` or put `deny` at the top believes they hold.
+ */
+function misplacedRules(source: Record<string, unknown>): string | undefined {
+  for (const [key, value] of Object.entries(source)) {
+    if (/^(?:allow|ask|deny)$/i.test(key) && Array.isArray(value)) return `"${key}" belongs into "permissions": { "${key.toLowerCase()}": [ … ] }`
+    if (key !== "permissions" && value !== null && typeof value === "object" && !Array.isArray(value) && ["allow", "ask", "deny"].some((one) => Array.isArray((value as Record<string, unknown>)[one]))) return `"${key}" is not a setting. The one with "allow", "ask" and "deny" is called "permissions"`
+  }
+  return undefined
 }
 
 function parseLanguage(path: string, value: unknown): LanguageConfig {
@@ -713,7 +727,11 @@ function parseLimit(value: unknown, where: string): ModelLimit {
 }
 
 export function saveConfig(config: Config, path = configPath()): void {
-  saveJSON({ ...config, permissionModes: MODES_AS_OF }, path)
+  // ★ `alfa host configure` saves a model, and nobody reads what it says. Written with the mark
+  //   the "default" of a hand-written file would be `acceptEdits` for good, without the line that
+  //   tells its author about it. Only a start in the terminal does that, see renewPermissionMode
+  if (config.permission === "acceptEdits" && hasOldDefault(path)) saveJSON({ ...config, permission: "default" }, path)
+  else saveJSON({ ...config, permissionModes: MODES_AS_OF }, path)
 }
 
 function saveJSON(value: unknown, path: string): void {

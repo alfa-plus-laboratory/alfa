@@ -87,7 +87,7 @@ export const LOOKING: Record<string, Known> = {
   date: { operands: "text", flags: "uR", long: "utc iso-8601?" },
 }
 
-const DIFF = "stat? numstat shortstat dirstat? summary name-only name-status patch no-patch color? no-color word-diff? minimal patience histogram ignore-space-at-eol ignore-space-change ignore-all-space ignore-blank-lines function-context unified? find-renames? no-renames diff-filter= abbrev? exit-code quiet check relative? no-ext-diff no-textconv compact-summary cached staged merge-base"
+const DIFF = "stat? numstat shortstat dirstat? summary name-only name-status patch no-patch color? no-color word-diff? minimal patience histogram ignore-space-at-eol ignore-space-change ignore-all-space ignore-blank-lines function-context unified? find-renames? no-renames diff-filter= abbrev? quiet no-ext-diff no-textconv compact-summary cached staged merge-base"
 const LOG = `${DIFF} oneline graph decorate? no-decorate all branches? tags? remotes? author= committer= grep= since= after= until= before= max-count= skip= merges no-merges first-parent date= pretty? format? abbrev-commit follow topo-order reverse left-right cherry-pick`
 const DIFF_FLAGS = "psuRrtwWzbM", LOG_FLAGS = `${DIFF_FLAGS}im`, DIFF_ATTACHED = /^-(?:M\d+%?|U\d+)$/
 
@@ -102,7 +102,11 @@ const FIELDS = "refname|objectname|HEAD|upstream|subject|(?:author|committer)(?:
 const REF_FORMAT = new RegExp(`^(?:[^%]|%%|%[\\da-f]{2}|%\\((?:${FIELDS})(?::[^()]*)?\\))*$`)
 const REF_SORT = /^-?(?:v(?:ersion)?:)?(?:refname|(?:author|committer|creator)date)$/
 
-/** ★ And no others: what reads a language of its own, runs hooks or asks a server isn't among them */
+/**
+ * ★ And no others: what reads a language of its own, runs hooks or asks a server isn't among
+ * them. `--check` prints lines of files, `--exit-code` and `--relative` make git tell less about
+ * what it shows (GitOfLine.patch), so they aren't either.
+ */
 export const GIT_LOOKING: Record<string, Known> = {
   // Not -v: it shows what is staged
   status: { operands: "names", flags: "sbu", attached: /^-u(?:no|all|normal)$/, long: "short branch porcelain? long untracked-files? ignored? show-stash ahead-behind no-ahead-behind" },
@@ -114,6 +118,11 @@ export const GIT_LOOKING: Record<string, Known> = {
   "rev-parse": { operands: "names", flags: "q", long: "show-toplevel abbrev-ref? short? verify quiet git-dir absolute-git-dir git-common-dir is-inside-work-tree show-prefix show-cdup symbolic-full-name" },
   "ls-files": { operands: "names", flags: "cdmosktz", long: "cached deleted modified others ignored stage unmerged killed exclude-standard error-unmatch full-name" },
   blame: { operands: "files", flags: "bcfhlnpstewkMC", values: "L", attached: /^-[MC]\d+$/, long: "porcelain show-name show-number show-email date= since= abbrev? first-parent" },
+}
+/** Not in there, because it goes through all files. For who asks which ones it opens, and what an approval of it covers */
+export const GIT_GREP: Known = {
+  operands: "pattern", flags: "ivwEFGPnhHlLcWpaIqzor", values: "ABCme", count: true,
+  long: "ignore-case invert-match word-regexp extended-regexp basic-regexp fixed-strings perl-regexp line-number column files-with-matches name-only files-without-match count only-matching show-function function-context heading break color? no-color text quiet recursive no-recursive max-depth= max-count= after-context= before-context= context= threads= and or not all-match cached untracked full-name",
 }
 
 /** Asking for the version runs nothing, unless a file of the project says which version it has to be. Not go: it counts its calls in a file of its own */
@@ -135,6 +144,24 @@ export interface ReadOptions {
   operands: number[]
   /** And the values that are words of their own behind the first of those: BSD and musl read no options there, only names */
   late: number[]
+}
+
+/** The values of an option, however they are attached: `-o x`, `-ox`, `-so x`, `--output=x`, `--outp x`. A word keeps what else is known about it */
+export function valuesOf<T extends { text: string }>(words: readonly T[], letter: string, long: string): T[] {
+  return words.flatMap((word, at) => {
+    const { text } = word, next = words[at + 1]
+    let own: string | undefined
+    if (text.startsWith("--")) {
+      const cut = text.indexOf("="), name = cut < 0 ? text : text.slice(0, cut)
+      if (name.length < 4 || !`--${long}`.startsWith(name)) return []
+      if (cut >= 0) own = text.slice(cut + 1)
+    } else {
+      const from = letter && text.startsWith("-") ? text.indexOf(letter) : -1
+      if (from <= 0) return []
+      own = text.slice(from + 1) || undefined
+    }
+    return own !== undefined ? [{ ...word, text: own }] : next ? [next] : []
+  }).filter(({ text }) => text !== "")
 }
 
 type Kind = "=" | "?" | ""

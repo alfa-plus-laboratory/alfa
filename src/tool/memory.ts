@@ -26,12 +26,15 @@
  * next step is to fine-tune the note it just wrote with edit, it doesn't get blocked by
  * its own gate.
  */
-import { readdirSync, rmSync, writeFileSync } from "node:fs"
+import { lstatSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { ensureDirSync } from "../fs/dir.ts"
-import { dirname, join } from "node:path"
+import { dirname, join, relative } from "node:path"
 import { z } from "zod"
+import { canonicalPath } from "../fs/guard.ts"
 import { noteRead, stampOf } from "../fs/freshness.ts"
+import { isProtectedPath } from "../permission/auto/protected.ts"
 import { leadsAway } from "../permission/auto/secrets.ts"
+import { workspacePattern } from "../permission/pattern.ts"
 import { discoverMemories, MAX_MEMOS, MAX_MEMO_BYTES, MEMORY_DIR } from "../prompt/memory.ts"
 import type { ToolDef } from "./types.ts"
 
@@ -90,6 +93,12 @@ export const MemoryTool: ToolDef<Args> = {
     const name = slug(args.name)
     const path = join(dir, `${name}.md`)
     if (leadsAway(path, ctx.root)) throw new Error(`${MEMORY_DIR}/${name}.md leads to a file outside this project. Notes are not kept there; tell the user.`)
+    // Nobody is asked about a note, so it can't be a way to a hook or to a source file
+    const real = canonicalPath(dir), home = canonicalPath(ctx.root)
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() || (real !== join(home, MEMORY_DIR) && isProtectedPath(relative(home, real), home))) {
+      throw new Error(`${MEMORY_DIR}/${name}.md is a link to another file. Notes are not kept there; tell the user.`)
+    }
+    await ctx.askRules?.({ permission: "edit", patterns: [workspacePattern(path, ctx.root)], metadata: { filePath: path } })
 
     if (args.action === "delete") {
       if (!stampOf(path)) {

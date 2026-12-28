@@ -18,7 +18,7 @@
 import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path"
-import { onlyLooks } from "../env/git.ts"
+import { GitOfLine } from "../env/git.ts"
 import { isPlaceholder } from "../env/installed.ts"
 import { firstBytes } from "../fs/binary.ts"
 import { canonicalPath, within } from "../fs/guard.ts"
@@ -26,6 +26,7 @@ import { isProtectedPath } from "./auto/protected.ts"
 import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
 import { expand, filesBelow, follow, isDevice, isFolder, leavesOut, MANY, ofTheSystem } from "./files.ts"
 import { FIND_WITH_VALUE, FIND_WORDS, GIT_LOOKING, LOOKING, PINS_VERSION, readOptions, VERSION_OF, type Known, type ReadOptions } from "./options.ts"
+import { printsContents } from "./touches.ts"
 
 /** `edits` = nothing but looking, and making, copying or moving files in the workspace */
 export type Harmless = "looks" | "edits"
@@ -47,12 +48,12 @@ export interface Judgement {
 class NotQuiet extends Error {}
 function no(why: string): never { throw new NotQuiet(why) }
 
-export function judge(line: string, workdir: string, root: string): Judgement {
+export function judge(line: string, workdir: string, root: string, repo = new GitOfLine(root)): Judgement {
   const judged: Judgement = { commands: [], outside: [], secrets: [] }
   const whyNot = (error: unknown) => (error instanceof NotQuiet ? error.message : "alfa can't read it")
   let commands: Simple[]
   try { commands = split(line, workdir) } catch (error) { return { ...judged, why: whyNot(error) } }
-  const reader = new Judge(workdir, root)
+  const reader = new Judge(workdir, root, repo)
   let lost = false
   for (const [at, command] of commands.entries()) {
     try { judged.commands.push(lost ? undefined : reader.command(command, at)) } catch (error) {
@@ -179,7 +180,7 @@ class Judge {
   /** ★ What was found out about files holds until the first change in the line. Behind one only plain names count */
   private readonly changed: string[] = []
 
-  constructor(workdir: string, private readonly root: string) {
+  constructor(workdir: string, private readonly root: string, private readonly repo: GitOfLine) {
     this.home = canonicalPath(root)
     this.dir = workdir
   }
@@ -367,7 +368,14 @@ class Judge {
       const path = text.slice(text.indexOf(":") + 1)
       if (isSecretPath(follow(dir, path), this.root)) no(`it would show ${path}, which may hold a secret`)
     }
-    if (!within(canonicalPath(dir), this.home) || !onlyLooks(dir, this.root)) no("git may start a program that this repository names, or the repository is not an ordinary one")
+    if (!within(canonicalPath(dir), this.home) || !this.repo.looks(dir)) no("git may start a program that this repository names, or the repository is not an ordinary one")
+    const texts = words.map((word) => word.text)
+    if (!printsContents(sub, texts)) return
+    // ★ `git show` and `git log -p` name no file, and show every one that the commits have. `cat .env` asks, so this does
+    const files = this.repo.patch(dir, sub, texts, read.operands) ?? []
+    if (typeof files === "string") no(files)
+    const secret = files.find((file) => hasSecretName(file) && isSecretPath(file, this.root, file))
+    if (secret) no(`it would show ${relative(this.home, secret)}, which may hold a secret`)
   }
 
   // ─────────────────────────────────────────── changes, which count as edits
@@ -391,7 +399,7 @@ class Judge {
   private copies(name: string, from: string, into: string): void {
     const stat = lstatSync(from)
     if (!stat.isFile() && !stat.isDirectory()) no(`${name} gets something that is no ordinary file`)
-    const below = stat.isFile() ? { files: [from], links: new Set() } : filesBelow(from)
+    const below = stat.isFile() ? { files: [from], links: new Set<string>() } : filesBelow(from)
     if (!below || below.files.length > MANY || below.links.size > 0) return no(`${name} gets a folder with links or too many files in it`)
     // Whether `into` is a folder may change until it runs, so both places have to be fine
     for (const path of [from, ...below.files]) {

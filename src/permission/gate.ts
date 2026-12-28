@@ -31,6 +31,7 @@ import { INTERNAL, SEARCH } from "./auto/fastpath.ts"
 import type { AutoDecider, AutoVerdict } from "./auto/index.ts"
 import type { Assessment } from "./auto/policy.ts"
 import { isProtectedPath } from "./auto/protected.ts"
+import { workspacePattern } from "./pattern.ts"
 import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
 import { DEFAULT_MODE, runsFreely, type PermissionMode } from "./mode.ts"
 import type { Harmless } from "./quiet.ts"
@@ -129,7 +130,7 @@ export class PermissionGate {
   ) {
     this.root = options.root ?? process.cwd()
     this.fixedRules = [...(options.rules ?? [])]
-    this.rules = this.visibility = new UserRules(this.fixedRules.flatMap(parseRules), this.root)
+    this.rules = this.visibility = new UserRules(this.fixedRules.flatMap((each) => parseRules(each, this.root)), this.root)
   }
 
   /**
@@ -137,7 +138,7 @@ export class PermissionGate {
    * way before. @throws Error naming the rule that can't be read; nothing changes then
    */
   setHostRules(rules: PermissionRules): void {
-    this.rules = new UserRules([...this.fixedRules, rules].flatMap(parseRules), this.root)
+    this.rules = new UserRules([...this.fixedRules, rules].flatMap((each) => parseRules(each, this.root)), this.root)
   }
 
   get permissionMode(): PermissionMode {
@@ -207,7 +208,7 @@ export class PermissionGate {
    */
   checkFile(path: string, mode: "read" | "write", owner?: string): "allow" | undefined {
     const verdict = this.rules.file(path, mode)
-    if (verdict?.action === "deny") throw deniedByRule(verdict)
+    if (verdict?.action === "deny") throw deniedByRule(verdict, this.root)
     if (this.mode === "plan" && mode === "write") throw deniedByPlan("edit", path, this.answers(owner))
     return verdict?.action === "allow" ? "allow" : undefined
   }
@@ -239,16 +240,27 @@ export class PermissionGate {
     return pending
   }
 
+  /**
+   * What the user's rules say about a further place that an approved call gets to: where a page
+   * redirects, which file a note is in. Only the rules, because the call itself was settled.
+   * @throws PermissionDeniedError for a deny, and for a no to an ask
+   */
+  async askRules(input: AskInput): Promise<void> {
+    const verdict = this.rules.decide(input)
+    if (verdict?.action === "deny") throw deniedByRule(verdict, this.root)
+    if (verdict?.action === "ask") await this.askUser(input, { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict, this.root)] }, false)
+  }
+
   /** @param queued Already running inside the queue. ⚠ Queueing again would wait on itself forever */
   private async decide(input: AskInput, queued: boolean): Promise<void> {
     if (input.signal?.aborted) throw cancelled(input, "Cancelled while waiting for permission")
-    const verdict = this.rules.decide(input, this.mode === "acceptEdits")
-    if (verdict?.action === "deny") throw deniedByRule(verdict)
+    const verdict = this.rules.decide(input, this.mode === "acceptEdits" || runsFreely(this.mode))
+    if (verdict?.action === "deny") throw deniedByRule(verdict, this.root)
     const allowed = verdict?.action === "allow"
     const inPlan = this.mode === "plan" ? this.inPlan(input, allowed) : undefined
     if (inPlan === "refuse") throw deniedByPlan(input.permission, input.patterns[0] ?? "", this.answerer(input), this.plainly(input))
     if (verdict?.action === "ask") {
-      await this.askUser(input, { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict)] }, queued)
+      await this.askUser(input, { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict, this.root)] }, queued, verdict.doubtful && mayTouch(verdict, this.root))
       return
     }
     // An allow for `git *` is no answer to `git $sub` while there is a deny for `git push *`
@@ -354,7 +366,14 @@ export class PermissionGate {
     return view.commands.filter((each) => !this.runs(each.harmless) &&
       // `npm test` was approved for this project, and elsewhere it is another program. Of what
       // `task *` or `make build *` covers, `task deploy` and `make build install` still ask
-      (each.away || !mayLast(approvalWords(each.command)) || !this.isApproved("bash", approvalText(each.command))))
+      (each.away || !mayLast(approvalWords(each.command)) || !this.isRemembered(each.command)))
+  }
+
+  /** ★ Where an "always" would store the whole command, only that one was approved, whatever a wider rule from before says: `tool *` was no yes to `tool -c 'rm x'` */
+  private isRemembered(command: ShellCommand): boolean {
+    const words = approvalWords(command), text = words.join(" ")
+    if (alwaysPattern(words).endsWith(" *")) return this.isApproved("bash", text)
+    return this.listApproved().some((rule) => rule.permission === "bash" && rule.pattern === text)
   }
 
   /** `cp x .git/hooks/pre-commit`, also through a link, `cp x ~/.bashrc`, `tar cf - .env`: a yes to `cp *` was given for other files */
@@ -518,7 +537,6 @@ function approvalWords(command: ShellCommand): string[] {
   const { assignments, words } = plainCommand(command)
   return [...assignments, ...words].map((word) => word.raw)
 }
-const approvalText = (command: ShellCommand): string => approvalWords(command).join(" ")
 
 /** Claude Code's thresholds; not configurable there either */
 const MAX_CONSECUTIVE_BLOCKS = 3
@@ -531,7 +549,13 @@ function scoreLine(a: Assessment): string {
   return `intent ${a.intent} · harm ${a.harm} · reach ${a.reach} · leak ${a.leak}`
 }
 
-function byRule({ rule }: RuleVerdict): string {
+/** The file a rule is about, as the model names it */
+const ruled = ({ permission, target }: RuleVerdict, root: string): string => brief(permission === "read" || permission === "edit" ? workspacePattern(target, canonicalPath(root)) : target)
+
+function byRule(verdict: RuleVerdict, root: string): string {
+  const { rule, doubtful, permission } = verdict, file = ruled(verdict, root)
+  if (doubtful && permission === "read") return uiText(`may show ${file}, which your rule is about: ${rule.text}`, `可能会显示 ${file}，它受你的规则约束：${rule.text}`, `${file} を表示する可能性があります。対象のルール：${rule.text}`)
+  if (doubtful) return uiText(`may change ${file}, which your rule is about: ${rule.text}`, `可能会改动 ${file}，它受你的规则约束：${rule.text}`, `${file} を変更する可能性があります。対象のルール：${rule.text}`)
   return uiText(`your rule asks for this: ${rule.text}`, `你的规则要求先询问：${rule.text}`, `あなたのルールにより確認します：${rule.text}`)
 }
 
@@ -539,10 +563,15 @@ function cancelled(input: AskInput, reason: string): PermissionDeniedError {
   return new PermissionDeniedError(input.permission, input.patterns[0] ?? "", reason)
 }
 
-function deniedByRule({ permission, target }: RuleVerdict): PermissionDeniedError {
+/** For the model, where nobody can answer */
+const mayTouch = (verdict: RuleVerdict, root: string): string => `It may ${verdict.permission === "read" ? "show" : "change"} ${ruled(verdict, root)}, and the user's rule ${verdict.rule.text} is about that file. Name the files or folders you mean, without this one.`
+
+function deniedByRule(verdict: RuleVerdict, root: string): PermissionDeniedError {
+  const { permission, target, rule, within: folder } = verdict
+  const instead = folder === undefined ? "" : permission === "read" ? ` To search the other files use ${callHint("grep")}, which leaves this one out.` : " For the other files, name them or their folders."
   return new PermissionDeniedError(permission, target,
-    `Permission denied by rule: ${permission} on "${brief(target)}" is set to deny. It did not run, and a second try gives the same result. ` +
-      "Do not get the same effect another way. Go on without it, and say what you wanted to do and why.")
+    `Permission denied by rule ${rule.text}: ${permission} on "${ruled(verdict, root)}" is set to deny${folder === undefined ? "" : ", and this call goes through the folder it is in"}. ` +
+      `It did not run, and a second try gives the same result. Do not get the same effect another way.${instead} Go on without it, and say what you wanted to do and why.`)
 }
 
 function deniedByPlan(permission: string, target: string, who: Answerer, instead?: string): PermissionDeniedError {

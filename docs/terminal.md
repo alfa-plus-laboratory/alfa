@@ -266,8 +266,10 @@ The original editor and cursor are restored after approval or cancellation.
 
 "Session" and "always" name every rule they store, for example `npm test *`. There is
 neither for commands that delete, publish or reach machines, for a line whose parts can't
-be told, or for one that leaves the workspace. What is stored counts for a command that
-stands by itself or in a row, not inside a loop, a condition or a group.
+be told, or for one that leaves the workspace. For a program that runs another one, such as
+`mise exec`, `cross-env`, `dotenv` or `nix develop`, and for code on the line (`python3 -c`,
+`go test -exec`) the rule is the whole command as it stood there. What is stored counts for
+a command that stands by itself or in a row, not inside a loop, a condition or a group.
 
 Shift-Tab goes through confirm, default, acceptEdits, plan and auto. The choice is kept
 for the next start, except `plan` and `bypass`. A switch ends nothing that runs, neither
@@ -315,7 +317,8 @@ is plain in every part:
   version of node, bun, deno, python, rustc and cargo unless a version manager answers for
   them, and `cd` into a folder of the workspace as the first step;
 - `git status`, `log`, `diff`, `show`, `blame`, `ls-files`, `rev-parse` and `branch` with
-  options that only look.
+  options that only look. Where one prints a patch, alfa asks git which files are in it, and
+  a file that may hold secrets makes it a question, as `cat .env` is.
 
 Everything else goes the way of the mode: loops, conditions, variables, `$(…)`, comments,
 `xargs`, `awk`, `find -exec`, an option nobody has listed. That is most often harmless, and
@@ -343,18 +346,49 @@ Your own rules are `permissions` in `config.json`:
 } }
 ```
 
-Deny is stronger than ask, and ask is stronger than allow. An allow counts for a command that
-stands by itself or in a row, not inside a loop, a condition or a group. `//` starts an absolute path, `~/`
-is the home directory, other paths belong to the workspace, with the patterns of .gitignore.
-`Edit` covers every tool that writes, and both `Edit` and `Read` cover what a shell command
-visibly touches. `Bash` rules find their command anywhere in the line: also in a loop or in
-`$(…)`, behind `sudo`, `env`, `timeout`, `xargs`, `find -exec`, `fd -x`, `npx`, `uv run`, `mise
-exec`, `conda run` and similar, in `sh -c`, `git rebase -x` and `git submodule foreach`. A
-variable set in the same line stands for its value. Where a rule could apply and the text
-doesn't show whether it does (`$X file`, `cat {a,b}`), alfa asks. What a program does by itself
-is not in the text: a script, a Makefile, `awk` or `docker exec`. The rules hold in every mode;
-`/permission` lists them. A rule that can't be read, or that names a tool there isn't, stops
-the start.
+Deny is stronger than ask, and ask is stronger than allow. The rules hold in every mode, and
+`/permission` lists them.
+
+**Commands.** A `Bash` rule is compared with one command at a time, word by word.
+
+- It finds its command anywhere in the line: in a loop or in `$(…)`, behind `sudo`, `env`,
+  `timeout`, `xargs`, `find -exec`, `fd -x`, `npx`, `npm exec`, `uv run`, `mise exec` and
+  similar, in `sh -c`, in what a shell reads from a pipe or a here-document, and in the texts
+  of `git rebase -x`, `git submodule foreach` and `git filter-branch`.
+- Options between the words don't matter: `Bash(docker compose down *)` is also
+  `docker compose -f x.yml down`, and `Bash(rm -rf *)` also `rm -r -f x`. Another way to say the
+  same is another command: `rm --recursive --force x` and `yarn deploy` for `npm run deploy` need
+  rules of their own.
+- `Bash(npm run deploy:*)` stands for `npm run deploy …` and for `npm run deploy:…`.
+- A variable set in the same line stands for its value. Where a rule could apply and the text
+  doesn't show whether it does (`$X file`, `cat {a,b}`), alfa asks.
+- An allow counts for a command that stands by itself or in a row, not inside a loop, a
+  condition or a group. A file that it writes with `>` is an edit: in `default` that asks,
+  unless an `Edit` rule allows the file.
+
+**Files.** `//` starts an absolute path, `~/` is the home directory, other paths belong to the
+workspace, with the patterns of .gitignore. `Edit` covers every tool that writes, notes of the
+`memory` tool included, and both `Edit` and `Read` cover what a shell command visibly touches.
+
+- `Read` covers what git shows of a file: `git log -p`, `git show`, `git diff`, `git blame`.
+- A search or a copy that takes a whole folder with such a file in it is refused, and the
+  refusal names the file. `grep -r x src`, `--exclude=.env`, or the `grep` tool, which leaves the
+  file out by itself, do the same work.
+- Where a program picks the files itself, as `prettier --write .`, `git checkout .` and
+  `git clean -fdx` do, alfa asks and names the file, also for a deny.
+- A link counts as the file it leads to, whether that is there yet or not.
+
+**Sites.** `WebFetch(domain:…)` is one host, `*.example.com` those below it. A redirect to a site
+is checked like the site. Commands have rules of their own, such as `Bash(curl *)`.
+
+What a program does by itself is not in the text of the line, and no rule covers it: a script,
+a Makefile, the code of `awk`, `python3 -c` or `sqlite3`, the files named in a patch, a command
+in `docker exec`. Use the sandbox where that matters.
+
+A rule that can't be read, that names a tool there isn't, or that could never apply stops the
+start, with the way to write it: `Bash(a && b)`, `Edit(src/{a,b})`, `Read(/etc/passwd)` for
+`//etc/passwd`, a list of rules outside of `permissions`. Only an allow that never applies
+is left alone.
 
 confirm does not offer session/always choices for generic tool approvals because it
 asks again even for allow rules. It doesn't put an approval in front of the `ask` tool:

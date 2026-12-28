@@ -43,6 +43,10 @@ export interface Redirect {
   op: string
   /** A file name, or the number of `2>&1` */
   target: Word
+  /** The descriptor in front, `3` in `3< file` */
+  fd?: string
+  /** What a here-document gives the command, if the shell puts nothing in place of its parts */
+  body?: string
 }
 
 export interface ShellCommand {
@@ -56,6 +60,8 @@ export interface ShellCommand {
   nested: boolean
   /** Reads what the command in front of it writes */
   piped?: true
+  /** The sign behind it */
+  then?: "&&" | "||" | "|" | "&" | ";" | "\n"
 }
 
 /** `for name in words` */
@@ -95,7 +101,7 @@ const MAX_DEPTH = 40
 /** Written across a joined line these still mean what they mean, and keyword() would miss them */
 const JOINABLE = /^(?:if|then|elif|else|fi|while|until|do|done|for|select|case|esac|function|time|coproc|[{}!]|\[\[)$/
 
-interface Heredoc { delimiter: string; quoted: boolean; stripTabs: boolean }
+interface Heredoc { delimiter: string; quoted: boolean; stripTabs: boolean; redirect: Redirect }
 
 export function parseShell(text: string): Parsed {
   const parsed: Parsed = { commands: [], loops: [], loose: [], forms: new Set(), complete: true }
@@ -133,6 +139,9 @@ class Reader {
     let afterBlock = false
     /** In the middle of a pipeline `time` is a program like any other */
     let piped = false
+    /** Of this list, not one inside its substitutions */
+    let last: ShellCommand | undefined
+    const joined = (sign: NonNullable<ShellCommand["then"]>) => { if (last) last.then = sign; last = undefined }
     for (;;) {
       this.blanks()
       const ch = this.src[this.at]
@@ -140,16 +149,18 @@ class Reader {
         if (until !== "end") throw new Unreadable(until === "paren" ? "parenthesis" : "syntax")
         return closed("end" as const)
       }
-      if (ch === "\n") { this.newline(); afterBlock = false; continue }
+      if (ch === "\n") { joined("\n"); this.newline(); afterBlock = false; continue }
       if (ch === ";") {
         if (/^;(?:;&?|&)/.test(this.src.slice(this.at, this.at + 3))) {
           if (until !== "case") throw new Unreadable("syntax")
           this.at += this.src.startsWith(";;&", this.at) ? 3 : 2
           return closed("branch" as const)
         }
+        joined(";")
         this.at++; afterBlock = false; continue
       }
       if (ch === "&" && !this.src.startsWith("&>", this.at)) {
+        joined(this.src[this.at + 1] === "&" ? "&&" : "&")
         if (this.src[this.at + 1] === "&") this.at += 2
         // zsh: `&!` is one sign, so `&!x` runs x and not `!x`
         else if (/^&![^ \t\n]/.test(this.src.slice(this.at, this.at + 3))) throw new Unreadable("syntax")
@@ -160,6 +171,7 @@ class Reader {
       if (ch === "|") {
         const two = this.src[this.at + 1]
         piped = two !== "|"
+        joined(piped ? "|" : "||")
         if (piped) this.out.forms.add("pipe")
         this.at += two === "|" || two === "&" ? 2 : 1
         afterBlock = false
@@ -187,7 +199,7 @@ class Reader {
         continue
       }
       const keyword = this.keyword()
-      if (keyword === undefined || (piped && keyword === "time")) { this.simple(piped); piped = false; continue }
+      if (keyword === undefined || (piped && keyword === "time")) { last = this.simple(piped); piped = false; continue }
       afterBlock = piped = false
       this.at += keyword.length
       if (keyword !== "!" && keyword !== "time") this.out.forms.add(keyword === "{" || keyword === "}" ? "group" : "control")
@@ -262,7 +274,9 @@ class Reader {
       lines.push(line)
     }
     this.innerDoc = true
-    if (!doc.quoted) this.expansionsIn(lines.join("\n"))
+    const body = lines.join("\n")
+    if (doc.quoted || !/[$`\\]/.test(body)) doc.redirect.body = body
+    if (!doc.quoted) this.expansionsIn(body)
   }
 
   /** Text the shell expands without reading it as words: the body of a here-document */
@@ -337,7 +351,7 @@ class Reader {
     this.at++
   }
 
-  private simple(piped: boolean): void {
+  private simple(piped: boolean): ShellCommand | undefined {
     const from = this.at
     const command: ShellCommand = { raw: "", assignments: [], words: [], redirects: [], nested: this.nested > 0, ...(piped ? { piped } : {}) }
     // Before the commands inside its own substitutions, so the order is the one on screen
@@ -354,7 +368,7 @@ class Reader {
         this.emptyParens()
         this.out.forms.add("function")
         this.out.commands.splice(this.out.commands.indexOf(command), 1)
-        return
+        return undefined
       }
       const redirect = this.redirect()
       if (redirect) { command.redirects.push(redirect); end = this.at; command.raw = this.src.slice(from, end); continue }
@@ -366,8 +380,9 @@ class Reader {
       else command.words.push(word)
       end = this.at
       command.raw = this.src.slice(from, end)
-      if (command.words.length === 1 && word.raw === "[[") { this.conditional(command, from); return }
+      if (command.words.length === 1 && word.raw === "[[") { this.conditional(command, from); break }
     }
+    return command
   }
 
   /**
@@ -399,13 +414,13 @@ class Reader {
     this.blanks()
     const next = this.src[this.at]
     if (next === undefined || (META.test(next) && !this.processSubstitution()) || (next === "!" && op.includes(">"))) throw new Unreadable("syntax")
-    const target = this.word()
+    const target = this.word(), fd = match[0].slice(0, -op.length), redirect: Redirect = { op, target, ...(fd ? { fd } : {}) }
     if (op === "<<" || op === "<<-") {
       this.out.forms.add("heredoc")
       if (target.parts.some((part) => !("text" in part))) throw new Unreadable("syntax")
-      this.heredocs.push({ delimiter: target.text, quoted: target.quoted, stripTabs: op === "<<-" })
+      this.heredocs.push({ delimiter: target.text, quoted: target.quoted, stripTabs: op === "<<-", redirect })
     }
-    return { op, target }
+    return redirect
   }
 
   private processSubstitution(): boolean {

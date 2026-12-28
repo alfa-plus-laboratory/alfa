@@ -44,6 +44,14 @@ test("--version is the number alone, and --help names what hosts look for", asyn
   for (const word of ["stream-json", "--resume", "--session-id", "--append-system-prompt", "--max-turns", "--endpoint-stdin", "host <op>"]) expect(stdout).toContain(word)
 })
 
+test("★ a rule of the user that could never apply stops the start, with the way to write it", async () => {
+  for (const [permissions, why] of [[{ deny: ["Read(/etc/passwd)"] }, "Read(//etc/passwd)"], [{ deny: ["Bash(a && b)"] }, "one command at a time"]] as const) {
+    const { server, bench } = scripted(() => ({ text: "Never." }), { permissions })
+    expect(await bench.run(["-p", "hi"])).toMatchObject({ exit: 1, stdout: "", stderr: expect.stringContaining(why) })
+    expect(server.requests).toEqual([])
+  }
+})
+
 describe("-p", () => {
   const twoSteps = (_body: any, turn: number) => turn % 2 === 0
     ? { text: "Let me look.", tools: [{ name: "bash", args: { command: "echo seen" } }] }
