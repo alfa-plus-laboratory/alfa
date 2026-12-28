@@ -12,6 +12,7 @@ import { grep as search, grepFallback } from "../src/fs/ripgrep.ts"
 import { hasSecretName } from "../src/permission/auto/secrets.ts"
 import { PermissionGate } from "../src/permission/gate.ts"
 import type { PermissionRules } from "../src/permission/user-rules.ts"
+import type { AskInput } from "../src/tool/types.ts"
 import { pathGlob } from "../src/fs/glob.ts"
 import { isIgnored, parseIgnore, walk } from "../src/fs/walk.ts"
 import { DEFAULTS } from "../src/permission/rules.ts"
@@ -94,6 +95,8 @@ for (const engine of ["ripgrep", "fallback"] as const) {
       expect(await failure(search({ deny: ["Read(src/**)"] }, { pattern: "TODO", path: "src" }))).toContain("is set to deny")
       expect(await failure(GlobTool.execute({ pattern: "*.ts", path: "src" }, space.ctx({ ask: (input) => new PermissionGate(async () => "once", { root: space.root, rules: [{ deny: ["Read(src/**)"] }] }).ask(input) })))).toContain("is set to deny")
       expect(await search({ allow: ["Read(.env)"] }, { pattern: "synthetic" })).toContain(".env:\n1: KEY=synthetic TODO")
+      // An ask leaves them out as well, and nobody is asked for a search that would find nothing
+      for (const path of ["src", "src/app.ts"]) expect(await search({ ask: ["Read(src/**)"] }, { pattern: "TODO", path })).toMatch(/^\(not searched, because they may hold secrets or a rule closes them: src\/app\.ts.*call read on it\)$/)
     })
 
     test("(?i), a POSIX class, and what the pattern doesn't say", async () => {
@@ -224,6 +227,15 @@ describe("glob", () => {
     expect(lines[0]).toBe("build/tool.ts")
     expect(lines.toSorted()).toEqual(["a b/-x.ts", "build/tool.ts", "src/app.ts"])
     expect(await glob("**/*.pem")).toBe("certs/server.pem")
+  })
+
+  test("★ a file that a rule closes is counted, whether the pattern or the folder names it", async () => {
+    for (const rules of [{ deny: ["Read(src/**)"] }, { ask: ["Read(src/**)"] }]) {
+      const gate = new PermissionGate(async () => { throw new Error("asked") }, { root: space.root, rules: [rules] }), over = { ask: (input: AskInput) => gate.ask(input), mayRead: gate.mayRead, closedBy: gate.closedBy }
+      expect(await glob("src/**", over)).toBe("(not named because of the user's rule Read(src/**): 2)")
+      expect((await glob("**/*.ts", over)).split("\n").toSorted()).toEqual(["(not named because of the user's rule Read(src/**): 1)", "a b/-x.ts", "build/tool.ts"])
+      expect(await glob("**/*.pem", over)).toBe("certs/server.pem")
+    }
   })
 
   test("what only .gitignore hides is found, and said to be excluded", async () => {

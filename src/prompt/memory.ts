@@ -77,6 +77,8 @@ export interface MemorySet {
   memos: Memo[]
   /** How many notes were kept out by the caps. Anything other than 0 has to be said */
   dropped: number
+  /** Those that a rule of the user closes, each with the rule */
+  closed?: string[]
 }
 
 /**
@@ -93,7 +95,7 @@ export interface MemorySet {
  *   only want to count the notes (startup banner, `memory list`).
  * @param maxBytes All notes together. In a small window 16 KB of notes would be half of it.
  */
-export function discoverMemories(root: string, sessionID?: string, maxBytes = MAX_MEMORY_BYTES): MemorySet {
+export function discoverMemories(root: string, sessionID?: string, maxBytes = MAX_MEMORY_BYTES, closedBy?: (path: string) => string | undefined): MemorySet {
   const dir = join(root, MEMORY_DIR)
   let names: string[]
   try {
@@ -104,11 +106,12 @@ export function discoverMemories(root: string, sessionID?: string, maxBytes = MA
     return { memos: [], dropped: 0 } // no directory = nothing remembered yet, not an error
   }
 
-  const memos: Memo[] = []
+  const memos: Memo[] = [], closed: string[] = []
   let dropped = 0
   let budget = Math.min(MAX_MEMORY_BYTES, maxBytes)
   for (const name of names) {
-    const path = join(dir, name)
+    const path = join(dir, name), rule = closedBy?.(path)
+    if (rule !== undefined) { closed.push(`${MEMORY_DIR}/${name} is not loaded, because of the user's rule ${rule}`); continue }
     if (memos.length >= MAX_MEMOS || budget <= 0 || leadsAway(path, root)) {
       dropped++
       continue
@@ -130,7 +133,7 @@ export function discoverMemories(root: string, sessionID?: string, maxBytes = MA
     budget -= Buffer.byteLength(file.content, "utf8")
     memos.push({ name: `${MEMORY_DIR}/${name}`, content: file.content })
   }
-  return { memos, dropped }
+  return { memos, dropped, ...(closed.length > 0 ? { closed } : {}) }
 }
 
 interface CappedFile {
@@ -169,7 +172,7 @@ function readCapped(path: string, cap: number): CappedFile | undefined {
  * that quietly lacks some looks like "it still knew that last week".
  */
 export function renderMemories(set: MemorySet): string {
-  if (set.memos.length === 0) return ""
+  if (set.memos.length === 0 && !set.closed) return ""
   const memory = callHint("memory")
   const more = set.dropped === 1 ? "1 more note is" : `${set.dropped} more notes are`
   return [
@@ -177,6 +180,7 @@ export function renderMemories(set: MemorySet): string {
     `Notes you saved about this project in earlier sessions. They were true then: check one before you rely on it, and correct or delete it with ${memory} if it is wrong.`,
     ...set.memos.flatMap((memo) => ["", `--- ${memo.name}`, memo.content]),
     ...(set.dropped > 0 ? ["", `[${more} not loaded, because the folder is over its size limit or because they are links to files outside the project. Merge or delete some with ${memory}.]`] : []),
+    ...(set.closed ?? []).flatMap((each) => ["", `[${each}.]`]),
     "</project-memory>",
   ].join("\n")
 }

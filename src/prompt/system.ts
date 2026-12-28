@@ -65,6 +65,8 @@ export interface SystemInput extends EnvInput {
   instructions?: InstructionFile[]
   /** Per file. See ContextLimits.instructionBytes */
   instructionBytes?: number
+  /** See DiscoverInput */
+  closedBy?(path: string): string | undefined
   /** Language the model should answer in. Defaults to auto (follow the user's language) */
   replyLanguage?: LanguageChoice
   /** Only when agentflow is on as the session starts. Never for a subagent: it has no `task` */
@@ -105,6 +107,7 @@ export function buildSystem(input: SystemInput): SystemPrompt {
       ...(input.home ? { home: input.home } : {}),
       ...(input.configDirectory ? { configDirectory: input.configDirectory } : {}),
       ...(input.instructionBytes ? { maxFileBytes: input.instructionBytes } : {}),
+      ...(input.closedBy ? { closedBy: input.closedBy } : {}),
     })
   const instructions = input.trustProject === false ? found.filter((file) => file.scope === "global") : found
   const profile = input.profile ?? "full"

@@ -73,6 +73,8 @@ export type ImageProblem =
   | { kind: "not-image"; path: string }
   | { kind: "too-large"; path: string; bytes: number }
   | { kind: "too-many"; limit: number }
+  /** A rule of the user, or their no */
+  | { kind: "closed"; path: string }
 
 /** 5 MB of base64 — see the header */
 export const MAX_IMAGE_BYTES = 3_750_000
@@ -139,6 +141,8 @@ export interface CollectOptions {
   cwd: string
   home?: string
   platform?: NodeJS.Platform
+  /** May this file go to the model? Without it every one may */
+  mayRead?(path: string): Promise<boolean>
   /** Shrink an oversized image; returns the path of a smaller copy, or undefined. Injectable for tests */
   shrink?(path: string): Promise<string | undefined>
 }
@@ -163,6 +167,10 @@ export async function collectImages(text: string, options: CollectOptions): Prom
     if (images.length >= MAX_IMAGES) {
       problems.push({ kind: "too-many", limit: MAX_IMAGES })
       break
+    }
+    if (await options.mayRead?.(path) === false) {
+      problems.push({ kind: "closed", path })
+      continue
     }
     let bytes = readFileSync(path)
     const mediaType = sniff(bytes)

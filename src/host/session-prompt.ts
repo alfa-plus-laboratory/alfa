@@ -22,7 +22,7 @@ import { discoverInstructions, renderInstructions } from "../prompt/instructions
 import { discoverMemories, renderMemories } from "../prompt/memory.ts"
 import { note } from "../prompt/note.ts"
 import { isPlain, mergeTold, openingLines, sessionChangeNote, sessionFacts, sessionNote, toldFacts, type SessionFact, type SessionState } from "../prompt/session-note.ts"
-import { skillLines, type SkillSet } from "../prompt/skills.ts"
+import { skillLines, type Skill, type SkillSet } from "../prompt/skills.ts"
 import { buildSystem, templateFor } from "../prompt/system.ts"
 import type { AccessManager } from "../security/access.ts"
 import type { Store } from "../session/store.ts"
@@ -103,8 +103,10 @@ export function createPrompt({ options, settings, models, tools, builtinTools, m
    *   `skills` constant is a disk snapshot scanned at startup, trust is live; keep them
    *   separate.
    */
-  const visibleSkills = (): SkillSet =>
-    mayInstruct() ? skills : { ...skills, skills: skills.skills.filter((one) => one.origin !== "project") }
+  const visibleSkills = (): SkillSet => {
+    const open = (one: Skill) => one.origin === "builtin" || ((one.origin !== "project" || mayInstruct()) && gate.closedBy(one.source) === undefined)
+    return { ...skills, skills: skills.skills.filter(open), library: skills.library.filter(open) }
+  }
 
   const unattended = options.unattended === true
   const sshConfigured = ["config", "known_hosts"].some((name) => existsSync(join(homedir(), ".ssh", name)))
@@ -140,6 +142,7 @@ export function createPrompt({ options, settings, models, tools, builtinTools, m
       replyLanguage: language.reply,
       instructionBytes: contextLimits(target.info.limit).instructionBytes,
       trustProject: mayInstruct(),
+      closedBy: gate.closedBy,
       ...(toolset.reach.declared.has("skill") ? { skills: visibleSkills() } : {}),
       // Only the connected ones: a tool of a server that is still starting can't be called
       mcpServers: [...new Set([
@@ -208,8 +211,8 @@ export function createPrompt({ options, settings, models, tools, builtinTools, m
    */
   const projectMemory = (sessionID: string): { text: string; notes: number } | undefined => {
     if (!mayInstruct()) return undefined
-    const set = discoverMemories(root, sessionID, profileOf(models.current.info) === "compact" ? contextLimits(models.current.info.limit).instructionBytes : undefined)
-    return set.memos.length === 0 ? undefined : { text: renderMemories(set), notes: set.memos.length }
+    const set = discoverMemories(root, sessionID, profileOf(models.current.info) === "compact" ? contextLimits(models.current.info.limit).instructionBytes : undefined, gate.closedBy)
+    return set.memos.length === 0 && !set.closed ? undefined : { text: renderMemories(set), notes: set.memos.length }
   }
   /** Taken as the session begins (prompt/git.ts), in a trusted folder. In the smallest windows without the log */
   const repositorySnapshot = (): string | undefined =>
@@ -334,8 +337,8 @@ export function createPrompt({ options, settings, models, tools, builtinTools, m
     loadedIn = session.id
     const limits = contextLimits(models.current.info.limit)
     const text = trustReadyText({
-      instructions: renderInstructions(discoverInstructions({ cwd, root, maxFileBytes: limits.instructionBytes }).filter((one) => one.scope === "project")),
-      skills: skillLines(skills.skills.filter((one) => one.origin === "project")),
+      instructions: renderInstructions(discoverInstructions({ cwd, root, maxFileBytes: limits.instructionBytes, closedBy: gate.closedBy }).filter((one) => one.scope === "project")),
+      skills: skillLines(visibleSkills().skills.filter((one) => one.origin === "project")),
       memory: projectMemory(session.id)?.text ?? "",
     }, reviewed)
     sent.told.set("project", text)

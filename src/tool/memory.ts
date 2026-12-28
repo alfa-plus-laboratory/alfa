@@ -80,11 +80,12 @@ export const MemoryTool: ToolDef<Args> = {
     const dir = join(ctx.root, MEMORY_DIR)
 
     if (args.action === "list") {
-      const { memos, dropped } = discoverMemories(ctx.root)
+      const { memos, dropped, closed = [] } = discoverMemories(ctx.root, undefined, undefined, ctx.closedBy)
       const lines = memos.map((memo) => `- ${slugOf(memo.name)} (${memo.content.length} chars)`)
       if (dropped > 0) lines.push(`- [${dropped} more not loaded into this session — over the size limit, or links to files outside the project]`)
+      lines.push(...closed.map((each) => `- [${each}]`))
       return {
-        output: memos.length === 0 ? "No notes saved for this project yet." : lines.join("\n"),
+        output: lines.length === 0 ? "No notes saved for this project yet." : lines.join("\n"),
         title: `${memos.length} note${memos.length === 1 ? "" : "s"}`,
         metadata: { truncated: false, notes: memos.length, dropped },
       }

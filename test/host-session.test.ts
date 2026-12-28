@@ -12,7 +12,8 @@ import { createInbox } from "../src/host/session-inbox.ts"
 import { SessionExistsError, SessionInUseError, UnknownSessionError } from "../src/host/types.ts"
 import { maxStepsPrompt } from "../src/prompt/max-steps.ts"
 import { Store } from "../src/session/store.ts"
-import type { ToolDef } from "../src/tool/types.ts"
+import type { PermissionRules } from "../src/permission/user-rules.ts"
+import type { AskDecision, ToolDef } from "../src/tool/types.ts"
 import { stubServer, type StubReply, type StubServer } from "./helpers/cli.ts"
 import { hostBench, type HostBench } from "./helpers/host.ts"
 
@@ -83,6 +84,31 @@ test("★ persist: false changes this session and not the user's configuration",
   expect(host.models.limit()).toEqual({ context: 50_000, output: 5_000 })
   expect([host.gate.permissionMode, host.effort(), host.autoCompact(), host.agentflow(), host.trust.state()]).toEqual(["confirm", "high", false, 8, "untrusted"])
   expect(bench.config()).toEqual(before)
+})
+
+test("★ what a rule about reading closes doesn't come along by itself either: instructions, notes, skills, an image named with @", async () => {
+  await Bun.write(join(bench.root, "AGENTS.md"), "PROJECT RULE 4711")
+  await Bun.write(join(bench.root, ".alfa/memory/hint.md"), "PROJECT NOTE 4712")
+  await Bun.write(join(bench.root, ".alfa/skills/deploy.md"), "---\nname: deploy\ndescription: PROJECT SKILL 4713\n---\nbody")
+  await Bun.write(join(bench.root, "secrets/shot.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"))
+  bench.setConfig({ folders: { [bench.root]: { trust: "trusted", seenAt: "2026-01-01" } } })
+  const rules = ["Read(AGENTS.md)", "Read(.alfa/**)", "Read(secrets/**)"]
+  let asked = 0
+  for (const [permissions, answer] of [[{}, "once"], [{ deny: rules }, "once"], [{ ask: rules }, "reject"], [{ ask: ["Read(secrets/**)"] }, "once"]] as Array<[PermissionRules, AskDecision]>) {
+    const host = await bench.open({ permissions }, { permission: async () => { asked++; return answer } })
+    bench.notices.length = asked = 0
+    await host.runTurn({ text: "what is in @secrets/shot.png" })
+    const sent = JSON.stringify(server.requests.at(-1)), closed = "deny" in permissions || answer === "reject"
+    expect([permissions, sent.match(/PROJECT \w+ 47\d\d/g)?.length ?? 0, sent.includes("data:image/png")]).toEqual([permissions, closed ? 0 : 3, !closed])
+    expect(asked).toBe("ask" in permissions ? 1 : 0)
+    if (closed) {
+      expect(sent).toContain("AGENTS.md was not loaded, because of the user's rule Read(AGENTS.md).")
+      expect(sent).toContain(".alfa/memory/hint.md is not loaded, because of the user's rule Read(.alfa/**).")
+      expect(bench.notices.map((one) => one.text)).toContain("shot.png is not attached, because of your rule Read(secrets/**)")
+      expect(host.skillSet().skills.map((one) => one.name)).not.toContain("deploy")
+    }
+    await host.close()
+  }
 })
 
 const answered = (body: any): boolean => body.messages.some((message: any) => message.role === "tool")

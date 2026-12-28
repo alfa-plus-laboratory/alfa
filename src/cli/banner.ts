@@ -127,13 +127,13 @@ const RULES_SHOWN = 2
  * the only "here's something you can do" on the whole banner.
  */
 function rulesLine(deps: InteractiveDeps): string {
-  const files = discoverInstructions({ cwd: deps.cwd, root: deps.root })
+  const files = discoverInstructions({ cwd: deps.cwd, root: deps.root, closedBy: deps.gate.closedBy }).filter((file) => file.closedBy === undefined)
   const names = files.slice(0, RULES_SHOWN).map((file) => shortPath(file.path, deps.root))
   if (files.length > RULES_SHOWN) names.push(t.rulesMore(files.length - RULES_SHOWN))
   // Notes and instruction files are two halves of the same thing (see prompt/memory.ts),
   // so they're reported on the same line. The model writes them itself, which is all the
   // more reason to let the user know how many are riding along with every reply
-  const memos = discoverMemories(deps.root).memos.length
+  const memos = discoverMemories(deps.root, undefined, undefined, deps.gate.closedBy).memos.length
   if (memos > 0) names.push(t.rulesMemos(memos))
   const body = names.length === 0 ? t.rulesNone : names.join(", ")
   // Only check whether the project's own one exists. The global one (in ~/.config) comes

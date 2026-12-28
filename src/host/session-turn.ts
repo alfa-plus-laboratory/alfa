@@ -11,6 +11,8 @@ import { appendUserMessage, type Attachment } from "../agent/user-message.ts"
 import { t, uiText } from "../i18n/index.ts"
 import { errorKind } from "../llm/errors.ts"
 import type { McpManager } from "../mcp/manager.ts"
+import type { PermissionGate } from "../permission/gate.ts"
+import { workspacePattern } from "../permission/pattern.ts"
 import type { Store } from "../session/store.ts"
 import { describeError } from "../util/redact.ts"
 import { dataDir } from "../util/xdg.ts"
@@ -23,7 +25,7 @@ import type { HostOptions, HostSession, HostView, TurnInput, TurnOutcome } from 
 /** The first request waits this long for servers still connecting. See McpManager.settled */
 const MCP_PATIENCE_MS = 5_000
 
-export function createTurns({ options, settings, models, view, store, emitter, session, runner, mcp, prompt, titleSession, closing }: {
+export function createTurns({ options, settings, models, view, store, emitter, session, runner, mcp, prompt, gate, titleSession, closing }: {
   options: HostOptions
   settings: SessionSettings
   models: SessionModels
@@ -34,6 +36,7 @@ export function createTurns({ options, settings, models, view, store, emitter, s
   runner: Runner
   mcp: McpManager
   prompt: ReturnType<typeof createPrompt>
+  gate: PermissionGate
   titleSession: HostSession["titleSession"]
   closing: () => boolean
 }) {
@@ -57,13 +60,17 @@ export function createTurns({ options, settings, models, view, store, emitter, s
    */
   const attachImages = async (text: string): Promise<Attachment[]> => {
     if (imageReferences(text).length === 0) return []
-    const { images, problems } = await collectImages(text, { cwd })
+    const { images, problems } = await collectImages(text, {
+      cwd,
+      // The rules alone: whoever names a file here wants it sent
+      mayRead: (path) => gate.askRules({ permission: "read", patterns: [workspacePattern(path, options.root)], metadata: { filePath: path } }).then(() => true, () => false),
+    })
     for (const image of images) {
       const line = t.imageAttached(image.filename, formatBytes(image.bytes), image.resized)
       notice({ tone: "info", mark: "⧉", text: line })
     }
     for (const problem of problems) {
-      const line = imageProblem(problem)
+      const line = problem.kind === "closed" ? t.imageClosed(basename(problem.path), gate.closedBy(problem.path) ?? "") : imageProblem(problem)
       notice({ tone: "warn", mark: "⌁", text: line })
     }
     // Kept even so: switching to a model that takes images later makes them visible, and
@@ -229,7 +236,7 @@ function formatBytes(bytes: number): string {
   return bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1_000))} KB`
 }
 
-function imageProblem(problem: ImageProblem): string {
+function imageProblem(problem: Exclude<ImageProblem, { kind: "closed" }>): string {
   if (problem.kind === "too-many") return t.imageTooMany(problem.limit)
   const name = basename(problem.path)
   return problem.kind === "not-image" ? t.imageNotImage(name) : t.imageTooLarge(name, formatBytes(problem.bytes))

@@ -74,6 +74,7 @@ export const zh: Catalog = {
 
   imageAttached: (name: string, size: string, shrunk: boolean) => `已附加图片：${name}（${shrunk ? `已缩小到 ${size}` : size}）`,
   imageNotImage: (name: string) => `${name} 不是 PNG、JPEG、GIF 或 WebP 图片，未附加`,
+  imageClosed: (name: string, rule: string) => `${name} 未附加：你的规则 ${rule} 不允许`,
   imageTooLarge: (name: string, size: string) => `${name} 大小为 ${size}，超过 3.75 MB 的图片上限，未附加`,
   imageTooMany: (limit: number) => `只附加了前 ${limit} 张图片`,
   imageTextOnly: (spec: string) => `${spec} 不接受图片，将改为发送一行说明`,

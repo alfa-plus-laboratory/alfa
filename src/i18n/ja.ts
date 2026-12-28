@@ -70,6 +70,7 @@ export const ja: Catalog = {
 
   imageAttached: (name: string, size: string, shrunk: boolean) => `画像を添付：${name}（${shrunk ? `${size} に縮小` : size}）`,
   imageNotImage: (name: string) => `${name} は PNG・JPEG・GIF・WebP 画像ではないため添付しませんでした`,
+  imageClosed: (name: string, rule: string) => `${name} はあなたのルール ${rule} により添付しませんでした`,
   imageTooLarge: (name: string, size: string) => `${name} は ${size} で、画像の上限 3.75 MB を超えるため添付しませんでした`,
   imageTooMany: (limit: number) => `最初の ${limit} 枚だけ添付しました`,
   imageTextOnly: (spec: string) => `${spec} は画像を受け付けないため、代わりに一行の注記を送ります`,

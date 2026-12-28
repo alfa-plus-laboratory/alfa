@@ -58,7 +58,7 @@ Without a rule of the user:
 
 ## "Don't ask again"
 
-"Always" in a question saves an allow rule for this repository and shows exactly which: a site, or the command as it stands. Only a few everyday ones, such as `npm test`, `pytest`, `cargo build`, `git commit` or `make lint`, are saved with whatever follows them. It counts for calls that stay in the workspace. Commands that delete, publish or reach other machines have no "always". A no is never saved. `/permission` lists the saved rules, and `/permission forget` removes them.
+"Always" in a question saves an allow rule for this repository and shows exactly which: a site, or the command as it stands. Only a few everyday ones, such as `npm test`, `pytest`, `cargo build`, `git commit` or `make lint`, are saved with whatever follows them. It counts for calls that stay in the workspace. Pushing, publishing, throwing uncommitted work away and changing servers have no "always". A no is never saved. `/permission` lists the saved rules, and `/permission forget` removes them.
 
 ## The check in auto mode
 

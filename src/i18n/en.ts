@@ -88,6 +88,7 @@ export const en = {
   // ─────────────────────────────────────────── Images
   imageAttached: (name: string, size: string, shrunk: boolean) => `image attached: ${name} (${shrunk ? `shrunk to ${size}` : size})`,
   imageNotImage: (name: string) => `${name} is not a PNG, JPEG, GIF or WebP image — not attached`,
+  imageClosed: (name: string, rule: string) => `${name} is not attached, because of your rule ${rule}`,
   imageTooLarge: (name: string, size: string) => `${name} is ${size}, over the 3.75 MB image limit — not attached`,
   imageTooMany: (limit: number) => `only the first ${limit} images were attached`,
   imageTextOnly: (spec: string) => `${spec} takes no images, so it gets a note instead of the image`,
