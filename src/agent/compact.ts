@@ -23,6 +23,7 @@
 import { collectFinalText } from "./collect-text.ts"
 import { replyInstructionFor } from "../i18n/index.ts"
 import { ContextOverflowError, type AgentExecutionContext, type LLMRequest, type LLMStreamFn, type ModelInfo, type ModelRef } from "../llm/types.ts"
+import { isMaxStepsNote } from "../prompt/max-steps.ts"
 import { note } from "../prompt/note.ts"
 import { newMessageID, newPartID } from "../session/id.ts"
 import type { CompactPart, MessageWithParts, Part } from "../session/schema.ts"
@@ -578,55 +579,85 @@ function isGitSnapshot(part: Part): boolean {
 
 /**
  * What the user typed, where it is folded now. A summary paraphrases, and a paraphrase is
- * what drifts, so everything typed in the current turn is here: the request that opened it and
- * the last message as long as a summary, what came between as far as it fits. A large model
- * keeps the goal of the older turns and has the index; a small one also gets the first message
- * and the newest of the others.
+ * what drifts, so everything typed in the current turn is here: the request in force and the
+ * last message as long as a summary, then the others, newest first, in what is left. A large
+ * model keeps the goal of the older turns and has the index; a small one also gets the first
+ * message and the newest of the others.
  *
  * ★ The request, not only the last message. "Use tabs please", typed while the work ran, once
  *   stood here alone, and the task with its eight conditions was gone.
+ *
+ * ★ In force is the one typed after the last stop. Stopping and writing it again in a better
+ *   form is what people do, and the abandoned version was the one kept whole. It stays as an
+ *   older message: what comes after a stop may also be only "use tabs please".
  */
 function pinnedWords(history: MessageWithParts[], kept: ReadonlySet<string>, info: Pick<ModelInfo, "limit" | "profile">, limits: ContextLimits): { lines: string[]; missing: number } {
   const folded = history.filter((entry) => typed(entry) && !kept.has(entry.info.id))
   const pinned = new Map<string, string>()
   const whole = Math.max(PIN_TOKENS, limits.summaryTokens)
   let left = whole
-  const pin = (entry: MessageWithParts | undefined, max: number, force: boolean): boolean => {
-    if (!entry || kept.has(entry.info.id) || pinned.has(entry.info.id)) return true
-    const text = clipTokens(typedText(entry), max), cost = estimateTokens(text)
-    if (!force && cost > left) return false
-    left -= Math.min(cost, PIN_TOKENS)
+  /** @returns what it costs, 0 if there is nothing to pin */
+  const pin = (entry: MessageWithParts | undefined, max: number): number => {
+    if (!entry || kept.has(entry.info.id) || pinned.has(entry.info.id)) return 0
+    const text = clipTokens(typedText(entry), max)
     pinned.set(entry.info.id, text)
-    return true
+    return estimateTokens(text)
   }
-  const turn = history.slice(turnStart(history)).filter(typed)
-  pin(turn[0], whole, true)
-  pin(turn.at(-1), whole, true)
-  for (const entry of turn.toReversed()) if (!pin(entry, PIN_TOKENS, false)) break
+  /** Newest first, as long as they fit; one that doesn't is cut, unless next to nothing of it would be left */
+  const fill = (entries: MessageWithParts[], reserve = 0, max = Infinity): void => {
+    for (const entry of entries.toReversed()) {
+      if (kept.has(entry.info.id) || pinned.has(entry.info.id)) continue
+      const most = Math.min(left - reserve, max)
+      if (most < PIN_TOKENS && estimateTokens(typedText(entry)) > most) break
+      left -= pin(entry, most)
+    }
+  }
+
+  const { messages, request } = currentTurn(history)
+  // Both have room of their own, so that a long one doesn't push out what was typed in between
+  for (const entry of [request, messages.at(-1)]) left -= Math.min(pin(entry, whole), PIN_TOKENS)
+  // One that was stopped comes last, but may be the real task
+  const [first, ...rest] = messages
+  fill(rest, first && first !== request ? Math.min(PIN_TOKENS, estimateTokens(typedText(first))) : 0)
+  left -= pin(first, Math.max(PIN_TOKENS, left))
   if (info.profile === "compact") {
     left = Math.floor(info.limit.context * PIN_SHARE) - (whole - left)
-    pin(folded[0], PIN_TOKENS, true)
-    for (const entry of folded.toReversed()) if (!pin(entry, PIN_TOKENS, false)) break
+    left -= pin(folded[0], PIN_TOKENS)
+    fill(folded, 0, PIN_TOKENS)
   }
   const lines = folded.filter((entry) => pinned.has(entry.info.id)).map((entry, index) => `${index + 1}. ${pinned.get(entry.info.id)!}`)
   return { lines, missing: folded.length - lines.length }
 }
 
 /**
- * Where the turn began that the last typed message belongs to: behind the last real answer. A
- * line typed while tools ran, or after stopping them, goes with the request before it.
+ * What was typed in the turn the last message belongs to, which begins behind the last real
+ * answer: a line typed while tools ran, or after stopping them, goes with the request before
+ * it. `request` = the first message behind the last stop, or behind that answer.
  */
-function turnStart(history: MessageWithParts[]): number {
-  let start = 0
-  for (let at = history.length - 1, seen = false; at >= 0; at--) {
-    if (typed(history[at]!)) { start = at; seen = true }
-    else if (seen && answers(history[at]!)) break
+function currentTurn(history: MessageWithParts[]): { messages: MessageWithParts[]; request?: MessageWithParts } {
+  const messages: MessageWithParts[] = []
+  let request: MessageWithParts | undefined
+  for (let at = history.length - 1; at >= 0; at--) {
+    const entry = history[at]!
+    if (typed(entry)) messages.unshift(entry)
+    else if (messages.length > 0 && entry.info.role === "assistant") {
+      const stopped = ["interrupted", "error"].includes(entry.info.finish ?? "") || outOfSteps(history[at - 1])
+        // Cut off by the output limit, a reply is continued. Only if somebody spoke next was that the end
+        || (entry.info.finish === "length" && history[at + 1] === messages[0])
+      if (stopped) request ??= messages[0]
+      else if (answers(entry)) break
+    }
   }
-  return start
+  const first = request ?? messages[0]
+  return { messages, ...(first ? { request: first } : {}) }
 }
 
+/** The reply behind it says how far the work got. The request is still open */
+const outOfSteps = (before: MessageWithParts | undefined): boolean =>
+  before?.info.role === "user" && before.parts.some((part) => part.type === "text" && part.synthetic === true && isMaxStepsNote(part.text))
+
 function answers({ info, parts }: MessageWithParts): boolean {
-  if (info.role !== "assistant" || ["interrupted", "error", "length"].includes(info.finish ?? "")) return false
+  if (info.role !== "assistant" || info.finish === "length") return false
   return !parts.some((part) => part.type === "tool") && parts.some((part) => part.type === "text" && part.text.trim().length > 0 && part.responses?.phase !== "commentary")
 }
 
