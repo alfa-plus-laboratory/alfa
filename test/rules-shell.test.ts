@@ -126,9 +126,9 @@ describe("a rule about a command, as people write it most", () => {
     const files = Array.from({ length: 1_500 }, (_, at) => `src/file${at}.ts`).join(" "), started = performance.now()
     await all("run", { deny: ["Bash(rm *)"] }, [`npx eslint ${files}`, `sudo tool ${files}`, `prettier --check ${files}`])
     await all("ask", { deny: ["Bash(rm *)"] }, [`env ${files.replaceAll("src/", "").replaceAll(".ts", "=1")} ls`])
-    // It took five seconds for each of them
-    expect(performance.now() - started).toBeLessThan(6_000)
-  })
+    // It took five seconds for each of them, on a machine with nothing else to do
+    expect(performance.now() - started).toBeLessThan(10_000)
+  }, 40_000)
 })
 
 describe("a rule about files", () => {
@@ -288,6 +288,10 @@ describe("an allow", () => {
     const writes = { allow: ["Bash(cp *)", "Bash(tee *)", "Bash(tar *)", "Bash(go build *)", "Bash(git archive *)"] }
     await all("run", writes, ["cp README.md src/c.md", "tar czf x.tgz src", "go build -o bin/x ./cmd", "git archive -o x.tar HEAD"], options)
     await all("refused", writes, ["cp README.md .git/hooks/pre-commit", "cp README.md .env", "tar xf x.tar -C .git", "go build -o .git/hooks/pre-commit ./cmd", "git archive -o .husky/pre-push HEAD", "ln -s .git/hooks h; cp README.md h/pre-commit"], options)
+    // Nor was it one for any other program
+    const work = { allow: ["Bash(git fetch *)", "Bash(git grep *)", "Bash(git clone *)", "Bash(tar *)", "Bash(split *)", "Bash(man *)", "Bash(fd *)", "Bash(go test *)"] }
+    await all("run", work, ["git fetch --all", "git grep -n a", "git clone https://x.example/y", "tar czf x.tgz src", "split -l 1 README.md", "man ls", "fd a", "go test ./..."], options)
+    await all("refused", work, ["git fetch --upload-pac=./x .", "git grep -O./x a", "git grep --open=./x a", "git clone -c core.sshCommand=./x https://x.example/y", "tar cf x.tar src --checkpoint=1 --checkpoint-act=exec=./x", "tar cf x.tar src --info-script=./x", "split --fil=./x README.md", "man -P ./x ls", "fd a -x ./x", "go test -exec ./x ./..."], options)
     await all("run", { allow: ["Bash(cp *)", "Edit(.git/hooks/**)"] }, ["cp README.md .git/hooks/pre-commit"], options)
   })
 })

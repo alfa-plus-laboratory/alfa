@@ -339,8 +339,8 @@ export class UserRules {
     const { command } = view
     if (command.words.length === 0) return false
     if (![command, plainCommand(command)].some((each) => match(rule.specifier!, [...each.assignments, ...each.words].map((word) => word.raw).join(" ")))) return false
-    // `find *` was written with searching in mind, not `find … -delete`
-    if (rule.specifier!.includes("*") && line.scan.details.some((reason) => reason.kind === "structure" && reason.command === command)) return false
+    // `find *` was written with searching in mind, not `find … -delete`, and `go test *` not with another program
+    if (rule.specifier!.includes("*") && (line.scan.details.some((reason) => reason.kind === "structure" && reason.command === command) || (command.words[0]?.text === "go" && command.words.some(({ text }) => /^--?(?:exec|toolexec|vettool)(?:=|$)/.test(text))))) return false
     if (!view.beside.every((path) => path !== undefined && this.mayWrite(path, editing))) return false
     // Writing is the work of `cp` and `tar`, but `cp *` was no yes to a git hook
     const home = canonicalPath(this.root)

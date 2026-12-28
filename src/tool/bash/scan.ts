@@ -118,7 +118,9 @@ const EXEC_FLAGS: Record<string, readonly string[]> = {
   sort: ["--compress-program", "--files0-from", "--output", "-o"],
   // Not on the read-only allowlist, but equally "one flag turns it into execution"; listed
   // here so nobody adds them to that allowlist next time
-  tar: ["--use-compress-program", "--to-command", "-I"],
+  tar: ["--use-compress-program", "--to-command", "-I", "--checkpoint-action", "--info-script", "--new-volume-script", "-F", "--rsh-command", "--rmt-command"],
+  git: ["--upload-pack", "--receive-pack", "--extcmd", "--exec"], "git grep": ["--open-files-in-pager", "-O"], "git difftool": ["-x"], "git clone": ["-u", "-c", "--config"],
+  split: ["--filter"], fd: ["--exec", "--exec-batch", "-x", "-X"], man: ["--pager", "-P", "--html", "-H"],
   zip: ["-TT", "--unzip-command"],
   xz: ["--files"],
 }
@@ -254,7 +256,8 @@ function nameReasons(command: ShellCommand): { reasons: Reason[]; indirect: bool
   if (NETWORK.has(first)) because(`reaches the network: ${first}`)
   const tokens = rest.map((word) => word.text)
   if (first === "git" && tokens[0] === "push") because("pushes to a remote")
-  const flag = tokens.map((token) => execFlag(first, token)).find((each) => each !== undefined)
+  const sub = tokens.find((token, at) => !token.startsWith("-") && !/^-[cC]$/.test(tokens[at - 1] ?? ""))
+  const flag = tokens.map((token) => execFlag(first, token) ?? execFlag(`${first} ${sub}`, token)).find((each) => each !== undefined)
   if (flag) reasons.push({ kind: "structure", text: `runs another program or writes files: ${first} ${flag}`, command })
   for (const [cmd, subs] of PACKAGE_WRITE) {
     if (first === cmd && tokens[0] && subs.includes(tokens[0])) {
