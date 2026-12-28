@@ -63,7 +63,7 @@ const ONCE: Record<string, string> = {
     "pnpm build", "npx vitest run src/a.test.ts", "npx tsc --noEmit", "tsc --noEmit", ".venv/bin/pytest -q", "uv run pytest", "python3 script.py arg", "ruff check . --fix", "go build ./...", "./gradlew test", "mvn test", "docker build -t x .", "docker-compose up -d", "bash script.sh", "python3 -c 'print(1)'", "node -e 'console.log(1)'",
     "sed -i s/a/b/g src/a.ts", "make", "mise exec -- npm test", "npx cross-env NODE_ENV=test jest", "git fetch origin", "tar czf a.tgz src", "rm src/a.ts", "rm -rf node_modules", "git branch -D x", "NODE_OPTIONS=--inspect npm test",
     // An option that makes it other work
-    "npm test --script-shell=./x", "cargo test --config ./x.toml", "pytest -c other.ini", "git commit -F notes.txt", "make test deploy", "make test SHELL=./x", "npm test -- ../other", "python -m pytest /tmp/test_x.py",
+    "npm test --script-shell=./x", "cargo test --config ./x.toml", "pytest -c other.ini", "git commit -F notes.txt", "make test deploy", "make test SHELL=./x", "npm test -- ../other", "pytest --pastebin=all", "python -m pytest /tmp/test_x.py",
   ].map((command) => [command, command])),
   // Only the whole line says what it does
   "cat src/a.ts | python3 script.py": "cat src/a.ts | python3 script.py", "F=src/a.ts; wc -l $F": "F=src/a.ts; wc -l $F",
@@ -140,7 +140,7 @@ describe("a day of commands", () => {
   test("★ of the commands that may come with other words, no option that runs a program or reaches elsewhere is covered", async () => {
     for (const [approved, later] of Object.entries({
       "npm run build": ["npm run build --script-shell=./x", "npm run build --prefix ../other", "npm run build -- --out ../x"], "npm test": ["npm test --node-options='-r ./x'", "npm test -w other"], "make build": ["make build SHELL=./x", "make build -f x.mk", "make build --eval='x'", "make build \"deploy\""],
-      "go test ./...": ["go test -toolexec ./x ./...", "go test -exec=./x ./...", "go test -vettool=./x ./...", "go test -C ../x ./..."], "cargo build": ["cargo build --config 'build.rustc-wrapper=\"./x\"'", "cargo build --manifest-path ../x/Cargo.toml"], "pytest": ["pytest -p x", "pytest -c x.ini", "pytest ../other"], "git commit -m x": ["git commit -F notes.txt", "git commit --template=x"],
+      "go test ./...": ["go test -toolexec ./x ./...", "go test -exec=./x ./...", "go test -vettool=./x ./...", "go test -C ../x ./..."], "cargo build": ["cargo build --config 'build.rustc-wrapper=\"./x\"'", "cargo build --manifest-path ../x/Cargo.toml"], "pytest": ["pytest -p x", "pytest -c x.ini", "pytest ../other", "pytest --pastebin=all"], "git commit -m x": ["git commit -F notes.txt", "git commit --template=x"],
     })) expect([approved, (await askedAfter(approved, later)).filter(([, asked]) => !asked)]).toEqual([approved, []])
   })
 

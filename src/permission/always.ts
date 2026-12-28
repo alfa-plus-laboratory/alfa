@@ -1,5 +1,6 @@
 /**
- * What an "always" stores: the command as it stood there, and nothing wider.
+ * What an "always" stores: the command as it stood there, and nothing wider. And for which
+ * commands there is none, see isGrave().
  *
  * ★ The exception is a handful of commands that come with other words every time and mean the
  *   same work: `git commit`, `npm test`. In here is a program with its subcommand only if no
@@ -19,16 +20,16 @@ const has = (option: RegExp) => (rest: string): boolean => option.test(rest) || 
 
 /** The first words → do the others make it another command? */
 const PREFIXES: ReadonlyArray<readonly [RegExp, (rest: string) => boolean]> = [
-  // Behind `--` stands what the project's own script gets
-  [/^(?:npm|pnpm|yarn|bun) (?:test|run [\w:.-]+)(?= |$)/, (rest) => / -/.test(rest.split(/ --(?= |$)/)[0]!) || ELSEWHERE.test(rest)],
-  [/^(?:python3? -m )?pytest(?= |$)/, has(/ -(?:[a-zA-Z]*[cop]|-(?:pyargs|override-ini|config-file|import-mode|rootdir|basetemp))/)],
+  // Behind `--` stands what the project's own script gets, in front of it are options of npm itself
+  [/^(?:npm|pnpm|yarn|bun) (?:test|run (?!\S*(?:deploy|publish|release))[\w:.-]+)(?= |$)/, (rest) => / -/.test(rest.split(/ --(?= |$)/)[0]!) || ELSEWHERE.test(rest)],
+  [/^(?:python3? -m )?pytest(?= |$)/, has(/ -(?:[a-zA-Z]*[cop]|-(?:pyargs|override-ini|config-file|import-mode|rootdir|basetemp|pastebin))/)],
   [/^go test(?= |$)/, has(/ --?(?:exec|toolexec|vettool|ldflags|overlay|modfile|C|o)\b/)],
   [/^cargo (?:test|build|check|clippy)(?= |$)/, has(/ (?:-[CZ]|--(?:config|fix|manifest-path|target-dir|artifact-dir|out-dir))/)],
   [/^git add(?= |$)/, () => false],
   // From a file
   [/^git commit(?= |$)/, (rest) => / (?:-[a-zA-Z]*[Ft]|--(?:fil|te|pathspec-from))/.test(rest)],
   // Another word is another target, and `SHELL=./x` another program
-  [/^make [\w.-]+(?= |$)/, has(/ (?!-(?:[Bks]+|j\d*|O)(?: |$))/)],
+  [/^make (?!\S*(?:deploy|publish|release))[\w.-]+(?= |$)/, has(/ (?!-(?:[Bks]+|j\d*|O)(?: |$))/)],
 ]
 
 /** The rule for a command that is one of those. `CI=1 timeout 60 npm test` is an `npm test` */
@@ -58,8 +59,8 @@ export function isCovered(command: ShellCommand, rules: ReadonlySet<string>): bo
   return rule !== undefined && rules.has(rule)
 }
 
-/** What runs elsewhere, for everybody */
-const DEPLOYS = /^(?:(?:terraform|tofu|pulumi) (?:apply|destroy|up)|kubectl (?:apply|delete|drain)|helm (?:install|uninstall|upgrade))(?: |$)/
+/** What runs elsewhere, for everybody. docs/terminal.md has this list and that of auto/floors.ts */
+const DEPLOYS = /^(?:git push|(?:terraform|tofu|pulumi) (?:apply|destroy|up)|kubectl (?:apply|delete|drain)|helm (?:install|uninstall|upgrade))(?: |$)/
 const isGrave = (words: readonly Word[]): boolean => {
   const { harm, reach } = ofCommand(words)
   return harm + reach > 0 || DEPLOYS.test(words.map((word) => word.text).join(" "))

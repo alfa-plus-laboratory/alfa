@@ -60,8 +60,8 @@ describe("persisting to disk", () => {
   // What 0.19 stored for `python3 -c …`, `node x.js`, `rm x` and the like
   test("★ of the records of 0.19 only those for tests, builds and commits are left", () => {
     const path = scratch()
-    const broad = ["python3 *", "node *", "npx *", "bash *", "sudo *", "make *", "rm *", "git push *", "terraform apply *", "npm publish *", "docker *", "docker build *", "find *", "sed *", "cp *", "git *", "git fetch *", "tar *", "npx tsc *", "mise *", "npm *", "npm run *"]
-    const fine = ["npm test *", "npm run deploy *", "pnpm run build *", "bun test *", "git commit *", "git add *", "cargo test *", "go test *", "pytest *", "python3 -m pytest *", "make build *", "mise run test", "npx cross-env A=1 jest"]
+    const broad = ["python3 *", "node *", "npx *", "bash *", "sudo *", "make *", "rm *", "git push *", "terraform apply *", "npm publish *", "docker *", "docker build *", "find *", "sed *", "cp *", "git *", "git fetch *", "tar *", "npx tsc *", "mise *", "npm *", "npm run *", "npm run deploy *", "make release *"]
+    const fine = ["npm test *", "pnpm run build *", "bun test *", "git commit *", "git add *", "cargo test *", "go test *", "pytest *", "python3 -m pytest *", "make build *", "mise run test", "npx cross-env A=1 jest"]
     writeFileSync(path, JSON.stringify({ version: 1, workspaces: { "/repo": [...broad, ...fine].map((pattern) => ({ permission: "bash", pattern, time: 1 })) } }))
     expect(loadApprovals("/repo", path).map((one) => one.pattern)).toEqual(fine)
   })
