@@ -368,7 +368,7 @@ export class Loop {
         execution,
         model: input.model,
         system,
-        messages: toLLMMessages(history, { model: input.model, ...(info?.keepReasoning ? { keepReasoning: info.keepReasoning } : {}) }),
+        messages: toLLMMessages(history, { model: input.model, keepReasoning: info?.keepReasoning, thinkingBound: info?.thinkingBound }),
         tools: offered,
         redirectTool: (call) => redirectDeferred(offered, call),
         makeToolContext: (call) => {

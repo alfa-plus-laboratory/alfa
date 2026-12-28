@@ -20,11 +20,20 @@ export interface Sent {
   /** Asked for, and what the prompt was estimated at */
   maxOutput: number
   promptTokens: number
+  /** Earlier thinking went along */
+  thinking: boolean
 }
 
+/**
+ * A signature or an encrypted item that can't be read, or belongs to another conversation: the
+ * session was taken up again with other tools, or a gateway passed it to another account.
+ */
+const THINKING_REFUSED = /signature[^.]{0,20}thinking|bound to a different conversation|encrypted[_ ]content/i
+
 /** undefined = nothing to change, the error stands */
-export function adjust(failure: unknown, sent: Sent): { maxOutput?: number } | undefined {
+export function adjust(failure: unknown, sent: Sent): { maxOutput?: number; withoutThinking?: true } | undefined {
   const error = toError(failure), { baseURL, modelID } = sent
+  if (sent.thinking && statusOf(error) === 400 && THINKING_REFUSED.test(messageOf(error))) return { withoutThinking: true }
   const overflow = explain(error)
   if (overflow instanceof ContextOverflowError) {
     const { promptTokens = sent.promptTokens, contextTokens } = overflow

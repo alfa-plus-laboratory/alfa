@@ -394,7 +394,7 @@ describe("★ environment vs. file precedence", () => {
     expect(provider.type).toBe("openai-chat")
   })
 
-  test("★ how reasoning is replayed is decided per provider, three different paths", () => {
+  test("★ how reasoning is replayed is decided per provider, each in its own way", () => {
     const registry = buildRegistry({
       config: {
         providers: {
@@ -409,8 +409,8 @@ describe("★ environment vs. file precedence", () => {
     })
     // The anthropic one goes by signature, no choice there: it can't accept unsigned ones
     expect(registry.resolve("minimax/MiniMax-M3").replayReasoning).toBe("signed")
-    // Responses summaries without item metadata can't be legally replayed
-    expect(registry.resolve("openai/gpt-5").replayReasoning).toBe("none")
+    // Responses takes its encrypted items back, never the summary of one
+    expect(registry.resolve("openai/gpt-5").replayReasoning).toBe("encrypted")
     // Compatible endpoints have no notion of signatures; by default send the text as is
     expect(registry.resolve("deepseek/x").replayReasoning).toBe("text")
     // An endpoint that errors on receiving reasoning_content gets it turned off in config

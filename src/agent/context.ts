@@ -27,7 +27,7 @@ import type { ToolDef } from "../tool/types.ts"
 import { isMcpTool } from "../mcp/tools.ts"
 import { contextLimits, usable } from "./limits.ts"
 import { accumulateBilled, contextTokens, emptyTokens, safe } from "./tokens.ts"
-import { compactionPoint, liveHistory, loopStartIndex } from "./to-model-messages.ts"
+import { changedAt, compactionPoint, liveHistory, loopStartIndex } from "./to-model-messages.ts"
 import { resultTokens } from "../tool/fit.ts"
 import { estimateTokens } from "../util/tokens.ts"
 
@@ -404,9 +404,7 @@ function measuredAt(history: MessageWithParts[], live: MessageWithParts[], info:
   const reply = live[at]!
   const point = compactionPoint(history)
   if (point >= 0 && history.indexOf(reply) < point) return -1
-  const clearedAt = live.reduce((latest, entry) => entry.parts.reduce((time, part) =>
-    (part.type === "tool" || part.type === "reasoning") && part.cleared ? Math.max(time, part.cleared.at) : time, latest), 0)
-  return clearedAt >= reply.info.timeCreated ? -1 : at
+  return changedAt(live) >= reply.info.timeCreated ? -1 : at
 }
 
 // ─────────────────────────────────────────────── Report

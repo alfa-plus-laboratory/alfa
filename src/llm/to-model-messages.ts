@@ -260,8 +260,8 @@ function toAssistantContent(content: LLMContent[], replay: ReasoningReplay, repl
         // every tool decision, and without that bit, its next step can only reverse-engineer
         // its earlier judgment from "which tools I called".
         if (replay === "none") break
-        if (item.text.length === 0) break
         if (replay === "text") {
+          if (item.text.length === 0) break
           // Compatible endpoints: send plain text back; the SDK serializes it as
           // `reasoning_content`. There's no such thing as a signature — on this path the
           // thinking was dug out of content in the first place
@@ -279,9 +279,9 @@ function toAssistantContent(content: LLMContent[], replay: ReasoningReplay, repl
           parts.push({
             type: "reasoning",
             text: item.text,
-            // The signature must be sent back verbatim, or Anthropic rejects history
-            // containing thinking
-            providerOptions: { anthropic: { signature: item.signature } },
+            // Must be sent back verbatim, or history containing thinking is rejected
+            providerOptions: replay === "encrypted" ? { openai: { reasoningEncryptedContent: item.signature } }
+              : { anthropic: item.redacted ? { redactedData: item.signature } : { signature: item.signature } },
           })
         }
         break

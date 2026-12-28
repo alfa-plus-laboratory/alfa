@@ -88,6 +88,11 @@ export interface ModelInfo {
    * all of it, for models trained to have it. Absent = "loop".
    */
   keepReasoning?: "loop" | "all"
+  /**
+   * Its thinking is valid only behind exactly the conversation that produced it. Once
+   * something in front of it is taken out or folded, it has to go too.
+   */
+  thinkingBound?: true
   /** Tokens the server counted for each one we estimated. Absent = it hasn't counted yet */
   tokenRatio?: number
   /** Runs on the user's own hardware. See isLocalEndpoint in llm/endpoint.ts */
@@ -188,7 +193,8 @@ export interface ResponsesTextMetadata {
 
 export type LLMContent =
   | { type: "text"; text: string; responses?: ResponsesTextMetadata }
-  | { type: "reasoning"; text: string; signature?: string }
+  /** signature: see ReasoningPart. A block with one goes back even if its text is empty */
+  | { type: "reasoning"; text: string; signature?: string; redacted?: true }
   | { type: "tool-call"; callID: string; tool: string; input: unknown }
   /** data is a `data:` URL. filename only labels the note sent when the model takes no images */
   | { type: "file"; mediaType: string; data: string; filename?: string }
@@ -275,7 +281,7 @@ export type LLMEvent =
   | { type: "text-end"; id: string; responses?: ResponsesTextMetadata }
   | { type: "reasoning-start"; id: string }
   | { type: "reasoning-delta"; id: string; text: string }
-  | { type: "reasoning-end"; id: string; signature?: string }
+  | { type: "reasoning-end"; id: string; signature?: string; redacted?: true }
   /** The model has started emitting this tool call's arguments (not complete yet) */
   | { type: "tool-input-start"; callID: string; tool: string }
   /** More of the arguments, as raw JSON text. Only for showing that a long call is growing */

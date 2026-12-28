@@ -127,13 +127,39 @@ describe("Anthropic: output_config.effort by generation", () => {
    *   400. Before the generation table these got `disabled` whenever /think was off.
    */
   test("★ models whose thinking can't be turned off never get `disabled`", async () => {
-    for (const modelID of ["claude-fable-5", "claude-fable-5-1", "claude-mythos-5", "claude-opus-5-5"]) {
+    // The later ones refuse a request whose old thinking doesn't fit any more, unless told to
+    // leave it out; they think either way, so that goes along with thinking off too
+    const bound = { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } }
+    for (const [modelID, off, on] of [
+      ["claude-fable-5", undefined, { type: "adaptive" }], ["claude-mythos-5", undefined, { type: "adaptive" }],
+      ...["claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"].map((one) => [one, bound, bound] as const),
+    ] as const) {
       const body = await officialBody(modelID, { effort: "max" })
-      expect(body.thinking).toBeUndefined()
+      expect([modelID, body.thinking]).toEqual([modelID, off])
       expect(body.temperature).toBeUndefined()
       expect(body.output_config).toEqual({ effort: "max" })
-      expect((await officialBody(modelID, { thinking: true })).thinking).toEqual({ type: "adaptive" })
+      expect((await officialBody(modelID, { thinking: true })).thinking).toEqual(on)
     }
+  })
+
+  test("★ a Claude newer than the table gets the rules and the window of the newest, dated or behind a gateway's prefix", async () => {
+    for (const modelID of ["claude-opus-6", "claude-sonnet-5-7", "claude-haiku-6-1", "claude-opus-6-20270301", "anthropic/claude-opus-5-6"]) {
+      const { info } = anthropicProvider({ id: "a", apiKey: "k" }).resolve(modelID, {})
+      expect([modelID, info.limit, info.thinkingBound]).toEqual([modelID, { context: 1_000_000, output: 128_000 }, true])
+      expect((await officialBody(modelID, { effort: "xhigh" })).thinking).toMatchObject({ type: "adaptive" })
+    }
+    // Older ones and other makers' names are no newer Claude
+    for (const modelID of ["claude-3-5-sonnet-20241022", "claude-sonnet-4-5", "MiniMax-M3", "claude-ish-coder"]) {
+      const { info } = anthropicProvider({ id: "a", apiKey: "k" }).resolve(modelID, {})
+      expect(info.limit.context).toBeLessThan(1_000_000)
+      expect([info.thinkingBound, info.keepReasoning]).toEqual([undefined, undefined])
+    }
+  })
+
+  test("Haiku 5.5 can be turned off, but not at the two highest levels; without thinking none of the old goes back", async () => {
+    expect(await officialBody("claude-haiku-5-5", { effort: "max" })).toMatchObject({ thinking: { type: "disabled" }, output_config: { effort: "high" } })
+    const resolve = (thinking: boolean) => anthropicProvider({ id: "a", apiKey: "k" }).resolve("claude-haiku-5-5", { thinking })
+    expect([resolve(true).replayReasoning, resolve(false).replayReasoning]).toEqual(["signed", "none"])
   })
 
   test("4.6 has no xhigh: rounds down to high, max stays max", async () => {

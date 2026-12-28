@@ -23,8 +23,9 @@ import type { MessageWithParts, Part, ToolPart } from "../session/schema.ts"
 export interface ConvertOptions {
   /** The model for this request. Decides whether reasoning signatures and Responses item metadata can still be sent. */
   model?: ModelRef
-  /** See ModelInfo.keepReasoning */
+  /** See ModelInfo */
   keepReasoning?: ModelInfo["keepReasoning"]
+  thinkingBound?: ModelInfo["thinkingBound"]
 }
 
 export const INTERRUPTED = "The user interrupted this call. Part of its work may be done: check before you rely on it or run it again."
@@ -144,11 +145,25 @@ function endedLoop({ info, parts }: MessageWithParts): boolean {
   return !parts.some((part) => part.type === "tool" && part.state.status !== "pending")
 }
 
+/**
+ * When something the model had was last taken away: folded, cleared or cut. What a reply from
+ * before that reported about its prompt, or thought behind it, doesn't fit this history any
+ * more. 0 = never.
+ */
+export function changedAt(live: readonly MessageWithParts[]): number {
+  return live.reduce((latest, entry) => entry.parts.reduce((time, part) =>
+    part.type === "compact" ? Math.max(time, part.timeCreated)
+    : (part.type === "tool" || part.type === "reasoning") && part.cleared ? Math.max(time, part.cleared.at) : time, latest), 0)
+}
+
 export function toLLMMessages(history: MessageWithParts[], options: ConvertOptions = {}): LLMMessage[] {
   const out: LLMMessage[] = []
 
   const live = liveHistory(history).messages
   const loopStart = loopStartIndex(live)
+  // ★ All of the thinking in front of the change, never a part of it: the oldest blocks may be
+  //   missing, one from the middle may not
+  const stale = options.thinkingBound ? changedAt(live) : 0
 
   for (const [index, entry] of live.entries()) {
     if (entry.info.role === "user") {
@@ -168,7 +183,8 @@ export function toLLMMessages(history: MessageWithParts[], options: ConvertOptio
       (options.model.providerID === entry.info.providerID && options.model.modelID === entry.info.modelID)
 
     // See the note above loopStartIndex
-    const content = assistantContent(entry.parts, sameModel && (options.keepReasoning === "all" || index > loopStart), !!options.model && sameModel)
+    const thinking = sameModel && (options.keepReasoning === "all" || index > loopStart) && entry.info.timeCreated > stale
+    const content = assistantContent(entry.parts, thinking, !!options.model && sameModel)
     if (content.length === 0) {
       // Some providers 400 on an empty assistant message. Skip the whole thing —
       // its tool results must be skipped too, or they're orphan tool_results (also a 400).
@@ -242,11 +258,13 @@ function assistantContent(parts: Part[], keepReasoning: boolean, keepResponses: 
         })
         break
       case "reasoning":
-        if (!keepReasoning || part.cleared || part.text.length === 0) break
+        // No text and a signature is how current Claude and GPT models hand it over
+        if (!keepReasoning || part.cleared || (part.text.length === 0 && !part.signature)) break
         content.push({
           type: "reasoning",
           text: part.text,
           ...(part.signature ? { signature: part.signature } : {}),
+          ...(part.redacted ? { redacted: true } : {}),
         })
         break
       case "tool":

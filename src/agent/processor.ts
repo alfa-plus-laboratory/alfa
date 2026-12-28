@@ -149,6 +149,7 @@ export class Processor {
         // The signature must be stored. If it's missing when fed back next turn, Anthropic
         // rejects the whole thinking block.
         if (event.signature) part.signature = event.signature
+        if (event.redacted) part.redacted = true
         if (part.time) part.time.end = Date.now()
         this.save(part)
         this.emitter.emit({ type: "part.end", part })

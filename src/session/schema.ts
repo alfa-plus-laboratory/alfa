@@ -68,10 +68,13 @@ export const ReasoningPartSchema = z.object({
   type: z.literal("reasoning"),
   text: z.string(),
   /**
-   * Anthropic's thinking signature. Must be sent back verbatim when replaying history,
-   * or you get a 400. Drop it when switching models — other providers don't accept it.
+   * What makes the provider take this thinking back: Anthropic's signature, or the encrypted
+   * reasoning of a Responses model. Must be sent back verbatim when replaying history, or you
+   * get a 400. Drop it when switching models: other providers don't accept it.
    */
   signature: z.string().optional(),
+  /** The signature is the content of a `redacted_thinking` block, which has no text */
+  redacted: z.literal(true).optional(),
   /** Taken out of the context to make room; it stays in the store. See ToolPart.cleared */
   cleared: z.object({ at: z.number() }).optional(),
   time: z.object({ start: z.number(), end: z.number().optional() }).optional(),

@@ -117,11 +117,19 @@ export function stream(registry: LLMRegistry, request: LLMRequest): StreamHandle
       }
       log.warn("request changed after a refusal", { model: request.model, reason: String(failure.error).slice(0, 300) })
       maxOutput = change.maxOutput ?? maxOutput
+      if (change.withoutThinking) forgetful.add(memoryKey(request))
       current = attempt(registry, request, maxOutput)
     }
   }
   return { info: first.info, events: events(), toolsStarted: () => current.toolsStarted() }
 }
+
+/**
+ * Sessions whose earlier thinking was refused, by model. It stays in the history, so sent
+ * again it would be refused again at every step.
+ */
+const forgetful = new Set<string>()
+const memoryKey = ({ execution, model }: LLMRequest): string => `${execution?.sessionId ?? ""} ${model.providerID}/${model.modelID}`
 
 /** What the estimate of a prompt may be short by */
 const ESTIMATE_MARGIN = 256
@@ -174,7 +182,7 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
   })
 
   const messages: ModelMessage[] = toModelMessages(request.messages, {
-    replay: resolved.replayReasoning ?? "signed",
+    replay: forgetful.has(memoryKey(request)) ? "none" : resolved.replayReasoning ?? "signed",
     replayResponses: resolved.replayResponses === true,
     nativeApplyPatch,
     images: resolved.info.images !== false,
@@ -287,7 +295,7 @@ function attempt(registry: LLMRegistry, request: LLMRequest, corrected: number |
   return {
     info: resolved.info, toolsStarted: () => toolsStarted,
     events: request.restartable && resolved.replayReasoning === "text" ? closeThinking(measured()) : measured(),
-    target: { modelID: request.model.modelID, maxOutput, promptTokens, ...(baseURL !== undefined ? { baseURL } : {}) },
+    target: { modelID: request.model.modelID, maxOutput, promptTokens, thinking: messages.some((one) => Array.isArray(one.content) && one.content.some((part) => part.type === "reasoning")), ...(baseURL !== undefined ? { baseURL } : {}) },
   }
 }
 
@@ -362,6 +370,7 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
    *   piece of thinking in history.
    */
   let pendingSignature: string | undefined
+  let redacted: true | undefined
 
   for await (const part of fullStream) {
     switch (part.type) {
@@ -390,7 +399,8 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
 
       case "reasoning-start":
         currentReasoning = part.id || nextID("rsn")
-        pendingSignature = undefined
+        pendingSignature = redactedThinking(part.providerMetadata)
+        redacted = pendingSignature !== undefined || undefined
         yield { type: "reasoning-start", id: currentReasoning }
         break
       case "reasoning-delta": {
@@ -408,7 +418,7 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
         yield {
           type: "reasoning-end",
           id: part.id || currentReasoning || nextID("rsn"),
-          ...(signature ? { signature } : {}),
+          ...(signature ? { signature, ...(redacted ? { redacted } : {}) } : {}),
         }
         currentReasoning = undefined
         pendingSignature = undefined
@@ -502,13 +512,21 @@ function promptProgress(raw: unknown): LLMEvent | undefined {
   return { type: "prefill", processed, total, cached: typeof cache === "number" ? cache : 0 }
 }
 
-/** Anthropic's thinking signature. Must go back verbatim when replaying history, or 400. */
+interface ReasoningMetadata {
+  anthropic?: { signature?: unknown; redactedData?: unknown }
+  openai?: { reasoningEncryptedContent?: unknown }
+}
+
+/** See ReasoningPart.signature. Must go back verbatim when replaying history, or 400. */
 function extractSignature(metadata: unknown): string | undefined {
-  if (!metadata || typeof metadata !== "object") return undefined
-  const anthropic = (metadata as Record<string, unknown>)["anthropic"]
-  if (!anthropic || typeof anthropic !== "object") return undefined
-  const signature = (anthropic as Record<string, unknown>)["signature"]
-  return typeof signature === "string" ? signature : undefined
+  const { anthropic, openai } = (metadata ?? {}) as ReasoningMetadata
+  const signature = anthropic?.signature ?? openai?.reasoningEncryptedContent
+  return typeof signature === "string" && signature.length > 0 ? signature : undefined
+}
+
+function redactedThinking(metadata: unknown): string | undefined {
+  const data = ((metadata ?? {}) as ReasoningMetadata).anthropic?.redactedData
+  return typeof data === "string" ? data : undefined
 }
 
 /** Missing SDK fields remain unknown in diagnostics, even though legacy billing uses zero. */
