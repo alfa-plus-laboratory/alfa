@@ -139,6 +139,8 @@ describe("a rule about files", () => {
       "git log -p -- internal/plan.txt", "git log -p internal/plan.txt", "git log -p -1 -- internal", "git log -p -- ':(glob)internal/*'", "git show HEAD -- internal/plan.txt", "git show HEAD:internal/plan.txt", "git log -L1,1:internal/plan.txt", "git annotate internal/plan.txt", "git blame internal/plan.txt",
       "git -C internal log -p", "cd internal && git log -p", "git show HEAD:./plan.txt | cat; cd internal && git show HEAD:./plan.txt", "git format-patch -1 --stdout -- internal", "git archive HEAD internal", "git cat-file -p HEAD:internal/plan.txt", "git diff --no-index /dev/null internal/plan.txt", "git grep INTERNAL -- internal",
     ])
+    // A folder of a commit is compared with all there is on the disk, and named from there
+    for (const command of ["git diff HEAD:src", "git diff HEAD:src HEAD:internal", "git diff $(git rev-parse HEAD:internal)", "git diff HEAD^{tree}"]) expect([command, (await judged(hidden, command)).outcome]).not.toEqual([command, "run"])
     // The first commit has the file in it, so the patch does
     await all("deny", hidden, ["git log -p", "git log -p -1", "git show", "git show HEAD"])
     for (const mode of ["default", "plan", "acceptEdits"] as const) await all("deny", hidden, ["git log -p -- internal/plan.txt", "git show HEAD"], { mode })

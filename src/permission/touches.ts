@@ -13,7 +13,7 @@
  */
 import { existsSync } from "node:fs"
 import { basename, dirname, join, relative } from "node:path"
-import type { GitOfLine } from "../env/git.ts"
+import { NO_PLACE, type GitOfLine } from "../env/git.ts"
 import { within } from "../fs/guard.ts"
 import { findWorkspaceRoot } from "../fs/workspace.ts"
 import { filesBelow, isFolder, leavesOut, nameMatcher } from "./files.ts"
@@ -457,8 +457,8 @@ function git(args: readonly string[], hands: Hands): void {
         limited ||= !behind?.others && (folder || existsSync(path))
         if (folder) hands.through({ mode: "read", folder: path, leavesOut: untracked, gone, ...told }); else hands.reads([path])
       }
-      // `HEAD~3` and nothing else is about everything
-      if (!limited && (words.length > 0 || inTree.length === 0)) hands.through({ mode: "read", folder: top, leavesOut: untracked, gone, ...told })
+      // `HEAD~3` and nothing else is about everything, and so is `git diff HEAD:src`
+      if (shown === NO_PLACE || (!limited && (words.length > 0 || inTree.length === 0))) hands.through({ mode: "read", folder: top, leavesOut: untracked, gone, ...told })
     }
   }
   if (sub === "grep") {

@@ -123,12 +123,16 @@ function filesInPatch(dir: string, root: string, sub: string, options: readonly 
 
 const NO_SUCH_COMMIT = /^fatal: (?:bad revision|ambiguous argument|your current branch '.*' does not have any commits)/
 
-/** Is one of these names, `4b825dc` say, a file's contents by themselves? Then nothing tells which file it was */
-function isBareFile(dir: string, root: string, names: readonly string[]): boolean {
-  if (names.length === 0) return false
-  const types = look(["cat-file", "--batch-check"], dir, root, names.map((name) => `${name}^{}\n`).join(""))
-  return types === undefined || /^\S+ blob \d+$/m.test(types)
+/**
+ * What these names stand for by themselves, `4b825dc` say: a `blob` is a file's contents, and
+ * nothing tells which file it was. undefined = git doesn't say
+ */
+function bareTypes(dir: string, root: string, names: readonly string[]): string[] | undefined {
+  if (names.length === 0) return []
+  return look(["cat-file", "--batch-check"], dir, root, names.map((name) => `${name}^{}\n`).join(""))?.split("\n").flatMap((line) => /^\S+ (\w+) \d+$/.exec(line)?.[1] ?? [])
 }
+/** Whatever its operands say, it may show every file there is */
+export const NO_PLACE = "git diff of a folder in a commit doesn't tell where its files are"
 
 /** The user has pressed Enter and waits: going without beats getting stuck in a huge repository */
 const TIMEOUT_MS = 2_000
@@ -180,10 +184,14 @@ export class GitOfLine {
     // `HEAD^{/a:b}`, `main@{2026-01-01 10:00}` and `:/a` are commits, and the `:` in them stands in front of no file
     if (words.some((word, at) => named.has(at) && (/\{(?![\w-]*\})/.test(word) || word.startsWith(":/")))) return "it names a commit by a text or a time"
     const about = words.filter((word, at) => named.has(at) && (!word.includes(":") || (dash >= 0 && at > dash) || /^:[!^(]/.test(word))), options = words.filter((_, at) => !named.has(at))
+    // `git diff HEAD:src` compares a folder of a commit with the files on the disk, and names each from there
+    if (sub === "diff" && words.some((word, at) => named.has(at) && !about.includes(word))) return NO_PLACE
     if (operands.length > 0 && about.every((word) => word === "--")) return undefined
     return this.once(["patch", dir, sub, ...options, "--", ...about], () => {
       if (!this.looks(dir)) return "git may start a program that this repository names"
-      if (isBareFile(dir, this.root, about.filter((word) => word !== "--"))) return "git would show a file without saying which one it is"
+      const types = bareTypes(dir, this.root, about.filter((word) => word !== "--"))
+      if (types === undefined || types.includes("blob")) return "git would show a file without saying which one it is"
+      if (sub === "diff" && types.includes("tree")) return NO_PLACE
       return filesInPatch(dir, this.root, sub, options, about)
     })
   }
