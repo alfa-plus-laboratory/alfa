@@ -129,6 +129,50 @@ describe("a day of commands", () => {
     }
   })
 
+  /** The first is approved for good; which of the others still ask */
+  const askedAfter = async (approved: string, later: readonly string[]) => {
+    const { runs, asked, stored } = gateIn("default", "always")
+    await runs(approved)
+    expect([approved, stored.length]).toEqual([approved, 1])
+    const found: Array<[string, boolean]> = []
+    for (const command of later) { const before = asked.length; await runs(command); found.push([command, asked.length > before]) }
+    return found
+  }
+
+  test("★ an always covers no option that runs a program, publishes or reaches elsewhere, however it is spelled", async () => {
+    for (const [approved, later] of Object.entries({
+      "git grep -n hello": ["git grep -O'./x;' hello", "git grep --open='./x;' hello", "git grep -O./x hello"],
+      "git fetch origin": ["git fetch --upload-pac='./x;' origin", "git fetch --upload\"-pack=./x\" origin", "git \"fetch\" --upload-pack=./x origin", "git fetch {--upload-pack=./x,origin}", "git fetch $X", "git fetch 'ext::./x'", "git fetch origin +old:main", "git fetch ."],
+      "git pull": ["git pull --upload-pac=./x origin main", "git pull . other:main --force"], "git clone https://x.example/y": ["git clone -c core.sshCommand=./x https://x.example/y", "git clone -u ./x https://x.example/y", "git clone 'ext::./x' z"],
+      "git ls-remote origin": ["git ls-remote --upload-pa=./x origin"], "git difftool HEAD": ["git difftool -y -x ./x HEAD"], "git archive HEAD": ["git archive --remote=. --exe=./x HEAD"], "git commit -m x": ["git commit -F notes.txt", "git commit --no-verify -m x", "git \"push\""], "git remote add a https://x.example/y": ["git remote add b ext::./x"],
+      "git reflog": ["git reflog expire --all"], "git lfs pull": ["git lfs migrate import"], "git worktree list": ["git worktree remove x"],
+      "gtimeout 60 npm test": ["gtimeout 5 rm -rf src", "gtimeout 60 git push"], "genv A=1 npm test": ["genv A=1 node x.js"], "arch -x86_64 npm test": ["arch -x86_64 rm -rf src"], "chronic make test": ["chronic make x"], "corepack pnpm test": ["corepack pnpm dlx x"], "xcrun swift test": ["xcrun swift x"],
+      "newtool a": ["newtool b", "newtool a -- rm x", "newtool a npm test"], "with-env a": ["with-env b"],
+      "fd foo src": ["fd . -X rm", "fd -Hx ./x", "fd foo --exec-batch ./x"], "split -l 1 README.md": ["split --filter=./x README.md", "split --fi=./x README.md", "split $'--filter=./x' README.md"], "man ls": ["man -P ./x ls"], "zip a.zip src": ["zip a.zip src -T -TT ./x", "zip -rm a.zip src"], "vim README.md": ["vim -c '!./x' README.md"],
+      "tar czf a.tgz src": ["tar czf a.tgz src --checkpoint=1 --checkpoint-act=exec=./x", "tar czf a.tgz src --info-script=./x", "tar czfF a.tgz ./x src", "tar cf h:x src --rsh-command=./x", "tar xzf a.tgz", "tar czf a.tgz *"], "tar -cf a.tar src": ["tar -cM -L1 -F ./x -f a.tar src"],
+      "docker build -t x .": ["docker build --push -t x/y .", "docker build -o type=registry .", "docker build https://x.example/y.git", "docker buildx prune"], "docker buildx build .": ["docker buildx build --push ."], "docker compose build": ["docker compose build --push"],
+      "npm audit": ["npm audit fix --force", "npm audit --fix"], "npm run build": ["npm run build --script-shell=./x"], "npm test": ["npm test --node-options='-r ./x'", "npm \"publish\"", "npm test $X"], "npm config get x": ["npm config set script-shell ./x"], "npm dist-tag ls": ["npm dist-tag add x@1 latest"], "npm version": ["npm version major"], "npm pkg get name": ["npm pkg set scripts.test=./x"],
+      "make build": ["make build \"deploy\"", "make build SHELL=./x", "make build CC='sh x'"], "./gradlew build": ["./gradlew build -Px=1 publishToMavenLocal", "./gradlew build --init-script x"], "mvn test": ["mvn test -Dexec.executable=./x exec:exec"], "nox -s test": ["nox -s release"], "dotnet build": ["dotnet build -t:Publish"],
+      "cargo build": ["cargo build --config 'build.rustc-wrapper=\"./x\"'"], "cargo watch -x test": ["cargo watch -s ./x"], "cargo +nightly test": ["cargo +nightly publish", "cargo +nightly run"], "go build ./...": ["go build -ldflags='-extld=./x' ./..."], "go mod tidy": ["go mod edit -replace a=../b"], "go env": ["go env -w GOFLAGS=-toolexec=./x"],
+      "bundle install": ["bundle exec rails x", "bundle config set a b"], "pandoc a.md": ["pandoc a.md --lua-filter=./x"], "svn status": ["svn commit -m x"], "gpg --list-keys": ["gpg --export-secret-keys x"],
+    })) expect([approved, (await askedAfter(approved, later)).filter(([, asked]) => !asked)]).toEqual([approved, []])
+    // Neither do these get one
+    for (const command of ["go test $X", "python3 -c \"$X\"", "git -C src push", "git --no-pager reset --hard", "docker --context x push y", "helmfile diff", "oc get pods", "npx rimraf dist", "docker build --push ."]) {
+      const { runs, asked } = gateIn("default", "always")
+      await runs(command)
+      expect([command, asked[0]?.forbidAlways]).toEqual([command, true])
+    }
+  })
+
+  test("★ and it goes on covering the same work with other names and ordinary options", async () => {
+    for (const [approved, later] of Object.entries({
+      "git add -A": ["git add src/a.ts", "git add -u"], "git commit -m x": ["git commit -am \"fix: delete the 'old' push\"", "git commit --amend --no-edit"], "git fetch origin": ["git fetch --all --prune", "git fetch origin feature/x"], "git pull": ["git pull --rebase origin main", "git pull --ff-only"], "git merge main": ["git merge --no-ff feature/x"], "git cherry-pick a": ["git cherry-pick -x b"], "git clone https://x.example/y": ["git clone --depth 1 https://x.example/z"], "git grep foo": ["git grep -n -i bar -- src"], "git submodule update": ["git submodule update --init --recursive"], "git describe": ["git describe --tags --always"], "git ls-remote origin": ["git ls-remote --heads origin"],
+      "docker build -t x .": ["docker build -f Dockerfile.dev -t y --build-arg A=1 ."], "docker compose up -d": ["docker compose up --build web"], "tar czf a.tgz src": ["tar czf b.tgz lib --exclude=node_modules"], "tar -xzf a.tgz -C out": ["tar -xvzf b.tgz -C out --strip-components=1"], "zip -r a.zip src": ["zip -qr b.zip lib"], "fd foo src": ["fd -e ts bar"], "split -l 1 README.md": ["split -b 10 README.md part-"],
+      "npm run build": ["npm run build -- --mode production"], "npm audit": ["npm audit --json"], "go build ./...": ["go build -o bin/x -ldflags \"-s -w -X main.v=1\" ./cmd/x"], "go test ./...": ["go test -run TestX -v ./pkg"], "cargo test": ["cargo test -p x -- --nocapture"], "cargo +nightly test": ["cargo +nightly test -p x"], "make test": ["make test -j8 V=1 TEST=tests/a.py"], "./gradlew test": ["./gradlew test --tests a.B --info"], "mvn test": ["mvn test -Dtest=FooTest -pl mod"], "dotnet build": ["dotnet build -c Release"],
+      "pytest": ["pytest -k delete tests/test_delete.py"], "svn status": ["svn status src"], "bundle install": ["bundle install --jobs 4"], "npx vitest run": ["npx vitest run -t 'deletes the thing'"],
+    })) expect([approved, (await askedAfter(approved, later)).filter(([, asked]) => asked)]).toEqual([approved, []])
+  })
+
   test("★ next to a command that was approved, git needs an approval too: there it runs with the settings of the user", async () => {
     const { runs, asked } = gateIn("default", "always")
     await runs("npm test")

@@ -369,11 +369,13 @@ export class PermissionGate {
       (each.away || !mayLast(approvalWords(each.command)) || !this.isRemembered(each.command)))
   }
 
-  /** ★ Where an "always" would store the whole command, only that one was approved, whatever a wider rule from before says: `tool *` was no yes to `tool -c 'rm x'` */
+  /**
+   * ★ Compared with the rule an "always" would store for this very command, and not with a wider
+   *   one: `tool *` was no yes to `tool -c 'rm x'`, nor `bundle install *` to `bundle exec rails`
+   */
   private isRemembered(command: ShellCommand): boolean {
-    const words = approvalWords(command), text = words.join(" ")
-    if (alwaysPattern(words).endsWith(" *")) return this.isApproved("bash", text)
-    return this.listApproved().some((rule) => rule.permission === "bash" && rule.pattern === text)
+    const pattern = alwaysPattern(approvalWords(command))
+    return this.listApproved().some((rule) => rule.permission === "bash" && rule.pattern === pattern)
   }
 
   /** `cp x .git/hooks/pre-commit`, also through a link, `cp x ~/.bashrc`, `tar cf - .env`: a yes to `cp *` was given for other files */
