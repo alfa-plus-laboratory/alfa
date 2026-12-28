@@ -93,12 +93,7 @@ export interface GateOptions {
     /** Throws when the user declines */
     ask(path: string, input: AskInput): Promise<void>
   }
-  /**
-   * The user picked always; store these. Left unwired, they only last for this process.
-   *
-   * Where and how they are stored is not the gate's concern (see
-   * permission/approvals.ts). That is why tests can stay off the filesystem entirely.
-   */
+  /** The user picked always; store these (see approvals.ts). Left unwired, they last for this process */
   remember?(rules: Ruleset): void
 }
 
@@ -169,19 +164,12 @@ export class PermissionGate {
     return [...this.approved, ...this.sessionApproved]
   }
 
-  /**
-   * Load back the always rules saved last time. **Only allow is accepted**: a deny read
-   * from that file would silently change the gate's verdicts, and the user would have no
-   * way at all to tell where it came from.
-   */
+  /** The always rules saved last time. Only allows: nobody could tell where a deny came from */
   restoreApproved(rules: Ruleset): void {
     this.approved = rules.filter((rule) => rule.action === "allow")
   }
 
-  /**
-   * The user said stop remembering. The persisted copy is cleared by the caller; the
-   * gate doesn't know about files.
-   */
+  /** The persisted copy is cleared by the caller; the gate doesn't know about files */
   forgetApproved(): number {
     const count = this.approved.length + this.sessionApproved.length
     this.approved = []
@@ -570,15 +558,8 @@ function pausedAndRejected(permission: string, target: string): string {
 }
 
 /**
- * Narrow the scope of always.
- *
- * In opencode, always is `*` across the board: one click opens that permission up
- * completely. Dangerous for edit, and for MCP, where a yes to one tool was a yes to every
- * tool of every server.
- *
- * ⚠ Mind the wildcard semantics: in this implementation `*` is `.*` and **crosses
- *   `/`**. So `src/foo/*` in fact also matches `src/foo/a/b/c.ts`. That's wider than
- *   the literal intuition, but still far narrower than `*`.
+ * What an always covers. Not `*`: with that a yes to one tool of an MCP server was one to every
+ * tool of every server. ⚠ `*` crosses `/` here, so `src/foo/*` has `src/foo/a/b.ts` in it.
  */
 export function narrowAlways(permission: string, pattern: string): string {
   switch (permission) {
@@ -590,9 +571,7 @@ export function narrowAlways(permission: string, pattern: string): string {
       if (hasSecretName(pattern) || isProtectedPath(pattern, "/") || dirname(pattern) === ".") return pattern
       return dirname(pattern) + "/*"
     case "webfetch":
-      // Narrow to one origin. Storing the whole URL is as good as storing nothing (the
-      // next page asks again), while `*` means "go anywhere from now on"; what the
-      // user nodded to was "this site is fine to look at", not "the whole web is open"
+      // With the whole URL the next page asks again. What the user nodded to is this site
       return webOrigin(pattern)
     case "mcp":
     case "extension":
@@ -602,10 +581,7 @@ export function narrowAlways(permission: string, pattern: string): string {
   }
 }
 
-/**
- * `https://docs.example.com/a/b?x=1` → `https://docs.example.com/*`. Falls back to the
- * original text if it can't be parsed.
- */
+/** `https://docs.example.com/a/b?x=1` → `https://docs.example.com/*` */
 function webOrigin(pattern: string): string {
   try {
     const url = new URL(pattern)

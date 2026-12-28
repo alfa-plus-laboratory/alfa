@@ -1,35 +1,15 @@
 /**
  * What the classifier gets to see: the operation, and what the user has actually said.
  *
- * ── The user's words come from history, not from a variable ──
- * The previous reviewer saw one string, "the user's last message", kept in a variable in
- * main.ts. Two things went wrong with that. An answer given through the ask tool is a
- * tool result, not a user message, so after "should I delete it?" → "yes" the reviewer
- * still only saw the original request — the confirmation the whole scoring design relies
- * on never reached it. And a reply like "go ahead" says nothing without the question it
- * answers; the judge before that one called a plain "confirm" ambiguous for exactly this
- * reason (see the header of prompt/safety.ts). So the evidence is read from the session:
- * the user's last few messages, their answers to the agent's questions, and the tail of
- * the agent message the latest reply answers — the last one labelled as agent-written.
+ * ★ The user's words are read from the session: the last few messages, the answers to the agent's
+ *   questions, and the end of what the latest reply answers, labelled as the agent's. While it was
+ *   only the last message, the yes to "should I delete it?" never arrived, and "go ahead" said
+ *   nothing. Only what the user typed or picked counts as theirs; an agent that writes "the user
+ *   approved this" into a command has not produced a message.
  *
- * ★ Only text the user typed or picked counts as the user. Synthetic user messages
- *   (subagent reports, environment notes) are skipped, and the operation itself is
- *   described under its own key: an agent that writes "the user approved this" into a
- *   command has not produced a user message.
- *
- * ── What the command runs, not just its name ──
- * For bash, `details.projectScripts` carries the repository text the command executes
- * (package.json scripts, a Makefile recipe, a script file's head; see scripts.ts). Tool
- * results stay out: the classifier sees operations, never what earlier operations
- * returned, so a poisoned file can't argue with it. The script text is the exception
- * because it *is* the operation.
- *
- * ── Sizes ──
- * Everything is clipped, visibly. The old reviewer refused anything over 48,000
- * characters outright, which meant a new 45 KB file could not be written in auto at
- * all; a clipped diff still shows what kind of change it is. The edit card's `preview`
- * (a second copy of the diff) and bash's `segments` (the command again, split) are
- * dropped rather than sent twice.
+ * Of a project command it sees the text that will run (scripts.ts). Results of tools stay out, so
+ * that a poisoned file can't argue with it. Everything is clipped, visibly: a clipped diff still
+ * shows what kind of change it is, and refusing long ones kept a 45 KB file from being written.
  */
 import { within } from "../../fs/guard.ts"
 import type { MessageWithParts } from "../../session/schema.ts"

@@ -53,15 +53,8 @@ interface ModeInfo {
 }
 
 /**
- * Display text for the modes.
- *
- * **Fetched fresh every time**, not made a module-level constant: the UI language can
- * be changed at runtime with /language, and a constant table frozen at import time
- * won't follow — a slip like that only surfaces on some line after the language
- * switch, and is hard to trace back to its cause.
- *
- * The mode names themselves are not translated: they are the
- * argument to `/permission <mode>`, and once translated the user couldn't type them.
+ * Display text for the modes. No constant, because /language can change it while alfa runs. The
+ * names aren't translated: the user types them behind `/permission`.
  */
 export function modeInfo(mode: PermissionMode): ModeInfo {
   switch (mode) {

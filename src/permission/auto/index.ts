@@ -1,38 +1,17 @@
 /**
- * auto mode's decision for one operation: fast path → classifier scores → policy.
+ * auto mode's decision for one operation: what runs anyway (fastpath.ts), else the classifier's
+ * scores (classifier.ts, llm.ts) for the evidence (evidence.ts) on four questions (rubric.ts),
+ * with the levels that the program knows by itself (floors.ts), and what follows (policy.ts).
  *
- * The pieces, each replaceable on its own:
- *   fastpath.ts   what runs without a classifier call
- *   evidence.ts   what the classifier is shown
- *   floors.ts     levels the program knows by itself, whatever the classifier says
- *   rubric.ts     the four questions and their levels
- *   classifier.ts the backend interface (llm.ts today; a System-One model such as Jev
- *                 plugs in here)
- *   policy.ts     scores → run or block, and the text the agent gets back
+ * ★ A failure is no verdict. A timeout or an unreadable answer blocks, because nobody reviewed
+ *   the operation, but the agent is told that the review failed and that it may try again: one
+ *   flaky request made it abandon ordinary steps. A second failure in a row goes to the user.
+ * ★ No approval is remembered. A yes of the user counts because the next score reads it.
  *
- * ── Failure is not a verdict ──
- * A timeout, a provider error or an unreadable answer blocks the operation — running
- * something nobody reviewed is not an option — but the agent is told it was the review
- * that failed, and that retrying is fine. The previous reviewer said "do not retry" for
- * both, so one flaky request made the agent abandon a perfectly ordinary step. A second
- * failure in a row goes to the user (see the gate).
- *
- * ★ No approval is remembered. Each call is scored on its own evidence, so leaving auto
- *   leaves nothing behind, and a "yes" from the user counts because it is in the
- *   history the next score reads, not because a grant was written somewhere.
- *
- * ── The classifier can be turned off ──
- * Settings → Auto classifier → Off, behind a warning the user has to get past (the
- * cursor starts on "keep it on"). Off means every operation the fast path would have
- * sent here runs unscored: no classifier call, no block, so the gate's pause after
- * repeated blocks never trips either. What stays is outside this file: deny rules
- * (checked by the gate before it gets here), the saved OS sandbox setting and the first
- * outside-the-workspace read question (security/access.ts). Someone running alfa inside
- * a disposable box, or whose classifier model keeps failing, would otherwise have to
- * leave auto and answer prompts all day.
- * ⚠ `enabled` is read per call, not captured: the switch takes effect on the next
- *   operation, including ones from subagents already running. Off never skips the
- *   cancellation check in the gate — that sits before this decider.
+ * The user can switch the classifier off, behind a warning: for a disposable box, or a model that
+ * keeps failing. Then everything runs unscored, and what stays are the user's rules, the sandbox
+ * and the question about reading outside the workspace. ⚠ Read per call, so that it holds for the
+ * next operation, of a running subagent too.
  */
 import type { AgentExecutionContext } from "../../llm/types.ts"
 import type { Answerer, AskInput } from "../../tool/types.ts"

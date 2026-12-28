@@ -1,20 +1,7 @@
 /**
- * The canonical form of permission patterns.
- *
- * ⚠ This is an easy place to get wrong, and getting it wrong makes rules **fail
- * silently** (no error, they just never match).
- *
- * Rule: for file-type permissions, patterns always use **workspace-relative paths**,
- * never absolute ones. Two reasons:
- *   1. Wildcard matching compares against the whole pattern. With absolute paths, a
- *      rule like `*.env` would have to be written `*​/*.env` to match, and rules with
- *      no leading `*`, like `.envrc` or `id_rsa*`, would **never match** — a silent
- *      failure, the most dangerous class of bug.
- *   2. When the user writes config, `src/*` is what feels natural; they shouldn't have
- *      to care where the repo lives on disk.
- *
- * Absolute paths still get passed to the UI for display — put them in metadata, not in
- * patterns.
+ * The form of patterns for files: relative to the workspace. ⚠ With absolute paths `id_rsa*` or
+ * `.envrc` would never match, without any error, and `src/*` is what people write anyway. The
+ * absolute path is for display and goes into metadata.
  */
 import { isAbsolute, relative } from "node:path"
 

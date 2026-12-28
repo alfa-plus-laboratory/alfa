@@ -38,10 +38,8 @@ export const DEFAULTS: Ruleset = [
 
   // ── read: allowed by default; secret files inside the workspace get asked ──
   //
-  // ⚠ Every entry must start with *. The pattern is matched against the **whole
-  //   relative path**, so writing ".envrc" only hits the one at the repo root and misses
-  //   "config/.envrc" in a subdirectory. A leaky rule like that throws no error; it just
-  //   never matches — a silent failure.
+  // ⚠ Every entry must start with *: the pattern is matched against the whole relative path,
+  //   and ".envrc" would miss "config/.envrc" without any error
   { permission: "read", pattern: "*", action: "allow" },
   ...[
     "*.env", "*.env.*", "*.env~", "*.env-*", "*.env_*", "*.envrc", "*secret*", "*credential*",
@@ -62,27 +60,17 @@ export const DEFAULTS: Ruleset = [
 
   // ── Network: ask ──
   //
-  // These two **deliberately** have no whitelist, because the risk of going online isn't in
-  // "which site", it's in **who decided to go there**: the URL may come from the previous
-  // page, an issue, a README, and the words in those places weren't written by the user.
-  // Having every first trip out pass before the user's eyes is the only thing that separates
-  // "an injected address" from "a page the user wants to see".
-  // Once always has been clicked for a domain, it stops asking (see narrowAlways in
-  // gate.ts).
+  // No whitelist, because the risk isn't in which site but in who decided to go there: the
+  // address may come from a page, an issue or a README, which the user didn't write. An always
+  // is for one site (narrowAlways in gate.ts)
   { permission: "webfetch", pattern: "*", action: "ask" },
   { permission: "websearch", pattern: "*", action: "ask" },
 
   // ── MCP: ask ──
   //
-  // The target is written `server/tool`, so always can be clicked for a single tool, or
-  // written as `github/*` — the unit in the user's head is "this server", not "this
-  // function".
-  //
-  // This one too **deliberately** has no whitelist, and for a harder reason than the
-  // network pair: what an MCP tool can do is known only to whoever wrote it. Annotations
-  // such as the readOnlyHint that MCP carries are **self-reported by the server**; using
-  // them as grounds to allow means letting the party under review write the review's
-  // conclusion.
+  // The target is `server/tool`. What a tool can do is known only to whoever wrote it, and its
+  // readOnlyHint is the server's own word: that would let the party under review write the
+  // conclusion
   //
   // ⚠ This line is load-bearing. The table opens with `"*": "*" → allow`, so without it
   //   every MCP call would be **allowed**, silently. evaluate's own "ask" fallback only
