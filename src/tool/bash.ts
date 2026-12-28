@@ -243,7 +243,7 @@ export const BashTool: ToolDef<Args> = {
     const { env, dropped } = buildChildEnv(process.env, process.platform, ctx.access?.unrestricted)
     // ★ Nobody was asked about a line that only looks, so the git in it must not start what the
     //   repository names. Any other line keeps its environment: `git commit` needs the hooks
-    if (/\bgit\b/.test(args.command) && readShell(args.command, workdir, ctx.root, shell.posix).quiet) Object.assign(env, lookingGitEnv(env))
+    if (/\bgit\b/.test(args.command) && readShell(args.command, workdir, ctx.root, shell.posix).quiet) Object.assign(env, lookingGitEnv())
 
     // Background: authorization went down **the same** path above (same rule table, same
     // prompt); here we just hand the process over to the job table instead of standing

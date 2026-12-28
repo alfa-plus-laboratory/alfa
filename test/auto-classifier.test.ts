@@ -57,7 +57,8 @@ describe("fast path", () => {
 
   test("read-only git is fast in the workspace's own repository", () => {
     const repo = realpathSync(mkdtempSync(join(tmpdir(), "alfa-git-")))
-    mkdirSync(join(repo, ".git"))
+    // Git itself is asked, so it has to be a real one
+    Bun.spawnSync(["git", "init", "-q"], { cwd: repo })
     mkdirSync(join(repo, "src"))
     for (const command of ["git status && git diff --stat", "git --no-pager log -5", "git branch -a", "cd src && git log -1"]) {
       expect([command, isFastPath(bash(command, repo), repo)]).toEqual([command, true])

@@ -16,7 +16,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
-import { insideOwnRepository, lookWithGit, startsNothing } from "../env/git.ts"
+import { gitThatLooks, onlyLooks } from "../env/git.ts"
 import { canonicalPath, within } from "../fs/guard.ts"
 import { baseName, harmlessRedirect, isPlain, plainCommand, scan, type ScanResult } from "../tool/bash/scan.ts"
 import type { Loop, Part, Redirect, ShellCommand, Word } from "../tool/bash/parse.ts"
@@ -422,7 +422,7 @@ class Place {
       const files = below.filter((each) => searchable(each, read.options))
       if (name === "rg" && passesOverHidden(read)) return files.filter((each) => !relative(folder, each).split("/").some((part) => part.startsWith(".")) || broughtBack(each, this.home))
       if (name !== "git" || files.length === 0 || read.options.has("untracked")) return files
-      const tracked = lookWithGit(["ls-files", "-z", "--", ...files], this.home)?.split("\0")
+      const tracked = gitThatLooks(this.home)?.(["ls-files", "-z", "--", ...files])?.split("\0")
       return files.filter((each) => tracked?.includes(relative(this.home, each)) !== false)
     }
     // All of them, before the first answer: rules about files want to see every folder
@@ -465,8 +465,8 @@ class Place {
       } else break
     }
     const [sub, ...options] = rest
-    if (!sub || !dirs.every((dir) => insideOwnRepository(dir, this.home)) || !startsNothing(this.home)) return false
-    view.guarded = !startsNothing(this.home, true)
+    if (!sub || !dirs.every((dir) => onlyLooks(dir, this.home))) return false
+    view.guarded = true
     // These formats ask gpg.program for the signature
     if (options.some((arg) => /%G|%\(signature/.test(arg))) return false
     // Listing forms only: a positional argument creates, a flag like -D deletes

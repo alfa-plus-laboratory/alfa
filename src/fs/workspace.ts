@@ -23,8 +23,9 @@ export function findWorkspaceRoot(start: string): string {
   }
 }
 
+/** `dir` or a folder above it has a `.git`: a folder, or the file of a worktree or submodule */
 export function isGitRepo(dir: string): boolean {
-  return existsSync(join(resolve(dir), ".git"))
+  return existsSync(join(findWorkspaceRoot(dir), ".git"))
 }
 
 /**

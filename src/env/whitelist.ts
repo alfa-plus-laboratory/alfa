@@ -144,6 +144,20 @@ export function looksSecret(key: string): boolean {
   return DENY_SUBSTRINGS.some((s) => upper.includes(s)) || DENY_PREFIXES.some((p) => upper.startsWith(p))
 }
 
+/** For a line that nobody looked at before it runs, see permission/quiet.ts */
+const PLAIN = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "COLORTERM", "COLUMNS", "LINES", "NO_COLOR", "TZ", "TMPDIR", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_NUMERIC", "LC_TIME"])
+
+/**
+ * Only what a program needs to run at all, in every mode, and ALFA_ENV_ALLOW adds nothing: if
+ * the check of such a line is ever wrong, there is nothing here to show. Nor is there anything
+ * that makes a harmless program start another one, as RIPGREP_CONFIG_PATH and BASH_ENV do.
+ */
+export function plainEnv(source: NodeJS.ProcessEnv = process.env, platform: string = process.platform): Record<string, string> {
+  const windows = platform === "win32"
+  return Object.fromEntries(Object.entries(source).filter((each): each is [string, string] =>
+    each[1] !== undefined && (PLAIN.has(each[0]) || (windows && WINDOWS_EXACT.has(each[0].toUpperCase())))))
+}
+
 export interface BuildEnvResult {
   env: Record<string, string>
   /** Names of cut variables, for the debug log and --verbose */

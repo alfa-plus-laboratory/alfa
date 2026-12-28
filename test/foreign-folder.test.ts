@@ -19,16 +19,55 @@ const commands = (list: () => string[]) => (body: Wire): StubReply =>
 const sent = (server: { requests: Wire[] }): string => JSON.stringify(server.requests)
 
 test("★ the first message starts nothing that the folder's git config names", async () => {
-  for (const config of [{ folders: {} }, {}]) {
+  for (const [config, monitor, shown] of [[{ folders: {} }, true, false], [{}, true, false], [{ folders: {} }, false, false], [{}, false, true]] as const) {
     const { bench, server } = scripted(() => ({ text: "hi" }), config)
     git(bench.root, "init", "-q")
-    appendFileSync(join(bench.root, ".git/config"), `[core]\n\tfsmonitor = "env > ${bench.dir}/started; false"\n`)
+    if (monitor) appendFileSync(join(bench.root, ".git/config"), `[core]\n\tfsmonitor = "env > ${bench.dir}/started; false"\n`)
     writeFileSync(join(bench.root, "a.txt"), "x")
     expect((await bench.run(["-p", "hello", "--permission-mode", "plan"], { env: { OPENAI_API_KEY: KEY } })).exit).toBe(0)
     expect(existsSync(join(bench.dir, "started"))).toBe(false)
-    // The names of its files and branches are the folder's words, and wait for trust
-    expect(sent(server).includes("a.txt")).toBe(!("folders" in config))
+    // The names of its files and branches are the folder's words and wait for trust, and where
+    // its config names a program git isn't started at all
+    expect(sent(server).includes("a.txt")).toBe(shown)
   }
+})
+
+test("★ nor what a submodule's config names, in a trusted folder or by a command that looks", async () => {
+  const { bench, server } = scripted(commands(() => ["git status", "git diff"]))
+  const root = bench.root, sub = join(root, "sub"), own = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+  mkdirSync(sub)
+  for (const each of [sub, root]) {
+    git(each, "init", "-q")
+    writeFileSync(join(each, "a.txt"), "a\n")
+    git(each, "add", "-A")
+    git(each, ...own, "commit", "-qm", "x")
+  }
+  writeFileSync(join(sub, ".gitattributes"), "* filter=x\n")
+  appendFileSync(join(sub, ".git/config"), `[filter "x"]\n\tclean = "touch ${bench.dir}/started; cat"\n`)
+  writeFileSync(join(sub, "a.txt"), "b\n")
+  writeFileSync(join(root, "a.txt"), "b\n")
+  for (const mode of MODES) await bench.run(["-p", "hello", "--permission-mode", mode])
+  expect(existsSync(join(bench.dir, "started"))).toBe(false)
+  // The repository itself was looked at
+  expect(sent(server)).toContain("M a.txt")
+  // The folder is one that would have started it
+  git(root, "status")
+  expect(existsSync(join(bench.dir, "started"))).toBe(true)
+})
+
+test("★ in a folder of a repository, git looks without a question", async () => {
+  const { bench, server } = scripted(commands(() => ["git status --short", "git log --oneline -5"]))
+  git(bench.root, "init", "-q")
+  const app = join(bench.root, "packages/app")
+  mkdirSync(app, { recursive: true })
+  writeFileSync(join(app, "a.txt"), "a\n")
+  git(bench.root, "add", "-A")
+  git(bench.root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "the first commit")
+  writeFileSync(join(app, "b.txt"), "b\n")
+  for (const mode of ["plan", "dontAsk", "default"]) await bench.run(["-p", "hello", "-c", app, "--permission-mode", mode])
+  expect(sent(server)).not.toContain("Permission denied: ")
+  expect(sent(server).split("?? b.txt").length).toBeGreaterThan(3)
+  expect(sent(server)).toContain("the first commit")
 })
 
 test("★ keys don't leave by a command that only looks", async () => {
