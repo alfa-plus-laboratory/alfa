@@ -180,8 +180,21 @@ describe("the live card", () => {
     expect(shown(card).some(line => line.startsWith("  ❯ 4."))).toBe(true)
   })
 
-  test("a digit still picks in one key", () => {
-    expect(new AskCard(question()).key(key("3"))).toEqual({ kind: "picked", choices: ["MySQL"] })
+  test("a digit goes to its option, ⏎ takes it", () => {
+    const card = new AskCard(question())
+    expect(card.key(key("3"))).toBeUndefined()
+    expect(shown(card).some(line => line.startsWith("  ❯ 3. MySQL"))).toBe(true)
+    expect(card.key(key("enter"))).toEqual({ kind: "picked", choices: ["MySQL"] })
+  })
+
+  test("★ an answer that begins with a digit arrives whole, whichever digit it is", () => {
+    for (const text of ["3000", "9090", "4 of them", "12 workers", "1 worker", "0.5", "22", "port 80"]) {
+      expect(press(new AskCard(question()), ...text, "enter")).toEqual({ kind: "typed", text })
+    }
+    // Digits tick options there, so only one that no option has begins an answer
+    expect(press(new AskCard(question({ multiple: true })), ..."8080", "enter")).toEqual({ kind: "typed", text: "8080" })
+    // Moved on since: the digit was a move, not the beginning of anything
+    expect(press(new AskCard(question()), "1", "down", "x", "enter")).toEqual({ kind: "typed", text: "x" })
   })
 
   test("★ typing anything moves to the type-your-own row; ⏎ there sends it as typed, not as the option under the old cursor", () => {
@@ -198,7 +211,7 @@ describe("the live card", () => {
 
   test("⏎ on an empty type-your-own row waits instead of dismissing — only esc dismisses", () => {
     const card = new AskCard(question())
-    expect(press(card, "4", "enter")).toBeUndefined()
+    expect(press(card, "up", "enter")).toBeUndefined()
     expect(card.key(key("escape"))).toEqual({ kind: "cancelled" })
   })
 
@@ -299,6 +312,7 @@ describe("the live card", () => {
       await Promise.resolve()
       expect(region.frame?.join("\n")).toContain("? Which database?")
       keyboard.press("2")
+      keyboard.press("enter")
       expect(await pending).toEqual({ kind: "picked", choices: ["SQLite"] })
       expect(region.frame).toBeUndefined()
       expect(keyboard.held).toBe(false)

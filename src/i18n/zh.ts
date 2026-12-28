@@ -221,7 +221,7 @@ export const zh: Catalog = {
   askPlainHintSingle: "按 1-9 选择 · o 自行输入 · ⏎ = 1 · esc 跳过",
   askPlainHintMultiple: "按 1-9 多选 · o 自行输入 · ⏎ 确定 · esc 跳过",
   askPlainHintBack: "← 回上一题",
-  askCardHintSingle: (options: number) => `⏎ 选择 · ↑↓ 移动 · 1-${options} 直选 · 或直接输入 · esc 跳过`,
+  askCardHintSingle: (options: number) => `⏎ 选择 · ↑↓ / 1-${options} 移动 · 或直接输入 · esc 跳过`,
   askCardHintMultiple: "⏎ / space 勾选 · ↑↓ 移动 · esc 跳过",
   askCardHintTyping: "⏎ 发送 · ↑↓ 回到选项 · esc 跳过",
   askCardHintKeep: "→ 保留这个答案",

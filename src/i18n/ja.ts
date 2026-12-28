@@ -223,7 +223,7 @@ export const ja: Catalog = {
   askPlainHintSingle: "1-9 で選択 · o で自由入力 · ⏎ = 1 · esc 答えない",
   askPlainHintMultiple: "1-9 で選択切替 · o で自由入力 · ⏎ 決定 · esc 答えない",
   askPlainHintBack: "← 前の質問へ",
-  askCardHintSingle: (options: number) => `⏎ 選択 · ↑↓ 移動 · 1-${options} で直接選択 · そのまま入力も可 · esc 答えない`,
+  askCardHintSingle: (options: number) => `⏎ 選択 · ↑↓ / 1-${options} 移動 · そのまま入力も可 · esc 答えない`,
   askCardHintMultiple: "⏎ / space 選択切替 · ↑↓ 移動 · esc 答えない",
   askCardHintTyping: "⏎ 送信 · ↑↓ 選択肢へ戻る · esc 答えない",
   askCardHintKeep: "→ この答えのまま",

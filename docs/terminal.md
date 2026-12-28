@@ -86,7 +86,7 @@ A question (the `ask` tool):
        zero ops, no concurrent writers
     3. something else…
 
-  ⏎ select · ↑↓ move · 1-2 pick · or just type · esc dismiss
+  ⏎ select · ↑↓ / 1-2 move · or just type · esc dismiss
 ```
 Typing anything moves to the last row and answers in your own words; ← goes back to the
 previous question with its answer still there. Multiple choice ticks `[✓]` with ⏎ or

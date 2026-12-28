@@ -279,7 +279,7 @@ export const en = {
   /** Only shown when there is an earlier question to go back to. See canBack in cli/ask.ts */
   askPlainHintBack: "← previous question",
   /** The live question card (AskCard in cli/ask.ts). Keys stay keys, see the header */
-  askCardHintSingle: (options: number) => `⏎ select · ↑↓ move · 1-${options} pick · or just type · esc dismiss`,
+  askCardHintSingle: (options: number) => `⏎ select · ↑↓ / 1-${options} move · or just type · esc dismiss`,
   askCardHintMultiple: "⏎ / space toggle · ↑↓ move · esc dismiss",
   askCardHintTyping: "⏎ send · ↑↓ back to the options · esc dismiss",
   /** Only when revisiting a question that already has an answer */
