@@ -80,7 +80,9 @@ Permissions
   settings can keep it, after a warning. `--permission dontAsk` refuses what would have asked.
 - "Always allow" names every rule it saves. There is none for commands that delete, publish
   or change servers, and saved ones from before that allow such a thing, or a whole
-  interpreter like `python3 *`, are asked for again. An approval counts in the workspace only.
+  interpreter like `python3 *`, are asked for again. An approval counts in the workspace only,
+  and covers no option that runs another program or publishes: `git fetch *` is no yes to
+  `git fetch --upload-pack=x`, `docker build *` none to `docker build --push`.
 - Leaving `auto` no longer stops the running turn, subagents and background commands. The new
   mode holds from the next call on.
 - The plan stays in the transcript, and instead of a yes or no you can type what should
@@ -92,10 +94,11 @@ Permissions
   is in a variable of the same line, and for what `git log -p` shows of one. Where the line
   doesn't show whether a rule applies, or a formatter goes over a folder with such a file in
   it, alfa asks. `/permission` lists them. A misspelt tool name and a rule that could never
-  apply, such as `Bash(a && b)`, are errors that say how to write it.
+  apply, such as `Bash(a && b)` or `Read(.env, id_rsa)`, are errors that say how to write it.
+  Rules in a `.alfa/config.json` of the project don't apply, and the start says so.
 - grep never stops to ask. It skips files that may hold secrets and names them.
-- In auto, throwing away uncommitted work, a forced push and publishing a package need your
-  own words. After two failed checks in a row you are asked.
+- In auto, throwing away uncommitted work, a forced push and publishing a package or an image
+  need your own words. After two failed checks in a row you are asked.
   `classifier.timeout` sets how long a check may take.
 - A mode alfa doesn't know, in `config.json`, is taken as `confirm`. It was `auto`.
 
