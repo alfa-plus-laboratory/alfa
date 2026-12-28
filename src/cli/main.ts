@@ -597,7 +597,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    * Receipts for user actions go into the transcript; auto's silent allows don't get a
    * receipt of their own.
    */
-  const receipt = (line: string, _tone: NoteTone, _text: string): void => renderer.line(line)
+  const receipt = (line: string): void => renderer.line(line)
   /**
    * Replies go into the same timeline as the model's text. While an interactive slash
    * command runs (asCommand), they hang under its echo instead of as bare lines — see
@@ -623,15 +623,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (event.failed !== undefined) {
       // The turn reports its own interruption; a second red line about it says nothing new
       if (event.midTurn && event.failed === "interrupted") return
-      const why = t.compactFailed(event.failed)
-      return receipt(theme.red(`  ✗ ${why}`), "bad", why)
+      return receipt(theme.red(`  ✗ ${t.compactFailed(event.failed)}`))
     }
     // Also say how many messages were kept verbatim. Otherwise "folded 40" reads as "the
     // last few turns are gone too", while the user's next message often continues exactly
     // those turns
     const kept = event.kept ?? 0
     const line = t.compacted(event.folded ?? 0, compactNumber(Math.max(0, event.tokensBefore - event.tokensAfter))) + (kept > 0 ? ` · ${t.compactKept(kept)}` : "")
-    receipt(theme.green(`  ⌦ ${line}`), "good", line)
+    receipt(theme.green(`  ⌦ ${line}`))
   }
   const view: HostView = {
     event: (event) => {
@@ -650,7 +649,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     },
     permission,
     ask: inquire,
-    notice: (one) => receipt(noticeLine(one), one.tone, one.text),
+    notice: (one) => receipt(noticeLine(one)),
     reply: (text, tone) => reply(tone === undefined ? text : (tone === "bad" ? theme.red : tone === "warn" ? theme.yellow : tone === "good" ? theme.green : theme.dim)(text)),
     turnStart: () => renderer.reset(),
     // Which models `/model` lists on tab
@@ -1025,11 +1024,8 @@ interface InteractiveDeps extends HostSession {
    * responsible for exiting
    */
   reset(targets: ResetTarget[]): void
-  /**
-   * Where receipts currently go. Follows along after onReceipt swaps it — don't pull it
-   * out and keep it
-   */
-  receipt(line: string, tone: NoteTone, text: string): void
+  /** A line of record on its own, also while a slash command runs. See reply */
+  receipt(line: string): void
   /**
    * Where slash-command replies are written: the scrollback, via renderer.line — hung
    * under the command's echo while asCommand is running one.
@@ -1087,8 +1083,7 @@ function noticeUpdate(deps: InteractiveDeps): void {
     .then((version) => {
       if (!version) return
       deps.notices.update = version
-      const line = t.updateAvailable(version, "/upgrade")
-      deps.receipt(theme.yellow(`  ⌁ ${line}`), "warn", line)
+      deps.receipt(theme.yellow(`  ⌁ ${t.updateAvailable(version, "/upgrade")}`))
     })
     .catch(() => {
       // The update check breaking on its own shouldn't leave any trace on the user's screen
@@ -1098,21 +1093,8 @@ function noticeUpdate(deps: InteractiveDeps): void {
 function banner(deps: InteractiveDeps): void {
   const { renderer } = deps
   const label = (text: string) => theme.dim(`  ${text.padEnd(6)} `)
-  /**
-   * ★ The **warnings** on the banner go through receipt, not renderer.line.
-   *
-   * They are the "the user must see this" lines — the active auto mode, agentflow being
-   * on, unapproved MCP, an untrusted folder — and every one of them carries the same
-   * reason: "stored things can be forgotten, what's written on screen can't". receipt is
-   * the channel for that kind of line: today it is renderer.line underneath, and if a host
-   * ever routes receipts somewhere more prominent (onReceipt), these follow with it.
-   *
-   * The **facts** above (version, model, window, cwd, rules) still go through
-   * renderer.line: they're an opening introduction, not "you need to know this is in
-   * effect".
-   */
-  const warn = (line: string, text: string) => deps.receipt(theme.yellow(`  ${line}`), "warn", text)
-  const danger = (line: string, text: string) => deps.receipt(theme.red(`  ${line}`), "bad", text)
+  const warn = (line: string) => renderer.line(theme.yellow(`  ${line}`))
+  const danger = (line: string) => renderer.line(theme.red(`  ${line}`))
   renderer.line(theme.bold(`alfa ${VERSION}`))
   renderer.line(label(t.bannerModel) + theme.dim(deps.spec()))
   // How big the window is should be known before starting work: it decides how long this
@@ -1128,31 +1110,31 @@ function banner(deps: InteractiveDeps): void {
   // model should write and whether every command gets asked about separately, and if not a
   // word of it is on screen, the user just thinks "it's being chatty today"
   const shell = resolveShell()
-  if (!shell.posix) warn(t.bannerShellFallback(shell.label), t.bannerShellFallback(shell.label))
+  if (!shell.posix) warn(t.bannerShellFallback(shell.label))
   // MCP servers defined in the project but not yet approved must be announced at startup —
   // they don't start by default, and if something "configured but not in effect" gets not
   // a word on screen, the user just assumes the config is wrong and goes to edit a file
   // that's perfectly fine
   const waiting = deps.mcpStatuses().filter((one) => one.state === "needs-approval").length
-  if (waiting > 0) warn(t.mcpBanner(waiting), t.mcpBanner(waiting))
+  if (waiting > 0) warn(t.mcpBanner(waiting))
   // ★ Same rule, harder version: a server definition that **can't be read** doesn't even
   //   rank as "not approved" — it never made the list at all. Say nothing on screen and
   //   the user sees "I clearly configured it, yet it's not there" — while `/mcp` would
   //   reply "no MCP servers configured", pushing them to edit a file that's fine.
   const broken = deps.mcpProblems().length
-  if (broken > 0) warn(t.mcpBannerProblems(broken), t.mcpBannerProblems(broken))
+  if (broken > 0) warn(t.mcpBannerProblems(broken))
   // ★ Third time for the same rule: this folder's AGENTS.md is **not in effect**, and
   //   that's the kind of thing a user spends half an hour suspecting they got the format
   //   wrong over. Stored things can be forgotten, what's written on screen can't
   const trustState = deps.trust.state()
   if (trustState !== "trusted") {
     const line = trustState === "checking" ? t.trustBannerChecking : trustState === "concerns" ? t.trustBannerConcerns : t.trustBanner
-    if (trustState === "concerns") danger(line, line)
-    else warn(line, line)
+    if (trustState === "concerns") danger(line)
+    else warn(line)
   }
   // ★ The same rule at its strongest: the classifier switch is saved, and with it off auto
   //   runs everything unscored. Shown in every mode, since Shift-Tab is one key from auto
-  if (!deps.models.classifierEnabled()) danger(t.classifierOffBanner, t.classifierOffBanner)
+  if (!deps.models.classifierEnabled()) danger(t.classifierOffBanner)
   // Remembered allows must be announced at startup. They make some tool calls **stop
   // asking you**, which is exactly "invisible automation" — who approved it last time, and
   // what, is forgotten within a week
@@ -1160,10 +1142,7 @@ function banner(deps: InteractiveDeps): void {
   //   turning it on sees "why did it suddenly dispatch sixteen people", and those sixteen
   //   cost money
   const flow = deps.agentflow()
-  if (flow !== false) {
-    const line = t.agentflowBanner(flow, deps.flowTotal())
-    warn(line, line)
-  }
+  if (flow !== false) warn(t.agentflowBanner(flow, deps.flowTotal()))
   const remembered = deps.gate.listApproved().length
   if (remembered > 0) {
     renderer.line(theme.dim(`  ${t.bannerRemembered(remembered)} · /permission`))
@@ -1988,29 +1967,23 @@ export function pipedResumeTarget(sessions: readonly SessionInfo[], currentID: s
  *      session, with no error
  *   ② Replay history into the scrollback — otherwise "it remembers, you can't see", and
  *      people start repeating what they already said
- *
- * `clear` runs right after the renderer reset. No caller passes one at present: the
- * previous session's lines simply stay in the terminal's scrollback above the replay.
  */
 function restore(
   deps: InteractiveDeps,
   info: SessionInfo,
-  options: { replay?: boolean; clear?: () => void } = {},
+  options: { replay?: boolean } = {},
 ): void {
   let switched: SwitchResult
   try {
     switched = resumeSession(deps, info.id)
   } catch (error) {
     if (!(error instanceof SessionInUseError)) throw error
-    deps.receipt(theme.yellow(`  ⌁ ${error.message}`), "warn", error.message)
+    deps.receipt(theme.yellow(`  ⌁ ${error.message}`))
     return
   }
   const { history, stoppedAgents } = switched
-  // ★ Reset first, then clear. The renderer may be holding a half line of markdown the
-  //   previous session never closed — the other order would have that half line **land
-  //   in the new session's transcript** after clearing
+  // The renderer may be holding a half line of markdown the previous session never closed
   deps.renderer.reset()
-  options.clear?.()
 
   let restored = info.messages
   deps.renderer.resetPlan()
@@ -2023,8 +1996,8 @@ function restore(
     // the first thing the user says next
     deps.renderer.reset()
   }
-  deps.receipt(theme.dim(`  ⏎ ${t.resumed(restored)}`), "good", t.resumed(restored))
-  if (stoppedAgents > 0) deps.receipt(theme.dim(`  · ${t.agentsStopped(stoppedAgents)}`), "info", t.agentsStopped(stoppedAgents))
+  deps.receipt(theme.dim(`  ⏎ ${t.resumed(restored)}`))
+  if (stoppedAgents > 0) deps.receipt(theme.dim(`  · ${t.agentsStopped(stoppedAgents)}`))
   // After "resumed": for a nearly full session the reminder then won't jump ahead of
   // "restored N messages" and read as if it were about another session
   deps.settleContext()
@@ -2164,8 +2137,7 @@ async function upgradeCommand(arg: string, deps: InteractiveDeps): Promise<void>
       deps.reply(theme.dim(`  ${t.upgradeCurrent(outcome.version)}`))
       return
     case "updated": {
-      const line = t.upgradeDone(outcome.from, outcome.to)
-      deps.receipt(theme.green(`  ✓ ${line}`), "good", line)
+      deps.receipt(theme.green(`  ✓ ${t.upgradeDone(outcome.from, outcome.to)}`))
       deps.reply(theme.dim(`    ${outcome.path}`))
       return
     }
@@ -2178,7 +2150,7 @@ async function upgradeCommand(arg: string, deps: InteractiveDeps): Promise<void>
       // and the user goes hunting for an error that doesn't exist (see reason in
       // update/upgrade.ts)
       const line = outcome.reason === "unreachable" ? t.upgradeUnreachable : t.upgradeFailed(outcome.why)
-      deps.receipt(theme.red(`  ✗ ${line}`), "bad", line)
+      deps.receipt(theme.red(`  ✗ ${line}`))
       return
     }
   }
@@ -2204,14 +2176,8 @@ async function upgradeCommand(arg: string, deps: InteractiveDeps): Promise<void>
  */
 function initCommand(note: string, host: InitHost): string {
   const scaffold = initScaffold(host.root)
-  if (scaffold.created.length > 0) {
-    const line = t.initCreated(scaffold.created.join(", "))
-    host.receipt(theme.dim(`  + ${line}`), "good", line)
-  }
-  if (scaffold.failed) {
-    const line = t.initScaffoldFailed(scaffold.failed)
-    host.receipt(theme.yellow(`  ⌁ ${line}`), "warn", line)
-  }
+  if (scaffold.created.length > 0) host.receipt(theme.dim(`  + ${t.initCreated(scaffold.created.join(", "))}`))
+  if (scaffold.failed) host.receipt(theme.yellow(`  ⌁ ${t.initScaffoldFailed(scaffold.failed)}`))
   host.reply(theme.dim(`  ${t.initWriting}`))
   return initPrompt({
     root: host.root,
@@ -2227,7 +2193,7 @@ function initCommand(note: string, host: InitHost): string {
  */
 interface InitHost {
   root: string
-  receipt(line: string, tone: NoteTone, text: string): void
+  receipt(line: string): void
   reply(text: string): void
 }
 
@@ -2431,12 +2397,12 @@ async function trustCommand(arg: string, deps: InteractiveDeps): Promise<void> {
 
   if (arg === "on") {
     deps.trust.set("trusted")
-    deps.receipt(theme.green(`  ✓ ${t.trustNowTrusted}`), "good", t.trustNowTrusted)
+    deps.receipt(theme.green(`  ✓ ${t.trustNowTrusted}`))
     return
   }
   if (arg === "off") {
     deps.trust.set("untrusted")
-    deps.receipt(theme.yellow(`  ! ${t.trustNowUntrusted}`), "warn", t.trustNowUntrusted)
+    deps.receipt(theme.yellow(`  ! ${t.trustNowUntrusted}`))
     return
   }
   if (arg === "check") {
@@ -2881,7 +2847,7 @@ async function piped(deps: InteractiveDeps): Promise<number> {
     end: () => deps.renderer.line(""),
     failed: (error) => deps.reply(describe(error)),
   })
-  for await (const line of readLines(process.stdin)) {
+  for await (const line of inputLines(process.stdin)) {
     const text = line.trim()
     if (text.length === 0) continue
     // A pipe has no echo, so print the question ourselves; otherwise the output holds only
@@ -2892,21 +2858,6 @@ async function piped(deps: InteractiveDeps): Promise<number> {
     if (stop) break
   }
   return 0
-}
-
-async function* readLines(input: NodeJS.ReadStream): AsyncGenerator<string> {
-  input.setEncoding("utf8")
-  let buffer = ""
-  for await (const chunk of input as AsyncIterable<string>) {
-    buffer += chunk
-    let at = buffer.indexOf("\n")
-    while (at !== -1) {
-      yield buffer.slice(0, at)
-      buffer = buffer.slice(at + 1)
-      at = buffer.indexOf("\n")
-    }
-  }
-  if (buffer.length > 0) yield buffer
 }
 
 function describe(error: unknown): string {
