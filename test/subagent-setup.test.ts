@@ -69,7 +69,7 @@ function harness(options: { effort?: () => ReasoningEffort | undefined; resolveM
       cwd: "/repo", root: "/repo", sessionID: job.sessionID, messageID: call.messageID, callID: call.callID,
       abortSignal: call.abortSignal, ask: async () => {}, onProgress: () => {}, metadata: () => {},
     }),
-    // Like deliverReport in host/session.ts: the host claims whatever report it is told about
+    // Like deliverReport in host/session-messages.ts: the host claims whatever report it is told about
     ...(options.claimOnExit ? { observer: (event: { kind: string; job: { id: string } }) => { if (event.kind === "exited") delivered.push(agents.claimReport(event.job.id)) } } : {}),
     stream(request) {
       requests.push(request)

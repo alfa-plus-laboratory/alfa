@@ -24,7 +24,7 @@
  * Even so, in a freshly cloned repo `node_modules/.bin/tsc` is still something someone else
  * wrote. So it **still goes through the permission gatekeeper** (like any bash command): the
  * first time it asks, and the user can choose "don't ask again". See the verify
- * implementation in host/session.ts.
+ * implementation in host/session-check.ts.
  *
  * ── Keep the head, not the tail ──
  * The general rule for tool output is to keep the tail (the conclusion comes last);

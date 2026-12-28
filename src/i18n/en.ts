@@ -241,7 +241,7 @@ export const en = {
   jobExitKilled: (signal: string) => `killed by ${signal}`,
   jobExitCode: (code: string) => `exit ${code}`,
   /**
-   * The subagent receipts (observer in host/session.ts). They must show at a glance that this
+   * The subagent receipts (agentReceipt in host/session-receipts.ts). They must show at a glance that this
    * one isn't a process — it burns tokens, not CPU
    */
   agentStarted: (id: string, task: string) => `${id} — subagent working on ${task}`,

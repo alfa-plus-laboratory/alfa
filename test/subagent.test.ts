@@ -596,7 +596,7 @@ describe("pipelines (after)", () => {
     await h.agents.start({ name: "verify", prompt: "核对", after: ["scout"] })
     h.release()
     await settled(h.agents, "scout")
-    // feeds is non-empty, so the cli side doesn't deliver it (see deliverReport in host/session.ts)
+    // feeds is non-empty, so the cli side doesn't deliver it (see deliverReport in host/session-messages.ts)
     const scout = h.events.find((event) => event.kind === "exited" && event.id === "scout")
     expect(scout?.feeds).toEqual(["verify"])
     // while the last one (nobody waiting on it) still gets reported up

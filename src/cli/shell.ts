@@ -72,7 +72,7 @@ export interface ShellDeps {
   onSubmit(text: string): void
   /**
    * The line submitted while a turn is running. Three outcomes: true = the host has
-   * already passed it into the running turn (see steer in host/session.ts), no need to
+   * already passed it into the running turn (see steer in host/session-turn.ts), no need to
    * queue; false = it still has to wait for this turn to finish, so it's queued;
    * "handled" = done on the spot (the settings-only commands, see isLiveCommand) — the
    * receipt is already written, nothing to echo or queue.

@@ -22,7 +22,7 @@
  *
  *   What really needs care is **two writers on the same session**. Two exist now, both
  *   appending a user message while that session's loop runs: the user typing mid-turn
- *   (steer in host/session.ts) and the main agent messaging a working subagent
+ *   (steer in host/session-turn.ts) and the main agent messaging a working subagent
  *   (SubagentJobs.message). Both hold because the loop only reads at step boundaries and
  *   an append is one message written in one tick; anything that edits or reorders
  *   another writer's messages would need this worked out again.

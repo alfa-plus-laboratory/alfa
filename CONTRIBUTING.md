@@ -61,9 +61,9 @@ in this repository; read it once.
 ## Where changes land
 
 What a session does belongs in `src/host/` (nothing there may import from `src/cli/`),
-how the terminal shows it in `src/cli/`. `src/cli/main.ts` and `src/host/session.ts` are
-large, and most features are wired through them. Put new logic in its own module, keep the
-edits in those two to the wiring, and expect merge conflicts there to be the common kind.
+how the terminal shows it in `src/cli/`. `src/host/session.ts` and `src/cli/main.ts`
+only wire the parts together; each part has a file beside them (`session-*.ts`). Put new
+logic in its own module and keep the edits in those two to the wiring.
 
 ## Tests
 

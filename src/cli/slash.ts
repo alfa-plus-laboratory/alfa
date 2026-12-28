@@ -1325,7 +1325,7 @@ async function mcpCommand(arg: string, deps: InteractiveDeps): Promise<void> {
  * one's mind is to hand-edit a key in config.json they most likely don't know exists.
  *
  * ★ `off` takes effect on the spot: the very next request has a system prompt without
- *   those files (see holds() in host/session.ts). Not "next start" — a
+ *   those files (see holds() in host/session-prompt.ts). Not "next start" — a
  *   safety switch that needs a restart to take effect isn't protecting you yet at the
  *   moment you press it.
  */

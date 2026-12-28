@@ -514,7 +514,7 @@ export class SubagentJobs implements AgentJobs {
    *
    * ⚠ "Running" writes into a session another loop is writing: the second writer the
    *   header of session/store.ts warns about. It is safe for the same reason the user's
-   *   mid-turn messages are (steer in host/session.ts): the loop only reads at step
+   *   mid-turn messages are (steer in host/session-turn.ts): the loop only reads at step
    *   boundaries, and a message landing after its last check is caught by the re-run in
    *   launch().
    * ★ It goes in as an ordinary user message, not a synthetic one: the dispatching agent
@@ -1236,7 +1236,7 @@ export class SubagentJobs implements AgentJobs {
     forgetReads(job.sessionID)
     // ★ The snapshot must be taken **before** pump(). It carries feeds (who's waiting on
     //   this report), and whether the report goes into the main conversation is decided by
-    //   exactly that (see deliverReport in host/session.ts) — once pump runs, the one waiting
+    //   exactly that (see deliverReport in host/session-messages.ts) — once pump runs, the one waiting
     //   goes from queued to running and feeds turns empty on the spot. The next worker
     //   still gets the report (opening() reads it straight off this job), but the main
     //   conversation now thinks "nobody's waiting" and gets a second copy stuffed into it
@@ -1247,7 +1247,7 @@ export class SubagentJobs implements AgentJobs {
     // ★ One that ends inside its own settle window (a mistyped model, bad credentials) is
     //   announced a tick late. The task call that started it is still awaiting launch()
     //   and claims the report as soon as it resumes; announced synchronously, the host's
-    //   delivery (deliverReport in host/session.ts) claimed it first, and the task call — the
+    //   delivery (deliverReport in host/session-messages.ts) claimed it first, and the task call — the
     //   one place the main agent reads "why didn't it start" — got "It said nothing."
     if (job.ran) {
       const notice = { kind: "exited" as const, job: snap }

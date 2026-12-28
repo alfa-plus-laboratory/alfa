@@ -17,7 +17,7 @@
  *
  * ── Boundary ──
  * src/tool doesn't know the store. The history comes in through ctx.history, wired by
- * host/session.ts; turn cutting and rendering live in session/turns.ts, shared with the
+ * host/session-tools.ts; turn cutting and rendering live in session/turns.ts, shared with the
  * index so a number in the index and a number here are always the same turn.
  * ⚠ Reads only this session. Another session's history is another user's conversation as
  *   far as this model knows; reaching it goes through `message`, not here.

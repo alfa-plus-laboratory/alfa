@@ -222,7 +222,7 @@ export interface AgentJobs {
    *
    * ★ A report may reach the main agent by two paths at once: the `task` call itself
    *   finding on the spot that it already finished (anything that ends within 400 ms
-   *   does), and the push when it ends (see deliverReport in host/session.ts). If both
+   *   does), and the push when it ends (see deliverReport in host/session-messages.ts). If both
    *   deliver, the model reads the same conclusion twice — and will most likely try to
    *   reconcile them as results from two subagents. This function makes it "whoever gets
    *   there first is responsible"; the other gets undefined and does nothing.

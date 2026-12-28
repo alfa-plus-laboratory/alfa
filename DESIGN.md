@@ -3104,6 +3104,7 @@ piece you're in:
 | `cli/slash.ts` | What the slash commands do, and which of them run during a turn |
 | `host/types.ts` | What a front end and a session say to each other: `HostOptions`, `HostView`, `HostSession`, `TurnOutcome` |
 | `host/session.ts` | `openSession`: wires the parts together, the same for `-p`, terminal, pipe and a host program. Draws nothing |
+| `host/session-*.ts` | The parts, one responsibility each: `settings` (what the user chose, where it is kept), `models` (model and window), `prompt` (what is sent, what a note told), `trust`, `check`, `messages` (between agents, reports), `inbox` (notes to the model, waking it), `turn`, `tools` (what a tool can reach), `gauge` (how full), `receipts`, `report` |
 | `host/queue.ts` | When the next turn starts, and what is steered into the running one |
 | `host/actions.ts` | Clear, resume, rewind, compact: everything that has to change together, without output |
 | `host/stdio.ts`, `host/stream-*.ts` | A session driven over stdin and stdout, in the line format of Claude Code |

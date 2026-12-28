@@ -13,7 +13,7 @@
  * The tool knows nothing about routes: it hands `to` and `text` to ctx.messenger, which
  * the session wires differently for the main agent (its subagents, by name or session id, and
  * other live sessions) and for a subagent ("main" only). Which agents exist, and how a
- * message lands in each, lives in agent/subagent.ts and host/session.ts; a second copy of
+ * message lands in each, lives in agent/subagent.ts and host/session-messages.ts; a second copy of
  * that knowledge here would drift.
  *
  * ── Why a subagent's question pauses inside this call (wait) ──
