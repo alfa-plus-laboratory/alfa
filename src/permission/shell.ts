@@ -98,6 +98,12 @@ export function readShell(text: string, workdir: string, root: string, posix = t
   }
 }
 
+/** The commands with what the variables of the line itself hold: `X=publish; npm $X`. Several if one can be several things */
+export function withValues(line: ScanResult, workdir: string, root: string): ShellCommand[] {
+  const place = new Place(workdir, root, line, new GitOfLine(root))
+  return line.commands.flatMap((command) => (command.words.every(isPlain) ? [command] : place.withValues(command)))
+}
+
 /** `X=…` behind them is an assignment too */
 const DECLARE: ReadonlySet<string> = new Set(["export", "declare", "typeset", "local", "readonly"])
 /** They give variables values that stand nowhere in the line */
@@ -160,6 +166,16 @@ class Place {
     view.reads = [...new Set(view.reads)]
     view.writes = [...new Set(view.writes)]
     return view
+  }
+
+  withValues(command: ShellCommand): ShellCommand[] {
+    const words = command.words.map((word): Word[][] => {
+      const [only] = word.parts, bare = word.parts.length === 1 && only && "variable" in only && only.bare === true
+      // A pattern stays one, and without quotes a value is as many words as it has
+      const values = isPlain(word) || word.glob ? undefined : bare ? this.variable(only.variable, false) : this.value(word)
+      return values?.map((value) => (bare ? value.split(/\s+/).filter(Boolean) : [value]).map((text) => ({ raw: text, text, parts: [{ text }], literal: true, glob: false, quoted: false }))) ?? [[word]]
+    })
+    return Array.from({ length: Math.max(...words.map((each) => each.length)) }, (_, at) => ({ ...command, words: words.flatMap((each) => each[at % each.length]!) }))
   }
 
   /** `make test -f /tmp/x`, `npm test --prefix ../other`: the same words, and the code of another place */
