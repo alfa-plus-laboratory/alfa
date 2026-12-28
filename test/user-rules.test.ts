@@ -218,6 +218,26 @@ describe("a mistake in a rule is no rule that protects nothing", () => {
     expect(() => parseRules({ deny: ["Skill(evil)"] })).toThrow("only deny it as a whole")
   })
 
+  test("★ a pattern that nothing can match is an error that says how to write it", () => {
+    const wrong: Record<string, string[]> = {
+      "one command at a time": ["Bash(curl * | sh)", "Bash(npm run build && npm publish)", "Bash(* > *)", "Bash(a; b)"],
+      "Bash(rm *)": ["Bash('rm *')", "Bash(\"rm *\")", "Bash(`rm *`)"], "more than one rule": ["Bash(rm *), Bash(mv *)", "Bash(rm *) Bash(mv *)"],
+      "Write one rule for each": ["Edit(a/{b,c})", "Read(**/*.{ts,js})", "Edit(src/a, src/b)"], "~/": ["Read($HOME/.ssh/**)", "Read(${HOME}/.ssh/**)"], '"!" has no meaning': ["Edit(!src/**)"],
+      "Read(secrets/**)": ["Grep(secrets/**)", "Glob(secrets/**)"], "domain:example.com": ["WebFetch(example.com)", "WebFetch(example.com/*)", "WebFetch(domain:https://example.com)", "WebFetch(domain:example.com/*)"], 'Write "Agent" for all of it': ["Agent(general)"], 'Write "Memory"': ["Memory(x)"],
+    }
+    for (const [says, rules] of Object.entries(wrong)) for (const rule of rules) for (const action of ["deny", "ask"] as const) expect(() => parseRules({ [action]: [rule] }), rule).toThrow(says)
+    // An allow that matches nothing leaves nothing open, and lists written for another agent have such
+    expect(parseRules({ allow: Object.values(wrong).flat().filter((rule) => !/\) ?,? ?Bash/.test(rule)) }).length).toBeGreaterThan(15)
+    for (const fine of ["Bash(echo 'a && b' *)", "Bash(git log --format='%h | %s' *)", "Read(one, two)", "Edit(a{b}.ts)", "WebFetch(https://example.com/*)", "WebFetch(*)", "Grep(TODO)", "Agent(*)", "Bash(npm run build:*)"]) expect([fine, parseRules({ deny: [fine] }).length]).toEqual([fine, 1])
+  })
+
+  test("★ `/etc` is a folder of the project, and whoever has none meant the computer's", () => {
+    for (const rule of ["Read(/etc/passwd)", `Edit(/${ROOT.split("/")[1]}/x/**)`]) expect(() => parseRules({ deny: [rule] }, ROOT), rule).toThrow(rule.replace("(", "(/"))
+    expect(parseRules({ deny: ["Read(/src/**)", "Read(/nothing/there)", "Read(//etc/passwd)"] }, ROOT)).toHaveLength(3)
+    mkdirSync(join(ROOT, "etc"))
+    expect(parseRules({ deny: ["Read(/etc/passwd)"] }, ROOT)).toHaveLength(1)
+  })
+
   test("the names of every tool there is are known, and those a list written for another agent has", () => {
     const names = registerBuiltins(new ToolRegistry()).ids()
     expect(names.length).toBeGreaterThan(10)

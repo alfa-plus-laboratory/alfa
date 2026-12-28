@@ -24,6 +24,7 @@ import { configPath, hasOldDefault, InvalidProviderTypeError, loadConfig, type C
 import { hangupIgnored } from "../env/hangup.ts"
 import { programName } from "../env/program.ts"
 import { findWorkspaceRoot } from "../fs/workspace.ts"
+import { parseRules } from "../permission/user-rules.ts"
 import { forgetMachineModels, readEndpoint } from "../host/endpoint.ts"
 import { inputLines, pipedText } from "../host/input.ts"
 import { hostCommand, storedSession } from "../host/ops.ts"
@@ -108,6 +109,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     try {
       config = loadConfig()
       auth = loadAuth()
+      // Once more for this folder: `/etc` may be meant as that of the computer
+      parseRules(config.permissions ?? {}, root)
       break
     } catch (error) {
       // ★ A malformed type still gets a safe repair path that doesn't depend on a model.

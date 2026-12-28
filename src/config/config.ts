@@ -504,6 +504,8 @@ export function loadConfig(path = configPath()): Config {
     if (typeof rules === "string") throw new Error(`${path}: "permissions" ${rules}.`)
     config.permissions = rules
   }
+  const misplaced = misplacedRules(source)
+  if (misplaced) throw new Error(`${path}: ${misplaced}`)
 
   if (source["check"] !== undefined) {
     const check = source["check"]
@@ -518,6 +520,18 @@ export function loadConfig(path = configPath()): Config {
   }
 
   return config
+}
+
+/**
+ * An unknown key does nothing, which is right for one of a newer version. ★ Not for rules
+ * under a wrong name: whoever wrote `permisions` or put `deny` at the top believes they hold.
+ */
+function misplacedRules(source: Record<string, unknown>): string | undefined {
+  for (const [key, value] of Object.entries(source)) {
+    if (/^(?:allow|ask|deny)$/i.test(key) && Array.isArray(value)) return `"${key}" belongs into "permissions": { "${key.toLowerCase()}": [ … ] }`
+    if (key !== "permissions" && value !== null && typeof value === "object" && !Array.isArray(value) && ["allow", "ask", "deny"].some((one) => Array.isArray((value as Record<string, unknown>)[one]))) return `"${key}" is not a setting. The one with "allow", "ask" and "deny" is called "permissions"`
+  }
+  return undefined
 }
 
 function parseLanguage(path: string, value: unknown): LanguageConfig {

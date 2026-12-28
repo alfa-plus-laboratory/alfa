@@ -13,7 +13,8 @@
  * script does what it likes; that needs a sandbox, not a rule.
  *
  * ⚠ A rule that can't be read is an error, never skipped: whoever wrote a deny believes that
- *   it holds.
+ *   it holds. The same for one that can be read and is about nothing, `Bash(a && b)` or
+ *   `Read(/etc/passwd)`, see never(). Not for an allow: nothing is left open by it.
  */
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
@@ -81,9 +82,12 @@ const ELSEWHERE = /^(?:enterplanmode|enterworktree|exitworktree|lsp|ls|slashcomm
 
 const ACTIONS = ["deny", "ask", "allow"] as const
 
-/** @throws Error naming the rule that can't be read */
-export function parseRules(rules: PermissionRules): UserRule[] {
-  return ACTIONS.flatMap((action) => (rules[action] ?? []).map((text) => parseRule(action, text)))
+/**
+ * @param root The workspace, to notice paths that were meant to be absolute
+ * @throws Error naming the rule that can't be read
+ */
+export function parseRules(rules: PermissionRules, root?: string): UserRule[] {
+  return ACTIONS.flatMap((action) => (rules[action] ?? []).map((text) => parseRule(action, text, root)))
 }
 
 /** For config.json: the value as it stands there. A returned string says what is wrong with it */
@@ -103,10 +107,11 @@ export function checkRules(value: unknown): PermissionRules | string {
   return rules
 }
 
-function parseRule(action: Action, text: string): UserRule {
+function parseRule(action: Action, text: string, root?: string): UserRule {
   const parts = /^\s*(mcp__[\w.*-]+|[A-Za-z][\w.-]*)\s*(?:\((.*)\))?\s*$/s.exec(text)
   if (!parts) throw new Error(`"${text}" is not a rule. Write Tool or Tool(pattern), like "Bash(git push *)" or "Edit(//etc/**)"`)
   const name = parts[1]!
+  if (action !== "allow" && /\)[\s,;]*[A-Za-z]\w*\(/.test(unquoted(text))) throw new Error(`"${text}" is more than one rule. Put each of them into a string of its own`)
   let specifier = parts[2]?.trim()
   if (specifier === "" ) throw new Error(`"${text}" has nothing between the parentheses`)
   if (name.startsWith("mcp__")) {
@@ -121,6 +126,8 @@ function parseRule(action: Action, text: string): UserRule {
     throw new Error(`"${text}": using ${name} is never asked about. A rule can only deny it as a whole: put "${name}" into "deny"`)
   }
   if (specifier === "*" || specifier === "**") specifier = undefined
+  const wrong = action === "allow" || specifier === undefined ? undefined : never(name, permission, specifier, root)
+  if (wrong) throw new Error(`"${text}" would never apply: ${wrong}`)
   if (permission === "webfetch") specifier = specifier?.replace(/^domain:\s+/, "domain:")
   // `git log:*`, the older way to write `git log *`
   const front = permission === "bash" && specifier?.endsWith(":*") ? specifier.slice(0, -2) : undefined
@@ -128,6 +135,33 @@ function parseRule(action: Action, text: string): UserRule {
   return { action, text, permission, ...(specifier === undefined ? {} : { specifier }) }
 }
 
+const unquoted = (text: string): string => text.replaceAll(/\\.|'[^']*'|"(?:[^"\\]|\\.)*"/gs, "_")
+/** These tools ask whether they may be used at all, not for what */
+const ASKED_WHOLE: ReadonlySet<string> = new Set(["task", "todo", "ask", "memory", "context", "environment", "recall", "exit_plan"])
+
+/** Why nothing can ever match this pattern, with the right way to write it */
+function never(name: string, permission: string, specifier: string, root: string | undefined): string | undefined {
+  if (ASKED_WHOLE.has(permission)) return `${name} has no pattern. Write "${name}" for all of it`
+  if (/^(["'`]).*\1$/s.test(specifier)) return `the quotes are taken for a part of it. Write "${name}(${specifier.slice(1, -1)})"`
+  if (permission === "bash") {
+    const sign = /&&|\|\||[;|<>&]/.exec(unquoted(specifier))?.[0]
+    if (sign) return `a rule is compared with one command at a time, without redirects, and this one has "${sign}" in it. Write one rule for each command, like "Bash(git push *)", and "Edit(path)" for files that commands write`
+  }
+  if ((permission === "grep" || permission === "glob") && specifier.includes("/")) return `for files and folders write "Read(${specifier})", which searches keep to as well`
+  if (permission === "read" || permission === "edit") {
+    if (specifier.startsWith("!")) return `"!" has no meaning here. An exception is a rule of its own, and "deny" is stronger than "allow"`
+    if (/\{[^{}]*,[^{}]*\}/.test(specifier)) return "braces stand for themselves. Write one rule for each of the names in them"
+    if (/,\s+\S*[/.*]/.test(specifier) && !(root !== undefined && existsSync(join(root, specifier)))) return "it has more than one path in it. Write one rule for each"
+    if (/^\$\{?\w/.test(specifier)) return `variables are not filled in. The home folder is "~/": "${name}(~/.ssh/**)"`
+    const first = /^\/([^/*?[]+)/.exec(specifier)?.[1]
+    if (first && root !== undefined && existsSync(`/${first}`) && !existsSync(join(root, first))) return `"/" is the project folder, which has no ${first}. Write "${name}(/${specifier})" for the ${first} of this computer, or "${name}(.${specifier})" for one in the project`
+  }
+  if (permission === "webfetch") {
+    const domain = /^domain:\s*(.*)$/s.exec(specifier)?.[1], host = (domain ?? specifier).replace(/^\w+:\/\//, "").replace(/[/:].*$/s, "")
+    if (domain !== undefined ? /[/:\s]/.test(domain) && !domain.startsWith("[") : !/^https?:\/\/|^\*.*[/*]/i.test(specifier)) return `a site is its name alone. Write "${name}(domain:${host})"`
+  }
+  return undefined
+}
 
 /** For a typing mistake: the name that takes at most two corrections */
 function nearest(name: string): string {

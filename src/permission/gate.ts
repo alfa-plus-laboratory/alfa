@@ -130,7 +130,7 @@ export class PermissionGate {
   ) {
     this.root = options.root ?? process.cwd()
     this.fixedRules = [...(options.rules ?? [])]
-    this.rules = this.visibility = new UserRules(this.fixedRules.flatMap(parseRules), this.root)
+    this.rules = this.visibility = new UserRules(this.fixedRules.flatMap((each) => parseRules(each, this.root)), this.root)
   }
 
   /**
@@ -138,7 +138,7 @@ export class PermissionGate {
    * way before. @throws Error naming the rule that can't be read; nothing changes then
    */
   setHostRules(rules: PermissionRules): void {
-    this.rules = new UserRules([...this.fixedRules, rules].flatMap(parseRules), this.root)
+    this.rules = new UserRules([...this.fixedRules, rules].flatMap((each) => parseRules(each, this.root)), this.root)
   }
 
   get permissionMode(): PermissionMode {
