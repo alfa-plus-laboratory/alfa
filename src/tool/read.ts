@@ -10,6 +10,7 @@
  * A log of 300 MB, or one line of 30 MB, must neither fill the memory nor take seconds.
  */
 import { z } from "zod"
+import { isUtf8 } from "node:buffer"
 import { readdirSync, statSync } from "node:fs"
 import { basename, dirname, join, relative } from "node:path"
 import { authorizePath } from "../fs/guard.ts"
@@ -128,7 +129,7 @@ async function readFile(path: string, display: string, args: Args, ctx: ToolCont
   let full = false
   /** The first line of which only a part was shown: from there on the file wasn't seen whole */
   let clipped: number | undefined
-  const count = await scanLines(path, (number) => number >= offset && !full, (line, number) => {
+  const { count, foreign } = await scanLines(path, (number) => number >= offset && !full, (line, number) => {
     const text = line.length > MAX_LINE_LENGTH ? `${line.slice(0, MAX_LINE_LENGTH)}... (line truncated to ${MAX_LINE_LENGTH} chars)` : line
     // The first line always fits, or there would be no way to get past it
     if (raw.length >= limit || (!budget.take(`${number}: ${text}`) && raw.length > 0)) {
@@ -156,7 +157,11 @@ async function readFile(path: string, display: string, args: Args, ctx: ToolCont
 
   return {
     result: {
-      output: [...raw.map((line, i) => `${i + offset}: ${line}`), footer, ...warning].join("\n"),
+      output: [
+        ...raw.map((line, i) => `${i + offset}: ${line}`), footer,
+        ...(foreign ? ["(not UTF-8: some characters could not be shown, and edit and write refuse this file)"] : []),
+        ...warning,
+      ].join("\n"),
       title: display,
       metadata: {
         truncated: more,
@@ -189,13 +194,17 @@ const MAX_LINE_BYTES = MAX_LINE_LENGTH * 4 + 4
 /**
  * Hands over the wanted lines and returns how many there are in all. The others are counted
  * without being decoded, and of a very long line only the start is kept.
+ *
+ * @returns foreign = a wanted line isn't UTF-8
  */
-async function scanLines(path: string, wanted: (number: number) => boolean, take: (line: string, number: number) => void): Promise<number> {
-  let number = 1, started = false, want = wanted(1)
+async function scanLines(path: string, wanted: (number: number) => boolean, take: (line: string, number: number) => void): Promise<{ count: number; foreign: boolean }> {
+  let number = 1, started = false, want = wanted(1), foreign = false
   let parts: Uint8Array[] = [], held = 0
   const finish = () => {
     if (want) {
-      const text = new TextDecoder("utf-8", { ignoreBOM: number > 1 }).decode(Buffer.concat(parts))
+      const line = Buffer.concat(parts), text = new TextDecoder("utf-8", { ignoreBOM: number > 1 }).decode(line)
+      // A long line may have been cut inside a character
+      if (held < MAX_LINE_BYTES && !isUtf8(line)) foreign = true
       take(text.endsWith("\r") ? text.slice(0, -1) : text, number)
     }
     parts = []
@@ -218,7 +227,7 @@ async function scanLines(path: string, wanted: (number: number) => boolean, take
     }
   }
   if (started) finish()
-  return number - 1
+  return { count: number - 1, foreign }
 }
 
 // ────────────────────────────────────────────────── Helpers

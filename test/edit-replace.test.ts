@@ -4,7 +4,6 @@ import {
   bomJoin,
   bomSplit,
   convertToLineEnding,
-  decodeWithBom,
   decodeWithBomStrict,
   detectLineEnding,
   keepLineEndings,
@@ -216,7 +215,7 @@ describe("line endings and BOM", () => {
     expect(bomJoin("﻿x", "﻿")).toBe("﻿x")
   })
 
-  // ⚠ This guards the fact that "edit writes the whole file back". Lenient decoding turns
+  // ⚠ This guards the fact that "edit and write put the whole file back". Lenient decoding turns
   //    invalid bytes into U+FFFD, and on write-back those original bytes are gone for
   //    good — and the line destroyed is usually one edit never touched, while the
   //    approval diff is computed from the decoded text, so it's invisible on the
@@ -228,9 +227,6 @@ describe("line endings and BOM", () => {
       0x63, 0x6f, 0x6e, 0x73, 0x74, 0x20, 0x61, 0x20, 0x3d, 0x20, 0x31, 0x0a,
     ])
     expect(() => decodeWithBomStrict(latin1, "legacy.ts")).toThrow(/not valid UTF-8/)
-    // the lenient one stays lenient — write only uses it for the diff preview and never
-    // writes back what it couldn't read
-    expect(decodeWithBom(latin1).text).toContain("\uFFFD")
   })
 
   test("strict decoding leaves normal files alone and still recognizes the BOM", () => {
