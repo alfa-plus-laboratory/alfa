@@ -145,7 +145,7 @@ function withoutSecrets(address: string): string {
 
 function providerArgs(raw: Args): { type: ProviderType; baseURL: string; key: string } {
   const type = raw["type"] ?? "openai-chat", base = typeof raw["base_url"] === "string" ? raw["base_url"].trim().replace(/\/+$/, "") : ""
-  if (!TYPES.includes(type as ProviderType)) throw new OpError("bad_provider", `unknown type "${String(type)}"`)
+  if (!TYPES.includes(type as ProviderType)) throw new OpError("bad_provider", `unknown type "${String(type)}", use one of ${TYPES.join(", ")}`)
   const url = URL.parse(base)
   if (!url || !["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) {
     throw new OpError("bad_base_url", "an http address without a password or a query is needed")

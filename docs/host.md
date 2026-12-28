@@ -74,7 +74,7 @@ Arguments as JSON on stdin, one line `{"ok":true,"data":…}` or `{"ok":false,"e
 |---|---|---|
 | `probe` | | version, the configured model, its window as the server reports it |
 | `discover` | `type`, `base_url`, `api_key` | what answers at an address: models, windows, images |
-| `configure` | `provider` (`id`, `type`, `base_url`, `api_key`, `no_key`, `local`), `model`, `context`, `max_output`, `vision` | store a provider and make its model the default |
+| `configure` | `provider` (`id`, `type`, `base_url`, `api_key`, `no_key`, `local`), `model`, `context`, `max_output`, `vision` | store a provider and make its model the default. `type` is `openai-chat` (local servers, and what is taken without one), `openai-responses` or `anthropic` |
 | `list_sessions` | `limit`, `include` | newest first, without subagents. `entrypoint` is `cli`, or `host` for a session a program started |
 | `read_transcript` | `path`, `before`, `max_bytes`, `subagents` | a page of a session, going backwards: the last one without `before` or with 0 |
 | `transcript_image` | `session_id`, `uuid`, `k` | an image that a page left out: the fields `s`, `u` and `k` of its `ref`. `{"kind":"image","mime","b64"}`, or `too_large` |
