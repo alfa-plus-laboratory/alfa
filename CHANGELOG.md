@@ -157,6 +157,12 @@ Security
   submodules', and alfa runs git in a folder only after you trusted it. Where the configuration
   names one, and in a linked worktree, `git status` asks. Project instructions, skills and notes that are links
   to files elsewhere are not loaded.
+- alfa starts git, ripgrep and bubblewrap only from outside the workspace, and without your
+  keys. With a folder of the project in `PATH`, a repository could bring its own `rg`, which
+  then ran before you trusted the folder.
+- `webfetch` looks up a host name only after the request is approved. If the name leads into
+  your own network, it asks again.
+- A `check` that only looks runs without your keys and settings, like any such command.
 - What zsh reads differently from bash is taken into account.
 - The approval of a project's MCP server belongs to its exact definition, and `/mcp` shows
   the variables it is started with. If the repository changes it, alfa asks again. **Servers
@@ -182,6 +188,7 @@ Also
   server of your own, and Esc goes back a step.
 - `/help` lists every command. Chinese and Japanese texts were gone through, and menus and
   notices keep their shape on a narrow screen.
+- `ALFA_NO_UPDATE=1` turns off the daily question for a new version.
 - `/view` is gone. `--plain` and `--no-mouse` are accepted and do nothing.
 - A turn that failed no longer runs one more tool, and Ctrl-C or a signal takes background
   jobs and MCP servers down with it, also with `-p`.

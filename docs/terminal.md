@@ -312,8 +312,8 @@ is plain in every part:
   `sort`, `uniq`, `cut`, `tr`, `column`, `diff`, `cmp`, `comm`, `grep`, `rg`, `find` with
   tests of names, sizes and times, `sed -n '10,20p'`, `jq` with a path, `tree`, `file`, `stat`,
   `du`, `df`, `which`, `date`, `ps aux`, checksums, `echo`, `test -f` and a few alike, the
-  version of node, bun, deno, python, go, rustc and cargo, and `cd` into a folder of the
-  workspace as the first step;
+  version of node, bun, deno, python, rustc and cargo unless a version manager answers for
+  them, and `cd` into a folder of the workspace as the first step;
 - `git status`, `log`, `diff`, `show`, `blame`, `ls-files`, `rev-parse` and `branch` with
   options that only look.
 
@@ -324,9 +324,12 @@ times. Where nobody can answer, the model reads what stood in the way and which 
 command or tool does the same.
 
 Such a line gets a small environment without your keys, and git looks without your own git
-settings. Git is not plain in a linked worktree, in a repository inside the workspace, and
-where the repository's config names a program, as `git lfs install --local` does: there it
-asks, and the first message to the model has no list of changed files.
+settings. Git is not plain in a linked worktree, in a repository inside the workspace, with
+a split index, and where the repository's config names a program, as `git lfs install
+--local` does: there it asks, and the first message to the model has no list of changed files.
+
+alfa starts git, ripgrep and bubblewrap only from outside the workspace, also if a folder of
+the project comes first in your `PATH`.
 
 `mkdir`, `touch`, `cp` and `mv` with plain names inside the workspace count as edits.
 
