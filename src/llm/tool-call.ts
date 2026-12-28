@@ -11,6 +11,7 @@
  *
  * Knows nothing of the SDK, so the main loop can run a call it found in a text the same way.
  */
+import { createHash } from "node:crypto"
 import { z, type ZodError } from "zod"
 import type { ToolContext, ToolDef } from "../tool/types.ts"
 import { isRecord } from "../util/record.ts"
@@ -26,6 +27,11 @@ const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
  */
 export function newCallID(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(9)), (byte) => ALPHABET[byte % ALPHABET.length]).join("")
+}
+
+/** The same id for the same call each time, in the form above */
+export function shortCallID(callID: string): string {
+  return /^[A-Za-z0-9]{9}$/.test(callID) ? callID : createHash("sha256").update(callID).digest("hex").slice(0, 9)
 }
 
 // ─────────────────────────────────────────────── The tool's name

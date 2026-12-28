@@ -73,7 +73,7 @@ export interface ResolvedModel {
   /** Some models (reasoning models) reject temperature; undefined means don't send it */
   temperature?: number
   /** How the server wants tool calls numbered. See callIDs in to-model-messages.ts */
-  callIDs?: "kimi"
+  callIDs?: "kimi" | "short"
   /** Its reports on reading the prompt only exist in the raw stream */
   rawChunks?: boolean
   /** Where what the server says about this model is kept (llm/probe.ts); absent = nowhere */

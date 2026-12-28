@@ -466,6 +466,17 @@ describe("history on the wire", () => {
     expect([...ids!]).toEqual(["functions.note:0", "functions.note:0", "functions.note:1", "functions.note:1"].map((id) => `"toolCallId":"${id}"`))
   })
 
+  test("★ an id Mistral's template would refuse goes out in the form it takes, the same one each time", async () => {
+    const { url, bodies } = serve({}), registry = registryFor({ url })
+    const old = (id: string) => JSON.parse(JSON.stringify(history({})).replaceAll('"a"', JSON.stringify(id))) as LLMMessage[]
+    for (const id of ["call_00_x7GQ", "text_7a64086d-1c", "call_00_x7GQ", "abcDEF123"]) await drain(stream(registry, ask({ messages: old(id) })))
+    const sent = bodies.map((body) => [body.messages[2].tool_calls[0].id, body.messages[3].tool_call_id])
+    for (const [callID, resultID] of sent) expect([callID, resultID]).toEqual([expect.stringMatching(/^[A-Za-z0-9]{9}$/), callID])
+    expect(sent[2]).toEqual(sent[0]!)
+    expect(sent[1]).not.toEqual(sent[0]!)
+    expect(sent[3]![0]).toBe("abcDEF123")
+  })
+
   /**
    * ★ The last step of a turn wants text. Taking the tools out of that one request made every
    *   server read the whole conversation again, and Anthropic refuse it: a history with tool

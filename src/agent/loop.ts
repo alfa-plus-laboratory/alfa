@@ -37,7 +37,7 @@ import {
 } from "../llm/types.ts"
 import { storedError } from "../llm/errors.ts"
 import { findLeakedCalls } from "../llm/leaked-calls.ts"
-import { runTool } from "../llm/tool-call.ts"
+import { newCallID, runTool } from "../llm/tool-call.ts"
 import { MAX_STEPS, maxStepsPrompt } from "../prompt/max-steps.ts"
 import { newMessageID } from "../session/id.ts"
 import type { AssistantMessage, MessageWithParts, ToolPart } from "../session/schema.ts"
@@ -510,7 +510,7 @@ export class Loop {
     if (reply.finishReason === "length") return
     const found = findLeakedCalls({ text: reply.text }, request.tools, request.redirectTool)
     if (!found?.alone || found.calls.some((call) => !call.valid)) return
-    const calls = found.calls.map((call) => ({ ...call, callID: `text_${crypto.randomUUID()}` }))
+    const calls = found.calls.map((call) => ({ ...call, callID: newCallID() }))
     processor.dropText()
     for (const { tool, input, callID } of calls) processor.handle({ type: "tool-call", callID, tool, input })
     await Promise.all(calls.map(async ({ tool, input, callID }) => {

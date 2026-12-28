@@ -155,7 +155,7 @@ export function openAICompatProvider(options: {
         singleSystem: true,
         baseURL,
         ...(local ? { rawChunks: true } : {}),
-        ...(tuning.callIDs ? { callIDs: tuning.callIDs } : {}),
+        callIDs: tuning.callIDs ?? "short",
         plainSchemas: true,
         info: {
           ref: { providerID: id, modelID },

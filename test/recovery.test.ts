@@ -197,6 +197,8 @@ describe("a tool call written as text", () => {
     expect(await h.run()).toMatchObject({ verdict: "answered", steps: 2 })
     expect(asked).toEqual(["ls", "pwd"])
     expect(h.results()).toEqual(["ran ls", expect.stringContaining("the user said no")])
+    // The only form of an id that every chat template takes
+    for (const { callID } of h.requests[1]!.messages.flatMap((message) => message.role === "tool" ? message.content : [])) expect(callID).toMatch(/^[A-Za-z0-9]{9}$/)
     // Only the call is left: its own mistake in the history would be an example to follow
     expect(JSON.stringify(h.requests[1]!.messages)).not.toContain("<tool_call>")
     expect(h.recoveries()).toEqual([])

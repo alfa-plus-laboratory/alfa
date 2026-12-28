@@ -10,6 +10,7 @@
 import type { ModelMessage } from "ai"
 import type { ReasoningReplay } from "./registry.ts"
 import type { LLMContent, LLMMessage } from "./types.ts"
+import { shortCallID } from "./tool-call.ts"
 import { isRecord } from "../util/record.ts"
 
 type SystemMessage = Extract<ModelMessage, { role: "system" }>
@@ -165,16 +166,18 @@ export interface ReplayOptions {
    */
   images?: boolean
   /**
-   * Kimi's chat template prints a call's id where others print its name, so the model only
+   * kimi = its chat template prints a call's id where others print its name, so the model only
    * knows what it called if the id says it: `functions.read:0`, counted through the session.
+   * short = as newCallID makes them. Sessions from before that hold the server's ids, and one
+   * of those in the history has Mistral's template refuse every request.
    */
-  callIDs?: "kimi"
+  callIDs?: "kimi" | "short"
 }
 
 export function toModelMessages(messages: LLMMessage[], options: ReplayOptions = {}): ModelMessage[] {
   const { replay = "signed", replayResponses = false, nativeApplyPatch = false, images = true } = options
   const wireIDs = options.callIDs === "kimi" ? kimiCallIDs(messages) : undefined
-  const wireID = (callID: string): string => wireIDs?.get(callID) ?? callID
+  const wireID = (callID: string): string => wireIDs?.get(callID) ?? (options.callIDs === "short" ? shortCallID(callID) : callID)
   const out: ModelMessage[] = []
 
   for (const message of messages) {
