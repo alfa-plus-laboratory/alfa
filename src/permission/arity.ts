@@ -252,7 +252,7 @@ const RUNS_OTHERS: ReadonlySet<string> = new Set([...PASSES_ON, ...(
   "nodemon concurrently watchexec entr reflex retry onchange chokidar foreman honcho tmux screen perf valgrind gdb lldb hyperfine nyc c8 coverage kcov faketime firejail bwrap ccache sccache distcc expect osascript parallel"
 ).split(" ")])
 /** Of a program the table doesn't have, where `-c` may just as well be a file */
-const MAY_TAKE_CODE = /^(?:-[ce]|--(?:execute|cmd|run|script|code)(?:=.*)?|exec|eval|run)$/
+const MAY_TAKE_CODE = /^(?:-[ce]|--(?:execute|cmd|run|script|code|config(?:-\w+)?)(?:=.*)?|exec|eval|run)$/
 /** Such a program says with its name that it runs another one */
 const WRAPPER = /(?:^|[-_.])(?:env|exec|wrap(?:per)?|with|sudo|timeout|nohup|watch|limit|shell|runner)(?:$|[-_.])/
 /** Among the words of such a program: `newtool a -- npm test` */
@@ -328,6 +328,19 @@ const NEVER: ReadonlySet<string> = new Set((
 const CONSEQUENCES = /(?:^|[:_./-])(?:deploy|flush|fresh|rollback|downgrade|yank|clear|(?:un)?publish|deprecate|release|upload|push|destroy|delete|drop|purge|prune|uninstall|remove|rmi?|kill|reset|wipe|erase)(?:$|[:_./-])/i
 /** The same as an option of a command that does something else without it: `docker build --push` */
 const AND_THEN = /^--(?:push|publish|deploy|upload)(?:=true)?$|\b(?:push=true|type=registry)\b/
+/** They run what they read unless the line names a file or has the code in it, and some do so in any case */
+const RUNS_INPUT: ReadonlySet<string> = new Set("python python3 node bun deno ruby perl php lua luajit julia Rscript elixir iex irb swift tsx ts-node jshell scala groovy sh bash zsh dash ksh fish gdb lldb bc make ninja vi vim nvim ex ed".split(" "))
+const INPUT = /^(?:-|\/dev\/(?:stdin|fd\/\d+)|\/proc\/[^/]+\/fd\/\d+)$/
+const TAKES_VALUE = /^(?:-[WXrICS]|--(?:require|import|(?:experimental-)?loader|input-type|conditions|env-file))$/
+
+/** `echo … | python3`, `make -f - <<< …`: what runs is in what the command is given, and the words are the same for anything */
+export function runsInput(tokens: readonly string[]): boolean {
+  const start = Math.max(0, tokens.findIndex((token) => !ASSIGNMENT.test(token))), words = tokens.slice(start), from = runnerWords(words), program = kindOf(words[from] ?? ""), rest = words.slice(from + 1).map((token) => plain(token) ?? "")
+  if (!RUNS_INPUT.has(program)) return false
+  if (/^(?:vi|vim|nvim|ex|ed)$/.test(program) || rest.some((word) => INPUT.test(word) || word === "-f-")) return true
+  return !/^(?:make|ninja)$/.test(program) && !rest.some((word, at) => (word.startsWith("-") ? /^(?:-[a-zA-Z]*[cemp]|--(?:eval|print|version|help))/.test(word) : !TAKES_VALUE.test(rest[at - 1] ?? "")))
+}
+
 /** They run any number of tasks one after the other, options among them: `./gradlew build -Px=1 publishToMavenLocal` */
 const TASKS: ReadonlySet<string> = new Set("make ninja just task rake gradle gradlew mvn mvnw ant nx turbo lerna moon nox tox invoke inv gulp grunt poe sbt lein hatch npm-run-all run-s run-p".split(" "))
 const TASK = /(?:^|[:_.-])(?:publish|upload|release|deploy)(?![a-z])/

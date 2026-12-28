@@ -26,7 +26,7 @@ import { uiText } from "../i18n/index.ts"
 import { callHint } from "../tool/hint.ts"
 import type { Answerer, AskDecision, AskInput, PlanDecision } from "../tool/types.ts"
 import { brief, PermissionDeniedError, unanswered } from "../tool/types.ts"
-import { alwaysPattern, mayLast } from "./arity.ts"
+import { alwaysPattern, mayLast, runsInput } from "./arity.ts"
 import { INTERNAL, SEARCH } from "./auto/fastpath.ts"
 import type { AutoDecider, AutoVerdict } from "./auto/index.ts"
 import type { Assessment } from "./auto/policy.ts"
@@ -366,7 +366,7 @@ export class PermissionGate {
     return view.commands.filter((each) => !this.runs(each.harmless) &&
       // `npm test` was approved for this project, and elsewhere it is another program. Of what
       // `task *` or `make build *` covers, `task deploy` and `make build install` still ask
-      (each.away || !mayLast(approvalWords(each.command)) || !this.isRemembered(each.command)))
+      (each.away || !mayKeep(each.command) || !this.isRemembered(each.command)))
   }
 
   /**
@@ -392,7 +392,7 @@ export class PermissionGate {
     if (input.permission !== "bash") return [...new Set(input.patterns.map((pattern) => narrowAlways(input.permission, pattern)))]
     const view = shellView(input, this.root), left = view ? this.undecided(view) : []
     if (!view || view.scan.forceAsk || left.length === 0 || this.otherFiles(view)) return undefined
-    if (left.some((each) => each.away || !mayLast(approvalWords(each.command)))) return undefined
+    if (left.some((each) => each.away || !mayKeep(each.command))) return undefined
     return [...new Set(left.map((each) => alwaysPattern(approvalWords(each.command))))]
   }
 
@@ -538,6 +538,12 @@ export class PermissionGate {
 function approvalWords(command: ShellCommand): string[] {
   const { assignments, words } = plainCommand(command)
   return [...assignments, ...words].map((word) => word.raw)
+}
+
+/** May a yes to it be kept? */
+function mayKeep(command: ShellCommand): boolean {
+  const words = approvalWords(command), given = command.piped === true || command.redirects.some(({ op }) => op.startsWith("<"))
+  return mayLast(words) && !(given && runsInput(words))
 }
 
 /** Claude Code's thresholds; not configurable there either */

@@ -47,7 +47,7 @@ const DOCKER: Record<string, Known> = { build, "buildx build": build, "compose b
 /** Of the others: a program or its code, code of another place, or a file of the settings that names one */
 const OPTIONS: Record<string, RegExp> = {
   fd: /^(?:-[a-zA-Z]*[xX]|--exec)/, man: /^(?:-[a-zA-Z]*[PHC]|--(?:pa|ht|con|pr))/, split: /^--f/, install: /^--strip-/, zip: /^(?:-[a-zA-Z]*[Tm]|--(?:u|te|mo))/,
-  go: /-(?:ext(?:ld|ar)|linkmode|overlay|modfile|toolexec|vettool)/, cargo: /^(?:--conf|-Z)/, rustc: /linker|codegen-backend/, make: /^(?:SHELL|\.SHELLFLAGS|MAKE\w*)\s*[:+?]?=|^\w+[:+?]?=(?:[.~/]|.*[\s;|&$`])|^--ev/, bazel: /_command\b|run_under/,
+  go: /-(?:ext(?:ld|ar)|linkmode|overlay|modfile|toolexec|vettool)/, cargo: /^(?:--conf|-Z)/, rustc: /linker|codegen-backend/, make: /^(?:SHELL|\.SHELLFLAGS|MAKE\w*)\s*[:+?]?=|^\w+[:+?]?=(?:[.~/]|.*[\s;|&$`])|^--ev|^-[a-zA-Z]*E/, bazel: /_command\b|run_under/,
   dotnet: /^[-/]{1,2}(?:t|target):/i, mvn: /^-Dexec\b|\bexec(?:-maven-plugin)?:/, gradle: /^(?:-[Ic]|--(?:init-script|settings-file|build-file|include-build))/, npm: /^--(?:git|editor|viewer|browser|userconfig|globalconfig|init-module)\b/,
   pandoc: /^(?:-[a-zA-Z]*[FLd]|--(?:fi|lu|pd|de))/, openssl: /^-(?:engine|provider)/, hg: /^--conf/,
 }
