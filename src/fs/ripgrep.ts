@@ -127,6 +127,12 @@ async function grepWithRipgrep(rg: string, options: GrepOptions): Promise<GrepRe
   const include = options.include === undefined || options.file ? undefined : pathGlob(options.include, { anyDepth: true })
   if (include?.names) common.push(...include.names.map((name) => `--type-add=alfainclude:${name}`), "--type=alfainclude")
   const wanted = (path: string) => include === undefined || include.names !== undefined || include.match(path)
+  // Matches come file by file
+  let last: string | undefined, out = false
+  const leftOut = (path: string): boolean => {
+    if (path !== last) [last, out] = [path, !wanted(path) || options.skip?.(path) === true]
+    return out
+  }
 
   const signal = AbortSignal.any([AbortSignal.timeout(TIME_LIMIT_MS), ...(options.signal ? [options.signal] : [])])
   const search = async (order: string[]) => {
@@ -139,8 +145,11 @@ async function grepWithRipgrep(rg: string, options: GrepOptions): Promise<GrepRe
     let truncated = false, tooLong = false
     for await (const event of textLines(child.stdout)) {
       if (event === undefined) { tooLong = true; continue }
+      // Before it is parsed: with a folder in `include`, nearly all of them are about other files
+      const early = /^\{"type":"match","data":\{"path":\{"text":"([^"\\]+)"/.exec(event)?.[1]
+      if (early !== undefined && leftOut(normalizeRelative(early))) continue
       const match = parseRipgrepLine(event, options.lineChars ?? DEFAULT_LINE_CHARS)
-      if (!match || options.skip?.(match.path) || !wanted(match.path)) continue
+      if (!match || leftOut(match.path)) continue
       if (matches.length >= options.limit) {
         truncated = true
         child.kill()
