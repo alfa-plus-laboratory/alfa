@@ -120,9 +120,13 @@ alfa 默认自己干活（`auto`）。工作区里的读取和编辑直接执行
   "permissions": {
     "allow": ["Bash(npm test)"],
     "ask":   ["Bash(git push *)"],
-    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)"]
+    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)", "Bash(docker *)"]
 } }
 ```
+
+对命令行来说，规则按字面文本匹配，防的是 alfa 的常规做法。程序可以打开任何文件、启动任何其他程序；真正的边界是沙盒和你这个账户的权限。
+
+`Bash` 规则会与命令行中的每条命令逐一比较，包括循环、`$(…)`、`sh -c '…'` 里的，以及 `sudo`、`env`、`timeout` 等后面的。`git -C x push` 和 `git push` 是两条不同的命令，所以要禁用某个程序，就整个禁掉：`Bash(docker *)`。`Read` 和 `Edit` 对 alfa 自己的工具完全有效；在命令行里，它们覆盖重定向，以及 `cat`、`cp`、`rm`、`sed -i` 等常用程序后面写出的文件。完整列表见[终端使用指南](docs/terminal.md#your-own-rules)（英文）。
 
 `permission` 是启动时的模式。请同时保留 `"permissionModes": 2`：没有它时，alfa 按 0.20 之前的含义理解 `"default"`，也就是 `acceptEdits`，并会给出提示。
 

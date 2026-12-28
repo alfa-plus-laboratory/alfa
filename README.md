@@ -122,9 +122,13 @@ An edit of a file that other programs run or trust (`.git`, CI workflows, shell 
   "permissions": {
     "allow": ["Bash(npm test)"],
     "ask":   ["Bash(git push *)"],
-    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)"]
+    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)", "Bash(docker *)"]
 } }
 ```
+
+In a command line a rule is matched on the plain text, as a guardrail for what alfa does in the ordinary way. A program can open any file and start any other; the border against that is the sandbox and the rights of your account.
+
+A `Bash` rule is compared with each command of the line, also in loops, in `$(…)`, in `sh -c '…'` and behind `sudo`, `env`, `timeout` and their like. `git -C x push` is another command than `git push`, so to keep a program from being used, deny all of it: `Bash(docker *)`. `Read` and `Edit` hold in full for alfa's own tools; in a command line they cover redirections and the files named behind everyday programs such as `cat`, `cp`, `rm` and `sed -i`. The [guide](docs/terminal.md#your-own-rules) has the whole list.
 
 `permission` is the mode to start in. Keep `"permissionModes": 2` next to it: without it, alfa reads `"default"` as versions before 0.20 meant it, which is `acceptEdits`, and says so.
 

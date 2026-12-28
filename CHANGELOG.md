@@ -81,24 +81,27 @@ Permissions
   the plan. `bypass` runs everything your own rules allow. It is only reached with
   `--permission bypass`, `/permission bypass` or a host program and ends with the session; the
   settings can keep it, after a warning. `--permission dontAsk` refuses what would have asked.
-- "Always allow" names every rule it saves. There is none for commands that delete, publish
-  or change servers, and saved ones from before that allow such a thing, or a whole
-  interpreter like `python3 *`, are asked for again. An approval counts in the workspace only,
-  and covers no option that runs another program or publishes: `git fetch *` is no yes to
-  `git fetch --upload-pack=x`, `docker build *` none to `docker build --push`.
+- "Always allow" saves the command as it stands, and the card shows exactly what it saves. Only
+  a few everyday ones, such as `npm test`, `pytest`, `cargo build`, `git commit` and
+  `make lint`, are saved with whatever follows them. There is none for commands that delete,
+  publish or change servers. An approval counts in the workspace only, and wider ones saved by
+  an older version are asked for again.
 - Leaving `auto` no longer stops the running turn, subagents and background commands. The new
   mode holds from the next call on.
 - The plan stays in the transcript, and instead of a yes or no you can type what should
   change.
 - An approval card says in one line, in your language, why it asks.
 - Your own rules: `permissions` with `allow`, `ask` and `deny` in `config.json`, for commands,
-  files, web sites and MCP tools. They hold in every mode, also for a command behind `sudo`,
-  `env` or `sh -c`, with options between its words or in a here-document, for a file whose name
-  is in a variable of the same line, and for what `git log -p` shows of one. Where the line
-  doesn't show whether a rule applies, or a formatter goes over a folder with such a file in
-  it, alfa asks. `/permission` lists them. A misspelt tool name and a rule that could never
-  apply, such as `Bash(a && b)` or `Read(.env, id_rsa)`, are errors that say how to write it.
-  Rules in a `.alfa/config.json` of the project don't apply, and the start says so.
+  files, web sites and MCP tools. They hold in every mode, and `/permission` lists them. In a
+  shell line a rule is matched on the plain text, as a guardrail: with each command of the
+  line, also behind `sudo`, `env` or in `sh -c`, with redirections, and with the files named
+  behind everyday programs. A program can open any file and start any other; the border
+  against that is the sandbox and the rights of your account. A misspelt tool name and a rule
+  that could never apply, such as `Bash(a && b)` or `Read(.env, id_rsa)`, are errors that say
+  how to write it. Rules in a `.alfa/config.json` of the project don't apply, and the start
+  says so.
+- A message from another session that may do less than this one, or that only plans, waits until
+  you write. Before, it could have work done here that it wasn't allowed to do itself.
 - grep never stops to ask. It skips files that may hold secrets and names them.
 - In auto, throwing away uncommitted work, a forced push and publishing a package or an image
   need your own words. After two failed checks in a row you are asked.
@@ -156,12 +159,8 @@ For scripts and other programs
 
 Security
 
-- Shell commands are read by a real parser, so what asks and what is refused follows what the
-  shell will run. What runs without a question goes through a second, much stricter reader, and
-  gets an environment without your keys in every mode.
-- "Always" for a command covers what the card showed and no more, and for a program that runs
-  another one (`mise exec`, `cross-env`) it is that very command. Saved approvals that reached
-  further are dropped, so alfa may ask again once.
+- Shell commands are read by a real parser. What runs without a question goes through a second,
+  much stricter reader, and gets an environment without your keys in every mode.
 - A link in a repository that leads to a file which isn't there yet is followed before
   anything is written. It could create a file outside the workspace, or a git hook, without
   a question.

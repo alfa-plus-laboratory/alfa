@@ -25,7 +25,6 @@ under the MIT License. This project is not a fork of opencode.
 
   Affected files:
     src/permission/wildcard.ts    glob-style permission matching
-    src/permission/arity.ts       command prefix arity table
     src/tool/edit/replace.ts      fuzzy replace cascade
     src/prompt/templates/default.txt    system prompt template
     src/prompt/templates/anthropic.txt  system prompt template

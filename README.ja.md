@@ -120,9 +120,13 @@ Shift-Tab でモードを切り替え、`--permission` でその実行だけの�
   "permissions": {
     "allow": ["Bash(npm test)"],
     "ask":   ["Bash(git push *)"],
-    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)"]
+    "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)", "Bash(docker *)"]
 } }
 ```
+
+コマンドラインでは、ルールは書かれた文字のとおりに照合され、alfa の普段のやり方に対する歯止めになります。プログラムはどのファイルも開け、ほかのどのプログラムも起動できます。それに対する境界は、サンドボックスとあなたのアカウントの権限です。
+
+`Bash` ルールは行の中のコマンドを 1 つずつ照合します。ループ、`$(…)`、`sh -c '…'` の中や、`sudo`、`env`、`timeout` などの後ろも対象です。`git -C x push` は `git push` とは別のコマンドなので、あるプログラムを使わせたくないときは丸ごと拒否します（`Bash(docker *)`）。`Read` と `Edit` は alfa 自身のツールには完全に効きます。コマンドラインでは、リダイレクトと、`cat`、`cp`、`rm`、`sed -i` などよく使うプログラムの後ろに書かれたファイルが対象です。全体の一覧は[端末ガイド](docs/terminal.md#your-own-rules)（英語）にあります。
 
 `permission` は起動時のモードです。`"permissionModes": 2` も一緒に書いてください。ない場合、alfa は `"default"` を 0.20 より前の意味、つまり `acceptEdits` として扱い、その旨を表示します。
 

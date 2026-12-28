@@ -3144,7 +3144,7 @@ piece you're in:
 | `permission/mode.ts` | The modes, the cycling order, and the names a host program uses for them |
 | `permission/auto/` | auto mode's decision: fast path for basic work, then a classifier scores intent / harm / reach / leak and `policy.ts` decides in code. A block returns the scores; the agent changes approach or asks the user. The backend (`llm.ts` today) is swappable |
 | `permission/user-rules.ts` | `permissions` in config.json. **Looked at before the mode**, in every mode |
-| `permission/shell.ts` | What a shell command reads, writes and runs. **One answer** for the gate, the fast path of auto and the rules about files |
+| `permission/shell.ts` | What a shell line plainly says: its commands and the files they name, for the rules. Whether it may run without a question is `permission/quiet.ts` |
 | `permission/gate.ts` | The gatekeeper itself: the mode, the always / this-session approvals in effect, and one queue that **re-evaluates** each ask in turn, so one approval clears the duplicates behind it |
 | `permission/approvals.ts` | Persisting "don't ask again". Kept separate per workspace, **stores only allow** |
 | `tool/bash/parse.ts` | Reads the part of the bash grammar agents write. **What it can't follow is reported, never guessed** |
@@ -5215,6 +5215,10 @@ for another's user, while a wrong "untrusted" costs a question to the user. Ther
 cap on back-and-forth; the description asks for purposeful exchanges, by the user's
 choice.
 
+A message also carries the mode it was sent in. From a session that may do less than the
+receiver it waits, shown to the user, until they write; otherwise `plan` was a door with
+another session behind it.
+
 ### The status panel sits under the input box
 
 Plan, working subagents and background jobs moved from above the running line to under
@@ -5293,9 +5297,8 @@ This project is released under the **Apache License 2.0** (see `LICENSE`).
 A few pure-algorithm pieces are based on and ported from
 [opencode](https://github.com/anomalyco/opencode), which is licensed under the MIT License:
 the fuzzy-replace cascade (`src/tool/edit/replace.ts`), the permission wildcard matching
-(`src/permission/wildcard.ts`), the command-prefix arity table (`src/permission/arity.ts`)
-and the original default/Anthropic system prompt templates. Each ported `.ts` file names its origin and copyright at
-the top. The `.txt` templates can't carry a header — they go to the model verbatim — so
+(`src/permission/wildcard.ts`) and the original default/Anthropic system prompt templates.
+Each ported `.ts` file names its origin and copyright at the top. The `.txt` templates can't carry a header — they go to the model verbatim — so
 theirs lives in `NOTICE`, as the header of `src/prompt/system.ts` (their loader) says. This
 project is **not** a fork of opencode.
 
@@ -5727,10 +5730,24 @@ a word; a call that was cut off never is, because completing it writes half a fi
 ### The user's own rules come first
 
 `permissions` in config.json (or from a host program) is looked at before the mode and holds in
-all of them, `bypass` included. Deny before ask before allow. Rules about files also hold for
-what a shell command visibly reads and writes; a line that can't be read asks where a rule
-could be about it. A rule that can't be parsed stops the start, because a deny that silently
-does nothing is worse than no alfa.
+all of them, `bypass` included. Deny before ask before allow. A rule that can't be parsed stops
+the start, because a deny that silently does nothing is worse than no alfa.
+
+In a shell line a rule is matched on what the line plainly says. It is a guardrail for what the
+model does in the ordinary way; the border is the sandbox and the operating system, because a
+program can open any file and start any other without its line showing it. For a while each
+spelling that passed a rule got code of its own: awk programs, members of an archive, what a
+formatter goes over, links made in the same line. The code doubled, the next review found new
+spellings all the same, and people with nothing but a rule about `.env` were refused `black .`
+and `npx eslint src/docker`. The asymmetry is the other way round from where it seemed: a
+spelling that passes costs little, because nobody was safe behind the text anyway; a refusal of
+ordinary work comes every day, and teaches people to take the rule out. So there are three
+answers and no "perhaps". The one exception is a program whose name is a variable: that is rare
+in ordinary work, and it is asked about.
+
+`test/rules-shell.test.ts` has a table of what rules cover and one of what they don't. A new
+spelling belongs in the second. `test/rules-everyday.test.ts` has 250 lines of ordinary work that
+have to behave the same with and without the usual deny rules.
 
 The shell reader (`tool/bash/parse.ts`) is a parser of the grammar agents write, compared with a real
 bash and a real zsh over generated texts. It replaced a splitter that knew no comments and no
@@ -5740,8 +5757,9 @@ was given on.
 
 ### Two questions about a command, two readers
 
-"May this run without a look?" and "is this what a rule or a warning is about?" have opposite
-safe answers. Not knowing means no to the first and maybe to the second. One reader for both
+"May this run without a look?" and "is this what a rule is about?" have different answers where
+the text doesn't say. Not knowing means no to both: a line that isn't understood neither runs
+by itself nor is refused by a rule, somebody looks at it. One reader for both
 was taught loops, `case`, sed, awk, `find -exec` and xargs, so that fewer harmless lines would
 ask, and nearly each of them ran a hidden command in `plan`: an empty loop had no body to
 judge, `[[ x -eq 0 ]]` runs what stands in a value, a file name became a sed script.
@@ -5751,8 +5769,13 @@ judge, `[[ x -eq 0 ]]` runs what stands in a value, a file name became a sed scr
   the options each may have. Any error in there is a no. The asymmetry: a harmless line that
   asks costs a question, or the model takes a tool; a line wrongly let through runs in `plan`.
   So a report that something harmless asks is a reason to add an option, never a construct.
-- `permission/shell.ts` and `inside.ts` answer the second. They unwrap as much as they can,
-  because there each thing more they find only adds a question.
+- `permission/shell.ts`, `inside.ts` and `touches.ts` answer the second, from three short tables:
+  what may stand in front of a command, which programs name files, which options have a value.
+  Only the tokenizer is common to both.
+
+A file that a rule is about also takes a line out of the first, as a secret file does: a search
+through its folder, or a patch of it out of git. That is a question, never a refusal by
+the rule.
 
 A line that passes the first gets an environment with nothing worth showing, in every mode. If it
 is wrong once more, there is no key to print.
@@ -5774,8 +5797,12 @@ what `npm test` does. One question with a narrow "always" costs less than explai
 `bypass` is kept for a session only. Saved by a switch, it was in force in the next folder,
 where nobody had thought about it.
 
-Approvals became narrower. "Always" stores the rules the card shows, all of them, or isn't
-offered; not for what deletes, publishes or reaches machines, and it counts in the workspace
+Approvals became narrower. "Always" stores the command as it stands, and the card shows it. A
+table of 200 programs with their usual prefixes is gone: `git fetch *`, `tar *` and `docker build *`
+each had an option in them that ran or published something else. What is left is a handful where
+no option does, or where that option is known (`permission/always.ts`). When in doubt a command
+isn't in it, which costs one more question. "Always" isn't
+offered for what deletes, publishes or reaches machines, and it counts in the workspace
 only. A record of an older version that covered more is dropped. A project's MCP server is approved as a hash of its definition
 before `${VAR}` is filled in, so a changed command waits again and no secret gets into the hash.
 
@@ -5842,5 +5869,5 @@ stopped: a signal handler writes what is in hand. A terminal still shows the tex
 - MCP: no OAuth, no resources or prompts, `tools/list_changed` is ignored.
 - The new sandbox rules on macOS, and commands on Windows, were not run. zsh was tried on
   Linux.
-- Rules about files know the names in a command's text. `cat $(ls)`, a script's own code and
-  what `ssh` runs elsewhere are not in it.
+- Whether a rule holds is measured on tables of lines, not on what models really write next to
+  such rules. A list from real sessions would be better.
