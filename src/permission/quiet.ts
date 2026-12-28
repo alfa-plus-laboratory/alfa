@@ -2,14 +2,13 @@
  * May this command line run without anybody looking at it?
  *
  * ★ Yes is only for what is boring beyond doubt: simple commands joined by `|`, `&&`, `||`, `;`
- *   or a new line, made of plain words, each a known program with known options. This question
- *   and the one of shell.ts (does a rule or a warning apply?) have opposite safe answers, so
- *   they don't share a reader. In here whatever isn't known is a no; over there it is a maybe.
+ *   or a new line, made of plain words, each a known program with known options, and none of
+ *   them about a file that holds a secret or that a rule of the user is about.
  *
- * For a while the shell reader over there answered both. It learned loops, `case`, sed, awk,
- * `find -exec` and xargs, so that fewer lines would ask, and each of them ran a hidden command
- * in plan mode. ⚠ So a harmless line that is stopped here is no defect. What is stopped goes to
- * whoever decides in the current mode, and the text on the way back names a plain alternative.
+ * For a while this reader knew loops, `case`, sed, awk, `find -exec` and xargs, so that fewer
+ * lines would ask, and each of them ran a hidden command in plan mode. ⚠ So a harmless line that
+ * is stopped here is no defect. What is stopped goes to whoever decides in the current mode, and
+ * the text on the way back names a plain alternative.
  *
  * The grammar is what bash and zsh read alike; test/quiet.test.ts compares it with both. The
  * line runs as it was written, with nothing in its environment that is worth showing and
@@ -22,11 +21,11 @@ import { GitOfLine } from "../env/git.ts"
 import { isPlaceholder } from "../env/installed.ts"
 import { firstBytes } from "../fs/binary.ts"
 import { canonicalPath, within } from "../fs/guard.ts"
+import { findWorkspaceRoot } from "../fs/workspace.ts"
 import { isProtectedPath } from "./auto/protected.ts"
 import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
 import { expand, filesBelow, follow, isDevice, isFolder, leavesOut, MANY, ofTheSystem } from "./files.ts"
-import { FIND_WITH_VALUE, FIND_WORDS, GIT_LOOKING, LOOKING, PINS_VERSION, readOptions, VERSION_OF, type Known, type ReadOptions } from "./options.ts"
-import { printsContents } from "./touches.ts"
+import { FIND_WITH_VALUE, FIND_WORDS, GIT_LOOKING, LOOKING, PINS_VERSION, printsPatch, readOptions, VERSION_OF, type Known, type ReadOptions } from "./options.ts"
 
 /** `edits` = nothing but looking, and making, copying or moving files in the workspace */
 export type Harmless = "looks" | "edits"
@@ -44,16 +43,19 @@ export interface Judgement {
   secrets: string[]
 }
 
+/** Do the user's rules let this file be shown without a question? See ToolContext.mayRead */
+export type MayRead = (path: string, real?: string) => boolean
+
 /** Thrown wherever the answer is no. ★ Any other error means the same, see judge() */
 class NotQuiet extends Error {}
 function no(why: string): never { throw new NotQuiet(why) }
 
-export function judge(line: string, workdir: string, root: string, repo = new GitOfLine(root)): Judgement {
+export function judge(line: string, workdir: string, root: string, mayRead: MayRead = () => true): Judgement {
   const judged: Judgement = { commands: [], outside: [], secrets: [] }
   const whyNot = (error: unknown) => (error instanceof NotQuiet ? error.message : "alfa can't read it")
   let commands: Simple[]
   try { commands = split(line, workdir) } catch (error) { return { ...judged, why: whyNot(error) } }
-  const reader = new Judge(workdir, root, repo)
+  const reader = new Judge(workdir, root, mayRead)
   let lost = false
   for (const [at, command] of commands.entries()) {
     try { judged.commands.push(lost ? undefined : reader.command(command, at)) } catch (error) {
@@ -175,13 +177,15 @@ class Judge {
   readonly outside = new Set<string>()
   readonly secrets = new Set<string>()
   private readonly home: string
+  private readonly repo: GitOfLine
   private dir: string
   private moved = false
   /** ★ What was found out about files holds until the first change in the line. Behind one only plain names count */
   private readonly changed: string[] = []
 
-  constructor(workdir: string, private readonly root: string, private readonly repo: GitOfLine) {
+  constructor(workdir: string, private readonly root: string, private readonly mayRead: MayRead) {
     this.home = canonicalPath(root)
+    this.repo = new GitOfLine(root)
     this.dir = workdir
   }
 
@@ -295,10 +299,15 @@ class Judge {
   private show(word: Word): void {
     for (const path of this.names(word)) {
       const real = canonicalPath(path)
-      if (isSecretPath(path, this.root, real)) no(`it would show ${relative(this.home, path)}, which may hold a secret`)
+      this.allowed(path, real)
       this.opens(path, real)
       if (!within(real, this.home) && !ofTheSystem(real)) this.outside.add(real)
     }
+  }
+
+  private allowed(path: string, real?: string): void {
+    if (isSecretPath(path, this.root, real)) no(`it would show ${relative(this.home, path)}, which may hold a secret`)
+    if (!this.mayRead(path, real)) no(`it would show ${relative(this.home, path)}, which a rule of the user is about`)
   }
 
   private opens(path: string, real?: string): void {
@@ -310,13 +319,15 @@ class Judge {
     if (this.changed.length > 0) no("it searches behind a change in the same line")
     const skips = leavesOut(name, read)
     for (const path of folders.length > 0 ? folders.flatMap((word) => this.names(word)) : [this.dir]) {
-      if (isSecretPath(path, this.root)) no(`it would show ${relative(this.home, path)}, which may hold a secret`)
+      this.allowed(path)
       if (!within(canonicalPath(path), this.home)) no("it searches outside the workspace")
       this.opens(path)
       const below = filesBelow(path) ?? no("it searches too many files, or some whose names are no text")
       // Only links are followed: that costs a look at the disk each, and there can be thousands of files
       for (const file of below.files) {
-        if ((below.links.has(file) ? isSecretPath(file, this.root) : hasSecretName(file) && isSecretPath(file, this.root, file)) && !skips(file, path)) this.secrets.add(relative(this.home, file))
+        const real = below.links.has(file) ? canonicalPath(file) : file
+        if ((hasSecretName(file) || real !== file) && isSecretPath(file, this.root, real)) { if (!skips(file, path)) this.secrets.add(relative(this.home, file)) }
+        else if (!this.mayRead(file, real) && !skips(file, path)) no(`it would also search ${relative(this.home, file)}, which a rule of the user is about`)
       }
     }
     if (this.secrets.size > 0) no(`it would also search ${[...this.secrets].slice(0, 3).join(", ")}, which may hold a secret`)
@@ -358,26 +369,20 @@ class Judge {
     if (known.operands === "none" && operands.length > 0 && !read.options.has("list")) no(`git ${sub} may change something`)
     if (words.some((word) => word.glob && !operands.includes(word))) no("a wildcard stands where no file is expected")
     for (const word of operands) this.names(word)
-    // It no longer looks into files that only have a new time, see SWITCHED_OFF in env/git.ts
-    if (sub === "diff" && ["name-only", "name-status", "quiet"].some((each) => read.options.has(each)) && !["cached", "staged"].some((each) => read.options.has(each)) && !operands.some(({ text }) => text.includes(".."))) {
-      no("this git diff would also name files that only have a new time. `git status --short` and `git diff --stat` tell what has changed")
-    }
-    // `git diff HEAD:keys HEAD:src` compares two folders with each other, and `.ssh/config` is `config` there
-    if (sub === "diff" && operands.some(({ text }) => text.includes(":"))) no("this git diff compares parts of commits, and doesn't tell where their files are. `git diff HEAD~1 -- src` does")
     if (known.operands === "files") for (const { text } of operands) {
       // Git looks for files by itself, and compares two files outside of the repository
       if (/[*?[\\]|^[:!]|^\/|(?:^|[/:])\.\.(?:\/|$)/.test(text)) no(`${text} is not a plain name for git`)
-      const path = text.slice(text.indexOf(":") + 1)
-      if (isSecretPath(follow(dir, path), this.root)) no(`it would show ${path}, which may hold a secret`)
+      // ★ With a colon it is one file only in `git show HEAD:src/a.ts` by itself. In a range or a comparison git prints files without their names
+      const inCommit = /^[\w.\/~^@-]+(?:\{[\w-]+\})?:([^:{}]+)$/.exec(text)?.[1]
+      if (text.includes(":") && (!inCommit || sub !== "show" || words.length > 1 || text.includes(".."))) no("git shows parts of commits then, and doesn't tell which files they are. `git diff HEAD~1 -- src` does")
+      this.allowed(follow(inCommit === undefined || inCommit.startsWith("./") ? dir : findWorkspaceRoot(dir), inCommit ?? text))
     }
     if (!within(canonicalPath(dir), this.home) || !this.repo.looks(dir)) no("git may start a program that this repository names, or the repository is not an ordinary one")
     const texts = words.map((word) => word.text)
-    if (!printsContents(sub, texts)) return
     // ★ `git show` and `git log -p` name no file, and show every one that the commits have. `cat .env` asks, so this does
-    const files = this.repo.patch(dir, sub, texts, read.operands) ?? []
+    const files = this.repo.patch(dir, sub, texts, read.operands, printsPatch(sub, texts))
     if (typeof files === "string") no(files)
-    const secret = files.find((file) => hasSecretName(file) && isSecretPath(file, this.root, file))
-    if (secret) no(`it would show ${relative(this.home, secret)}, which may hold a secret`)
+    for (const file of files) if (hasSecretName(file) || !this.mayRead(file, file)) this.allowed(file, file)
   }
 
   // ─────────────────────────────────────────── changes, which count as edits

@@ -19,8 +19,8 @@ const SWITCHED_OFF = {
   "core.fsmonitor": "false",
   "core.hooksPath": "/dev/null",
   "log.showSignature": "false",
-  // `git diff` writes the index when a file only has a new time, and GIT_OPTIONAL_LOCKS doesn't stop it
-  "diff.autoRefreshIndex": "false",
+  // ⚠ Not diff.autoRefreshIndex: without it `git diff --name-only` names every file that only has a
+  // new time. That git then writes these times into its index is its own bookkeeping
   // Not a folder with HEAD, objects and a config that somebody committed (git 2.38)
   "safe.bareRepository": "explicit",
   // Git runs git in a submodule, with that one's own config
@@ -103,8 +103,8 @@ function submodulesStayOut(top: string, dir: string, root: string): boolean {
  *   `--no-renames` in here alone, `--diff-filter=R` was a list of nothing and a patch of `.env`.
  *
  * @param options and `operands` of `git <sub>`, apart, because an option behind a path is an error
- * @returns A string is why it can't be told. ⚠ Any failure is one, because `--exit-code` fails
- *   when there is a patch. Only a commit that isn't there is none for the command itself either
+ * @returns A string is why it can't be told. ⚠ Any failure is one. Only a commit that isn't there
+ *   is none for the command itself either
  */
 function filesInPatch(dir: string, root: string, sub: string, options: readonly string[], operands: readonly string[]): string[] | string {
   const env = { ...plainEnv(), ...lookingGitEnv(root) }, git = installed("git", root)
@@ -123,16 +123,11 @@ function filesInPatch(dir: string, root: string, sub: string, options: readonly 
 
 const NO_SUCH_COMMIT = /^fatal: (?:bad revision|ambiguous argument|your current branch '.*' does not have any commits)/
 
-/**
- * What these names stand for by themselves, `4b825dc` say: a `blob` is a file's contents, and
- * nothing tells which file it was. undefined = git doesn't say
- */
-function bareTypes(dir: string, root: string, names: readonly string[]): string[] | undefined {
+/** What each of these words stands for by itself, `commit` say. A name that is none, like that of a file, is `missing`. undefined = git doesn't say */
+function typesOf(dir: string, root: string, names: readonly string[]): string[] | undefined {
   if (names.length === 0) return []
-  return look(["cat-file", "--batch-check"], dir, root, names.map((name) => `${name}^{}\n`).join(""))?.split("\n").flatMap((line) => /^\S+ (\w+) \d+$/.exec(line)?.[1] ?? [])
+  return look(["cat-file", "--batch-check"], dir, root, names.map((name) => `${name}^{}\n`).join(""))?.split("\n").filter(Boolean).map((line) => /^\S+ (\w+) \d+$/.exec(line)?.[1] ?? "missing")
 }
-/** Whatever its operands say, it may show every file there is */
-export const NO_PLACE = "git diff of a folder in a commit doesn't tell where its files are"
 
 /** The user has pressed Enter and waits: going without beats getting stuck in a huge repository */
 const TIMEOUT_MS = 2_000
@@ -173,26 +168,33 @@ export class GitOfLine {
     return this.once(["looks", dir], () => { try { return onlyLooks(dir, this.root) } catch { return false } })
   }
 
-  /** The words of `git <args>` that end in a zero. undefined = no ordinary repository, or it takes too long */
-  names(dir: string, args: string[]): Set<string> | undefined {
-    return this.once(["names", dir, ...args], () => { const said = this.looks(dir) ? look(args, dir, this.root) : undefined; return said === undefined ? undefined : new Set(said.split("\0").filter(Boolean)) })
-  }
-
-  /** @param operands Places of the words that belong to no option. @returns undefined = it prints no patch but `HEAD:a.ts`; a string is why it can't be told */
-  patch(dir: string, sub: string, words: readonly string[], operands: readonly number[]): string[] | string | undefined {
+  /**
+   * @param operands Places of the words that belong to no option
+   * @param prints Does it print patches at all? ★ `git show -s <id of a file>` prints the file all the same
+   * @returns The files whose contents it shows, without the one that `HEAD:a.ts` names. A string is why it can't be told
+   */
+  patch(dir: string, sub: string, words: readonly string[], operands: readonly number[], prints: boolean): string[] | string {
+    if (!prints && sub !== "show") return []
     const dash = words.findIndex((word, at) => word === "--" && !operands.includes(at)), named = new Set([...operands, dash])
-    // `HEAD^{/a:b}`, `main@{2026-01-01 10:00}` and `:/a` are commits, and the `:` in them stands in front of no file
-    if (words.some((word, at) => named.has(at) && (/\{(?![\w-]*\})/.test(word) || word.startsWith(":/")))) return "it names a commit by a text or a time"
-    const about = words.filter((word, at) => named.has(at) && (!word.includes(":") || (dash >= 0 && at > dash) || /^:[!^(]/.test(word))), options = words.filter((_, at) => !named.has(at))
-    // `git diff HEAD:src` compares a folder of a commit with the files on the disk, and names each from there
-    if (sub === "diff" && words.some((word, at) => named.has(at) && !about.includes(word))) return NO_PLACE
-    if (operands.length > 0 && about.every((word) => word === "--")) return undefined
-    return this.once(["patch", dir, sub, ...options, "--", ...about], () => {
+    const about = words.filter((_, at) => named.has(at)), revisions = operands.filter((at) => dash < 0 || at < dash).map((at) => words[at]!)
+    // `HEAD^{/a:b}`, `main@{2026-01-01 10:00}` and `:/a`
+    if (revisions.some((word) => /\{(?![\w-]*\})/.test(word) || word.startsWith(":/"))) return "it names a commit by a text or a time"
+    // Next to another word or an option like `--all` it shows more than that file
+    if (revisions.some((word) => word.includes(":"))) return sub === "show" && words.length === 1 ? [] : "git shows parts of commits then, and doesn't tell which files they are"
+    // `--exit-code` changes how it ends and nothing of what it shows
+    const options = words.filter((word, at) => !named.has(at) && word !== "--exit-code")
+    return this.once(["patch", dir, sub, String(prints), ...options, "--", ...about], () => {
       if (!this.looks(dir)) return "git may start a program that this repository names"
-      const types = bareTypes(dir, this.root, about.filter((word) => word !== "--"))
-      if (types === undefined || types.includes("blob")) return "git would show a file without saying which one it is"
-      if (sub === "diff" && types.includes("tree")) return NO_PLACE
-      return filesInPatch(dir, this.root, sub, options, about)
+      /**
+       * ★ Asked about each side of `a..b` for itself. The id of a file or a folder has no name to it,
+       *   and as one word the two were nothing git knows, which looked like the name of a file here
+       */
+      const ranges = revisions.filter((word) => word.includes("..")), sides = ranges.flatMap((word) => word.split(/\.{2,3}/)).filter(Boolean)
+      const single = revisions.filter((word) => !ranges.includes(word)), types = typesOf(dir, this.root, [...sides, ...single])
+      if (types === undefined || types.slice(0, sides.length).some((type) => type !== "commit") || types.some((type) => type === "blob" || (type === "tree" && sub === "diff"))) {
+        return "git would show parts of commits without saying which files they are"
+      }
+      return prints ? filesInPatch(dir, this.root, sub, options, about) : []
     })
   }
 

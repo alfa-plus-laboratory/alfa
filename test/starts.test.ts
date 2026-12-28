@@ -104,7 +104,7 @@ const DOORS: Record<string, string[]> = {
   "src/tool/bash/jobs.ts#adopt": ["src/tool/bash.ts"],
   "src/tool/syntax.ts#syntaxReport": ["src/tool/apply-patch.ts", "src/tool/edit.ts", "src/tool/write.ts"],
   "src/env/git.ts#gitThatLooks": ["src/prompt/git.ts"],
-  "src/env/git.ts#GitOfLine": ["src/permission/quiet.ts", "src/permission/shell.ts"],
+  "src/env/git.ts#GitOfLine": ["src/permission/quiet.ts"],
   "src/env/installed.ts#installed": ["src/env/git.ts", "src/fs/ripgrep.ts", "src/host/attachments.ts", "src/security/sandbox.ts", "src/tool/syntax.ts"],
   "src/fs/ripgrep.ts#grep": ["src/tool/grep.ts"],
   "src/fs/ripgrep.ts#ripgrepPath": ["src/cli/mentions.ts"],

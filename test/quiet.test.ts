@@ -329,6 +329,29 @@ describe.skipIf(process.platform === "win32")("what a patch shows", () => {
     expect(judge("git log -p", repo, repo).why).toContain(".env")
   })
 
+  test("★ nor does it matter that a range or a comparison names something else: git prints files without their names then", () => {
+    const blob = (path: string) => git(repo, "rev-parse", `HEAD:${path}`).stdout.toString().trim(), [key, code, tree] = [blob(".env"), blob("src/a.ts"), blob("src")]
+    const shows = [
+      "git log -p HEAD:src/a.ts..HEAD", "git show HEAD~2:src/a.ts..HEAD~2", "git diff HEAD:.env..HEAD:src/a.ts", "git diff HEAD~2:..HEAD:", "git diff HEAD~2: HEAD:", "git diff HEAD~2:src..HEAD:src", "git show HEAD:src/a.ts..", "git diff HEAD:src/a.ts src/a.ts", "git log HEAD:src", "git show HEAD:src/a.ts:src/a.ts", "git show --all HEAD:src/a.ts", "git show HEAD:src/a.ts HEAD~2", "git show --stat 'HEAD@{2020-01-01 10:00}:.env'",
+      `git diff ${key}..${code}`, `git diff ${key}...${code}`, `git diff ${code}..${key.slice(0, 8)}`, `git diff ${key} ${code}`, `git show ${key}`, `git show -s ${key}`, `git show --stat ${key} HEAD`, `git diff ${tree}..HEAD`, `git diff ${tree}`, `git log -p ${key}..HEAD`,
+    ]
+    expect(lines(...shows)).toEqual(shows.map((line) => [line, undefined]))
+    const fine = ["git diff HEAD~2..HEAD", "git diff HEAD~2...HEAD -- src", "git log -p HEAD~2..HEAD", "git log -p HEAD~1..", "git log --oneline HEAD~2..HEAD", "git diff --name-only HEAD~2..HEAD", "git show HEAD~1:src/a.ts", "cd src && git show HEAD:./a.ts"]
+    expect(lines(...fine)).toEqual(fine.map((line) => [line, "looks"]))
+  })
+
+  test("★ a file that a rule of the user is about counts like a secret one, wherever the line stands", () => {
+    const mayRead = (path: string) => !path.startsWith(join(repo, "src")), of = (line: string, at = repo) => judge(line, at, repo, mayRead)
+    const shows = ["cat src/a.ts", "cat src/*.ts", "grep x src/a.ts", "column src/a.ts", "grep -rn x src", "grep -rn x --include='*.ts' .", "rg x", "git show HEAD", "git log -p -1", "git diff HEAD~2", "git diff HEAD~1 -- src", "git show HEAD:src/a.ts", "git blame src/a.ts", "cat .gitignore src/a.ts"]
+    expect(shows.map((line) => [line, of(line).line])).toEqual(shows.map((line) => [line, undefined]))
+    expect(of("cat a.ts", join(repo, "src")).line).toBeUndefined()
+    expect(of("git show HEAD:src/a.ts", join(repo, "src")).line).toBeUndefined()
+    for (const line of ["cat src/a.ts", "rg x"]) expect(of(line).why).toMatch(/src\/a\.ts, which a rule of the user is about/)
+    // Names, and searches that leave it out
+    const fine = ["ls src", "wc -l src/a.ts", "git log --stat -1", "git status", "rg -g '*.md' x", "grep -rn x . --include='*.md'", "git show --stat HEAD"]
+    expect(fine.map((line) => [line, of(line).line])).toEqual(fine.map((line) => [line, "looks"]))
+  })
+
   test("and where none is in it, or only names are shown, nothing asks", () => {
     const fine = ["git show", "git show HEAD", "git log -p -1", "git log -p -2", "git log -p -- src", "git diff HEAD~2", "git diff HEAD~1 HEAD -- src/a.ts", "git log --stat", "git show --stat HEAD~2", "git show --name-only HEAD~2", "git show HEAD:src/a.ts", "git show nothing", "git diff"]
     expect(lines(...fine)).toEqual(fine.map((line) => [line, "looks"]))
@@ -358,9 +381,9 @@ describe.skipIf(process.platform === "win32")("what a patch shows", () => {
       const read = readOptions(GIT_LOOKING[sub]!, words)
       if (typeof read === "string") throw new Error(read)
       const shown = Bun.spawnSync(["git", sub, ...words], { cwd: moved, env: { ...process.env, ...lookingGitEnv(moved) } as Record<string, string> })
-      const said = asked.patch(moved, sub, words, read.operands)
+      const said = asked.patch(moved, sub, words, read.operands, true)
       if (typeof said === "string") return shown.exitCode === 0 ? "asks" : []
-      return names(shown.stdout.toString()).filter((name) => !said?.includes(join(moved, name)))
+      return names(shown.stdout.toString()).filter((name) => !said.includes(join(moved, name)))
     }
     const VALUES: Record<string, string> = { "unified=": "1", "diff-filter=": "R", "max-count=": "1", "skip=": "1", "author=": "t", "committer=": "t", "grep=": "three", "since=": "2000-01-01", "after=": "2000-01-01", "until=": "2099-01-01", "before=": "2099-01-01", "date=": "iso", "format=": "%h", U: "1", G: "needle", S: "needle", l: "1", n: "1" }
     const optionsOf = (known: Known): string[] => [
@@ -383,7 +406,7 @@ describe.skipIf(process.platform === "win32")("what a patch shows", () => {
     test("filters, counts and renames together", () => {
       for (const words of [["-p", "--diff-filter=R"], ["-p", "--diff-filter=R", "-1"], ["-p", "-Sneedle", "-1"], ["-p", "-Sneedle", "--no-renames", "-1"], ["-p", "-Gside", "-1"], ["-p", "-m", "--first-parent"], ["-p", "--graph"], ["-p", "--graph", "--color=always", "-2"], ["-p", "--follow", "--", "notes.txt"]]) expect([words, untold("log", words)]).toEqual([words, []])
       // The old name of a file that a merge renamed stands nowhere
-      expect(new GitOfLine(moved).patch(moved, "show", ["HEAD~1"], [0])).toContain("renamed in a merge")
+      expect(new GitOfLine(moved).patch(moved, "show", ["HEAD~1"], [0], true)).toContain("renamed in a merge")
     })
 
     test("so `.env` isn't shown under another option, another name, or a date", () => {

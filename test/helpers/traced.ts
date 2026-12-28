@@ -297,8 +297,8 @@ function snapshot(dir: string): Map<string, string> {
   walk(dir)
   return found
 }
-/** ⚠ What alfa does itself: it keeps long outputs, and its questions to git make a shared index younger. For these only strace counts */
-const OWN = /\/\.git\/sharedindex\.|\/home\/\.local(?:$|\/share(?:$|\/alfa(?:$|\/)))/
+/** ⚠ What alfa does itself: it keeps long outputs, and its questions to git make a shared index younger and note new times of files in the index. For these only strace counts */
+const OWN = /\/\.git(?:$|\/index$|\/sharedindex\.)|\/home\/\.local(?:$|\/share(?:$|\/alfa(?:$|\/)))/
 const difference = (before: Map<string, string>, after: Map<string, string>): string[] => [...new Set([...before.keys(), ...after.keys()])].filter((path) => before.get(path) !== after.get(path) && !OWN.test(path) && basename(path) !== TOUCHED)
 
 async function worker(work: Work): Promise<Report> {

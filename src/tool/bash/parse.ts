@@ -62,7 +62,11 @@ export interface ShellCommand {
   piped?: true
   /** The sign behind it */
   then?: "&&" | "||" | "|" | "&" | ";" | "\n"
+  /** The `(…)` or `$(…)` it runs in: a `cd` in there is over with it. Without one it is the line itself */
+  shell?: Subshell
 }
+
+export interface Subshell { outer?: Subshell }
 
 /** `for name in words` */
 export interface Loop { name: string; words: Word[] }
@@ -123,7 +127,15 @@ class Reader {
   private innerDoc = false
 
   /** @param nested How many `$(…)`, backquotes or `<(…)` this text sits in */
-  constructor(private readonly src: string, private readonly out: Parsed, private nested: number, private depth: number) {}
+  constructor(private readonly src: string, private readonly out: Parsed, private nested: number, private depth: number, private shell?: Subshell) {}
+
+  /** Reads what runs in a shell of its own */
+  private inShell(read: () => void): void {
+    const { shell } = this
+    this.shell = shell ? { outer: shell } : {}
+    read()
+    this.shell = shell
+  }
 
   /** Commands up to `)` or the end of the text; `case` branches end at `;;` or `esac` */
   list(until: "end" | "paren" | "case"): "end" | "paren" | "branch" | "esac" {
@@ -185,7 +197,7 @@ class Reader {
       if (afterBlock && !CLOSERS.has(this.keyword() ?? "")) {
         const from = this.at, redirect = this.redirect()
         if (!redirect) throw new Unreadable("syntax")
-        this.out.commands.push({ raw: this.src.slice(from, this.at), assignments: [], words: [], redirects: [redirect], nested: this.nested > 0 })
+        this.out.commands.push({ raw: this.src.slice(from, this.at), assignments: [], words: [], redirects: [redirect], nested: this.nested > 0, ...(this.shell ? { shell: this.shell } : {}) })
         continue
       }
       if (ch === "(") {
@@ -193,7 +205,7 @@ class Reader {
         if (this.src[this.at + 1] === "(") throw new Unreadable("syntax")
         this.at++
         this.out.forms.add("group")
-        this.list("paren")
+        this.inShell(() => this.list("paren"))
         afterBlock = true
         piped = false
         continue
@@ -281,7 +293,7 @@ class Reader {
 
   /** Text the shell expands without reading it as words: the body of a here-document */
   private expansionsIn(text: string): void {
-    const inner = new Reader(text, this.out, this.nested, this.depth)
+    const inner = new Reader(text, this.out, this.nested, this.depth, this.shell)
     while (inner.at < text.length) {
       const ch = text[inner.at]
       if (ch === "\\") inner.at += 2
@@ -353,7 +365,7 @@ class Reader {
 
   private simple(piped: boolean): ShellCommand | undefined {
     const from = this.at
-    const command: ShellCommand = { raw: "", assignments: [], words: [], redirects: [], nested: this.nested > 0, ...(piped ? { piped } : {}) }
+    const command: ShellCommand = { raw: "", assignments: [], words: [], redirects: [], nested: this.nested > 0, ...(piped ? { piped } : {}), ...(this.shell ? { shell: this.shell } : {}) }
     // Before the commands inside its own substitutions, so the order is the one on screen
     this.out.commands.push(command)
     let end = from
@@ -539,7 +551,7 @@ class Reader {
     this.innerDoc = false
     this.heredocs = []
     const start = this.at, known = this.out.commands.length
-    this.list("paren")
+    this.inShell(() => this.list("paren"))
     if (this.innerDoc && this.out.commands.length !== known + 1) throw new Unreadable("syntax")
     // A here-document opened outside begins at the first new line, and that was in here
     if (before.heredocs.length > 0 && this.src.slice(start, this.at).includes("\n")) throw new Unreadable("syntax")
@@ -680,7 +692,7 @@ class Reader {
     }
     this.at++
     if (this.heredocs.length > 0 && body.includes("\n")) throw new Unreadable("syntax")
-    new Reader(body, this.out, this.nested + 1, this.depth).list("end")
+    this.inShell(() => new Reader(body, this.out, this.nested + 1, this.depth, this.shell).list("end"))
     return this.src.slice(from, this.at)
   }
 

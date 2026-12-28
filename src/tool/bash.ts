@@ -193,7 +193,7 @@ export const BashTool: ToolDef<Args> = {
     if (!statSync(workdir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Nothing ran: there is no folder ${args.workdir ?? workdir}. ${args.workdir ? "Look for the right one with glob, or leave workdir out to run in the workspace." : "The workspace is gone, so tell the user."}`)
 
     // ── 1. Split ──
-    const read = readShell(args.command, workdir, ctx.root, posix), scanned = read.scan
+    const read = readShell(args.command, workdir, ctx.root, { posix, mayRead: ctx.mayRead }), scanned = read.scan
 
     // ── 2. Authorize: one pattern per subcommand ──
     // When the parse can't be trusted (fail closed), fall back to the whole raw text and

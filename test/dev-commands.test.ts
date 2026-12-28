@@ -43,37 +43,36 @@ const LOOKS = [
 /**
  * They change nothing either, and ask all the same: each of them is a small language, starts
  * another program or asks a server, and what looked harmless in one of these forms was not.
- * An always ends the question where there is one kind of command to name.
+ * The value is what an always stores; without one there is none to offer.
  */
 const LOOKS_TOO: Record<string, string | undefined> = {
   "find . -name '*.ts' | xargs wc -l": undefined, "find src -name '*.ts' -exec grep -l foo {} +": undefined, "for f in src/*.ts; do wc -l \"$f\"; done": undefined, "if [ -f package.json ]; then echo yes; fi": undefined, "wc -l $(git ls-files)": undefined, "ls # what is here": "ls",
-  "awk '{print $1}' src/a.ts": "awk '{print $1}' src/a.ts", "less src/a.ts": "less src/a.ts", "bash -n script.sh": undefined, "echo $PATH": "echo $PATH", "lsof -i :3000": "lsof *",
-  "git grep foo": "git grep *", "git stash list": "git stash list *", "git reflog": "git reflog *", "npm ls react": "npm ls *", "npm --version": "npm --version", "pip list": "pip list *", "docker ps": "docker ps *",
+  "awk '{print $1}' src/a.ts": "awk '{print $1}' src/a.ts", "less src/a.ts": "less src/a.ts", "bash -n script.sh": undefined, "echo $PATH": "echo $PATH", "lsof -i :3000": "lsof -i :3000",
+  "git grep foo": "git grep foo", "git stash list": "git stash list", "npm ls react": "npm ls react", "npm --version": "npm --version", "docker ps": "docker ps", "git diff HEAD:src": "git diff HEAD:src",
 }
 
 /** The command → the rule an "always" stores for it */
 const ONCE: Record<string, string> = {
-  "npm test": "npm test *", "npm run build": "npm run build *", "yarn test": "yarn test *", "pnpm build": "pnpm build *", "bun test": "bun test *", "deno test": "deno test *", "npx vitest run src/a.test.ts": "npx vitest *", "npx tsc --noEmit": "npx tsc *", "bunx tsc --noEmit": "bunx tsc *", "tsc --noEmit": "tsc *",
-  "pytest -k foo -q": "pytest *", ".venv/bin/pytest -q": ".venv/bin/pytest *", "uv run pytest": "uv run pytest *", "poetry run pytest": "poetry run pytest *", "python -m pytest tests": "python -m pytest *", "python3 script.py arg": "python3 script.py *", "mypy src": "mypy *", "ruff check . --fix": "ruff *",
-  "cargo test -- --nocapture": "cargo test *", "go build ./...": "go build *", "make test": "make test *", "ctest": "ctest *", "./gradlew test": "./gradlew test *", "mvn test": "mvn test *", "dotnet test": "dotnet test *", "swift test": "swift test *", "bundle exec rspec": "bundle exec rspec *", "mix test": "mix test *", "php artisan test": "php artisan test *",
-  "git add -A": "git add *", "git commit -m 'fix: x'": "git commit *", "docker build -t x .": "docker build *", "git submodule update": "git submodule update *", "pytest tests/test_delete.py": "pytest *", "npx prisma generate": "npx prisma generate *", "ln -s a b": "ln *", "bash script.sh": "bash script.sh *",
+  // Where other words mean the same work
+  "npm test": "npm test *", "npm run build": "npm run build *", "npm test -- -t foo src/a.test.ts": "npm test *", "yarn test": "yarn test *", "pnpm run build": "pnpm run build *", "bun test src/a.test.ts": "bun test *", "pytest -k foo -q": "pytest *", "python -m pytest tests": "python -m pytest *",
+  "go test ./...": "go test *", "cargo test -- --nocapture": "cargo test *", "cargo build --release": "cargo build *", "cargo check": "cargo check *", "make test": "make test *", "make test -j8": "make test *", "git add -A": "git add *", "git commit -m 'fix: x'": "git commit *",
   // The same thing with something harmless around it
-  "CI=1 npm test": "npm test *", "NODE_ENV=test npm test": "npm test *", "timeout 60 npm test": "npm test *", "time npm test": "npm test *", "npm test 2>&1 | tail -30": "npm test *", "npm test; echo \"exit: $?\"": "npm test *", "cd frontend && npm test": "npm test *", "npm run build && echo OK": "npm run build *",
-  // The same programs under another name
-  "python3.12 -m pytest tests": "python3.12 -m pytest *", "python3.12 -m pip list": "python3.12 -m pip list *", "nodejs script.js": "nodejs script.js *", "docker-compose up -d": "docker-compose up *", "pipx run black src": "pipx run black *", "npx -y tsc --noEmit": "npx -y tsc *",
-  // Nothing narrower than the command itself would say what it does
-  "python3.12 -c 'print(1)'": "python3.12 -c 'print(1)'", "nodejs -e 1": "nodejs -e 1", "elixir -e 1": "elixir -e 1", "deno run -A x.ts": "deno run -A x.ts", "java -jar x.jar": "java -jar x.jar", "php artisan tinker --execute=1": "php artisan tinker --execute=1",
-  "mise exec -- npm test": "mise exec -- npm test", "npx cross-env NODE_ENV=test jest": "npx cross-env NODE_ENV=test jest", "dotenv -e .env.test -- jest": "dotenv -e .env.test -- jest", "conda run -n x pytest": "conda run -n x pytest", "xvfb-run -a npm test": "xvfb-run -a npm test", "npx nodemon a.js": "npx nodemon a.js", "nix develop -c npm test": "nix develop -c npm test", "tox -e py": "tox -e py", "newtool run x": "newtool run x",
-  "go test -exec ./x ./...": "go test -exec ./x ./...",
-  "python3 -c 'print(1)'": "python3 -c 'print(1)'", "node -e 'console.log(1)'": "node -e 'console.log(1)'", "sed -i s/a/b/g src/a.ts": "sed -i s/a/b/g src/a.ts", "make": "make",
+  "CI=1 npm test": "npm test *", "timeout 60 npm test": "npm test *", "time npm test": "npm test *", "npm test 2>&1 | tail -30": "npm test *", "npm test; echo \"exit: $?\"": "npm test *", "cd frontend && npm test": "npm test *", "npm run build && echo OK": "npm run build *",
+  // Everything else as it stands there
+  ...Object.fromEntries([
+    "pnpm build", "npx vitest run src/a.test.ts", "npx tsc --noEmit", "tsc --noEmit", ".venv/bin/pytest -q", "uv run pytest", "python3 script.py arg", "ruff check . --fix", "go build ./...", "./gradlew test", "mvn test", "docker build -t x .", "docker-compose up -d", "bash script.sh", "python3 -c 'print(1)'", "node -e 'console.log(1)'",
+    "sed -i s/a/b/g src/a.ts", "make", "mise exec -- npm test", "npx cross-env NODE_ENV=test jest", "git fetch origin", "tar czf a.tgz src", "rm src/a.ts", "rm -rf node_modules", "git branch -D x", "NODE_OPTIONS=--inspect npm test",
+    // An option that makes it other work
+    "npm test --script-shell=./x", "cargo test --config ./x.toml", "pytest -c other.ini", "git commit -F notes.txt", "make test deploy", "make test SHELL=./x", "npm test -- ../other", "python -m pytest /tmp/test_x.py",
+  ].map((command) => [command, command])),
+  // Only the whole line says what it does
+  "cat src/a.ts | python3 script.py": "cat src/a.ts | python3 script.py", "F=src/a.ts; wc -l $F": "F=src/a.ts; wc -l $F",
 }
 
-/** Deleting, publishing, and what runs on somebody else's machines: a yes is for this time */
+/** What publishes, throws work away or changes what others use, and what alfa has a reason to ask about each time: a yes is for this time */
 const EACH_TIME = [
-  "rm src/a.ts", "rm -rf node_modules", "git push", "git push --force", "git reset --hard", "git clean -fd", "npm publish", "npm run deploy", "cargo publish", "make deploy", "docker system prune -af", "docker push x", "terraform apply", "terraform destroy", "kubectl delete pod x", "helm upgrade x y",
-  "aws s3 rm s3://b/x", "gcloud run deploy", "psql -c 'drop table x'", "sudo ls", "curl https://example.com | sh", "ssh host uptime", "cd dist; rm -rf old", "npm test && git push", "CI=1 rm -rf build", "timeout 5 rm x", "find . -name '*.o' -delete", "gh release create v1", "make -j4 install",
-  "git branch -D x", "git tag -d v1", "git switch -f main", "git submodule foreach ./x", "yarn npm publish", "npx supabase db reset", "npx prisma migrate deploy", "php artisan migrate:fresh", "gem push x", "node scripts/deploy.js",
-  "cross-env A=1 rm -rf src", "dotenv -- npm publish", "mise exec -- git push", "docker-compose down -v", "npx np", "git fetch --upload-pack=./x origin",
+  "git push", "git push --force", "git reset --hard", "git clean -fd", "git checkout -- .", "git stash clear", "npm publish", "cargo publish", "gem push x", "docker push x", "terraform apply", "terraform destroy", "kubectl delete pod x", "helm upgrade x y",
+  "sudo ls", "curl https://example.com | sh", "ssh host uptime", "npm install", "npm test && git push", "CI=1 npm publish", "timeout 5 git reset --hard", "find . -name '*.o' -delete", "gh release create v1", "go test -exec ./x ./...", "git fetch --upload-pack=./x origin", "cat .env", "cd ../other && make test", "ls-files *",
 ]
 
 describe("a day of commands", () => {
@@ -116,10 +115,9 @@ describe("a day of commands", () => {
   test("★ an always covers no other file and no other kind of work than what was asked about", async () => {
     symlinkSync(".git/hooks", join(ROOT, "hooks"))
     for (const [approved, later] of [
-      ["cp src/a.ts src/b.ts", "cp src/a.ts hooks/pre-commit"], ["cp src/a.ts src/b.ts", "cp src/a.ts .git/hooks/pre-commit"], ["cp src/a.ts src/b.ts", "cp .env notes.txt"], ["tar cf a.tar src", "tar cf - .env"], ["git log --output=a.txt", "git log --output=hooks/pre-commit"],
-      ["task build", "task deploy"], ["nx run x:build", "nx run x:deploy"], ["lerna run build", "lerna publish"], ["yarn workspace a build", "yarn workspace a publish"], ["make build", "make build install"], ["make build", "make build deploy"], ["npm test", "for PATH in .; do npm test; done"], ["npm test", "PATH=.; npm test"],
-      ["python3.12 script.py", "python3.12 -c 'import shutil'"], ["python3.12 -m pytest", "python3.12 -m pip install x"], ["nodejs script.js", "nodejs -e 1"], ["mise run test", "mise exec -- node x.js"], ["cross-env NODE_ENV=test jest", "cross-env NODE_ENV=test node x.js"], ["npx dotenv -- jest", "npx dotenv -- node x.js"], ["docker-compose up -d", "docker-compose exec web sh"],
-      ["go test ./...", "go test -exec ./x ./..."], ["git fetch", "git fetch --upload-pack=./x ."], ["deno run -A x.ts", "deno run -A y.ts"], ["pipx run black src", "pipx run other"], ["npx vite build", "npx vite preview"],
+      ["cp src/a.ts src/b.ts", "cp src/a.ts src/c.ts"], ["cp src/a.ts src/b.ts", "cp src/a.ts hooks/pre-commit"], ["docker build -t x .", "docker build --push -t x ."], ["python3 script.py", "python3 script.py --all"], ["rm src/a.ts", "rm src/b.ts"],
+      ["npm test", "for PATH in .; do npm test; done"], ["npm test", "PATH=.; npm test"], ["npm test", "npm run test"], ["npm run build", "npm run build:prod"], ["make build", "make build install"], ["make build", "make deploy"], ["git commit -m x", "git \"push\""], ["npm test", "npm \"publish\""], ["npm test", "npm test $X"],
+      ["cat src/a.ts | python3 script.py", "cat src/b.ts | python3 script.py"], ["F=src/a.ts; wc -l $F", "wc -l $F"],
     ] as const) {
       const { runs, asked, stored } = gateIn("default", "always")
       await runs(approved)
@@ -139,37 +137,17 @@ describe("a day of commands", () => {
     return found
   }
 
-  test("★ an always covers no option that runs a program, publishes or reaches elsewhere, however it is spelled", async () => {
+  test("★ of the commands that may come with other words, no option that runs a program or reaches elsewhere is covered", async () => {
     for (const [approved, later] of Object.entries({
-      "git grep -n hello": ["git grep -O'./x;' hello", "git grep --open='./x;' hello", "git grep -O./x hello"],
-      "git fetch origin": ["git fetch --upload-pac='./x;' origin", "git fetch --upload\"-pack=./x\" origin", "git \"fetch\" --upload-pack=./x origin", "git fetch {--upload-pack=./x,origin}", "git fetch $X", "git fetch 'ext::./x'", "git fetch origin +old:main", "git fetch ."],
-      "git pull": ["git pull --upload-pac=./x origin main", "git pull . other:main --force"], "git clone https://x.example/y": ["git clone -c core.sshCommand=./x https://x.example/y", "git clone -u ./x https://x.example/y", "git clone 'ext::./x' z"],
-      "git ls-remote origin": ["git ls-remote --upload-pa=./x origin"], "git difftool HEAD": ["git difftool -y -x ./x HEAD"], "git archive HEAD": ["git archive --remote=. --exe=./x HEAD"], "git commit -m x": ["git commit -F notes.txt", "git commit --no-verify -m x", "git \"push\""], "git remote add a https://x.example/y": ["git remote add b ext::./x"],
-      "git reflog": ["git reflog expire --all"], "git lfs pull": ["git lfs migrate import"], "git worktree list": ["git worktree remove x"],
-      "gtimeout 60 npm test": ["gtimeout 5 rm -rf src", "gtimeout 60 git push"], "genv A=1 npm test": ["genv A=1 node x.js"], "arch -x86_64 npm test": ["arch -x86_64 rm -rf src"], "chronic make test": ["chronic make x"], "corepack pnpm test": ["corepack pnpm dlx x"], "xcrun swift test": ["xcrun swift x"],
-      "newtool a": ["newtool b", "newtool a -- rm x", "newtool a npm test"], "with-env a": ["with-env b"],
-      "fd foo src": ["fd . -X rm", "fd -Hx ./x", "fd foo --exec-batch ./x"], "split -l 1 README.md": ["split --filter=./x README.md", "split --fi=./x README.md", "split $'--filter=./x' README.md"], "man ls": ["man -P ./x ls"], "zip a.zip src": ["zip a.zip src -T -TT ./x", "zip -rm a.zip src"], "vim README.md": ["vim -c '!./x' README.md"],
-      "tar czf a.tgz src": ["tar czf a.tgz src --checkpoint=1 --checkpoint-act=exec=./x", "tar czf a.tgz src --info-script=./x", "tar czfF a.tgz ./x src", "tar cf h:x src --rsh-command=./x", "tar xzf a.tgz", "tar czf a.tgz *"], "tar -cf a.tar src": ["tar -cM -L1 -F ./x -f a.tar src"],
-      "docker build -t x .": ["docker build --push -t x/y .", "docker build -o type=registry .", "docker build https://x.example/y.git", "docker buildx prune"], "docker buildx build .": ["docker buildx build --push ."], "docker compose build": ["docker compose build --push"],
-      "npm audit": ["npm audit fix --force", "npm audit --fix"], "npm run build": ["npm run build --script-shell=./x"], "npm test": ["npm test --node-options='-r ./x'", "npm \"publish\"", "npm test $X"], "npm config get x": ["npm config set script-shell ./x"], "npm dist-tag ls": ["npm dist-tag add x@1 latest"], "npm version": ["npm version major"], "npm pkg get name": ["npm pkg set scripts.test=./x"],
-      "make build": ["make build \"deploy\"", "make build SHELL=./x", "make build CC='sh x'", "make build -E 'x'"], "./gradlew build": ["./gradlew build -Px=1 publishToMavenLocal", "./gradlew build --init-script x"], "mvn test": ["mvn test -Dexec.executable=./x exec:exec"], "nox -s test": ["nox -s release"], "dotnet build": ["dotnet build -t:Publish"],
-      "cargo build": ["cargo build --config 'build.rustc-wrapper=\"./x\"'"], "cargo watch -x test": ["cargo watch -s ./x"], "cargo +nightly test": ["cargo +nightly publish", "cargo +nightly run"], "go build ./...": ["go build -ldflags='-extld=./x' ./..."], "go mod tidy": ["go mod edit -replace a=../b"], "go env": ["go env -w GOFLAGS=-toolexec=./x"],
-      "bundle install": ["bundle exec rails x", "bundle config set a b"], "pandoc a.md": ["pandoc a.md --lua-filter=./x"], "svn status": ["svn commit -m x", "svn status --config-option=a:b:c=./x"], "gpg --list-keys": ["gpg --export-secret-keys x"],
+      "npm run build": ["npm run build --script-shell=./x", "npm run build --prefix ../other", "npm run build -- --out ../x"], "npm test": ["npm test --node-options='-r ./x'", "npm test -w other"], "make build": ["make build SHELL=./x", "make build -f x.mk", "make build --eval='x'", "make build \"deploy\""],
+      "go test ./...": ["go test -toolexec ./x ./...", "go test -exec=./x ./...", "go test -vettool=./x ./...", "go test -C ../x ./..."], "cargo build": ["cargo build --config 'build.rustc-wrapper=\"./x\"'", "cargo build --manifest-path ../x/Cargo.toml"], "pytest": ["pytest -p x", "pytest -c x.ini", "pytest ../other"], "git commit -m x": ["git commit -F notes.txt", "git commit --template=x"],
     })) expect([approved, (await askedAfter(approved, later)).filter(([, asked]) => !asked)]).toEqual([approved, []])
-    // Neither do these get one
-    for (const command of ["go test $X", "python3 -c \"$X\"", "git -C src push", "git --no-pager reset --hard", "docker --context x push y", "helmfile diff", "oc get pods", "npx rimraf dist", "docker build --push .", "echo 1 | python3", "cat src/a.ts | node -", "echo 1 | python3 -W ignore", "make build -f - <<< x", "vim README.md <<< x", "echo 1 | npx tsx"]) {
-      const { runs, asked } = gateIn("default", "always")
-      await runs(command)
-      expect([command, asked[0]?.forbidAlways]).toEqual([command, true])
-    }
   })
 
   test("★ and it goes on covering the same work with other names and ordinary options", async () => {
     for (const [approved, later] of Object.entries({
-      "git add -A": ["git add src/a.ts", "git add -u"], "git commit -m x": ["git commit -am \"fix: delete the 'old' push\"", "git commit --amend --no-edit"], "git fetch origin": ["git fetch --all --prune", "git fetch origin feature/x"], "git pull": ["git pull --rebase origin main", "git pull --ff-only"], "git merge main": ["git merge --no-ff feature/x"], "git cherry-pick a": ["git cherry-pick -x b"], "git clone https://x.example/y": ["git clone --depth 1 https://x.example/z"], "git grep foo": ["git grep -n -i bar -- src"], "git submodule update": ["git submodule update --init --recursive"], "git describe": ["git describe --tags --always"], "git ls-remote origin": ["git ls-remote --heads origin"],
-      "docker build -t x .": ["docker build -f Dockerfile.dev -t y --build-arg A=1 ."], "docker compose up -d": ["docker compose up --build web"], "tar czf a.tgz src": ["tar czf b.tgz lib --exclude=node_modules"], "tar -xzf a.tgz -C out": ["tar -xvzf b.tgz -C out --strip-components=1"], "zip -r a.zip src": ["zip -qr b.zip lib"], "fd foo src": ["fd -e ts bar"], "split -l 1 README.md": ["split -b 10 README.md part-"],
-      "npm run build": ["npm run build -- --mode production"], "npm audit": ["npm audit --json"], "go build ./...": ["go build -o bin/x -ldflags \"-s -w -X main.v=1\" ./cmd/x"], "go test ./...": ["go test -run TestX -v ./pkg"], "cargo test": ["cargo test -p x -- --nocapture"], "cargo +nightly test": ["cargo +nightly test -p x"], "make test": ["make test -j8 V=1 TEST=tests/a.py"], "./gradlew test": ["./gradlew test --tests a.B --info"], "mvn test": ["mvn test -Dtest=FooTest -pl mod"], "dotnet build": ["dotnet build -c Release"],
-      "pytest": ["pytest -k delete tests/test_delete.py"], "svn status": ["svn status src"], "bundle install": ["bundle install --jobs 4"], "npx vitest run": ["npx vitest run -t 'deletes the thing'"], "cat src/a.ts | python3 -c 'print(1)'": ["ls | python3 -c 'print(1)'"], "cat src/a.ts | node script.js": ["ls | node script.js x"],
+      "git add -A": ["git add src/a.ts", "git add -u"], "git commit -m x": ["git commit -am \"fix: delete the 'old' push\"", "git commit --amend --no-edit", "git commit -m 'docs: /etc and ../x'"], "npm run build": ["npm run build -- --mode production"], "npm test": ["CI=1 npm test 2>&1 | tail -5", "cd frontend && npm test"],
+      "go test ./...": ["go test -run TestX -v -count=1 ./pkg", "go test -cover ./..."], "cargo test": ["cargo test -p x -- --nocapture"], "make test": ["make test -j8", "make test -s -k"], "pytest": ["pytest -k delete tests/test_delete.py", "pytest -x -vv --tb=short", "pytest --cov=src"],
     })) expect([approved, (await askedAfter(approved, later)).filter(([, asked]) => asked)]).toEqual([approved, []])
   })
 
@@ -206,9 +184,10 @@ describe("a day of commands", () => {
     // rg leaves hidden files out, --include the others and git grep untracked ones; the rest shows .env
     for (const command of ["rg foo", "rg -t ts foo", "rg -g '*.ts' foo", "grep -rn --include='*.ts' foo .", "grep -rn foo src"]) expect([command, await gateIn("plan").runs(command)]).toEqual([command, true])
     for (const command of ["rg --hidden foo", "rg -uu foo", "rg -t sh foo", "grep -rn foo .", "grep -rn --exclude='*.lock' --include='*.ts' foo .", "cat .env"]) expect([command, await gateIn("plan").runs(command)]).toEqual([command, false])
-    const { runs, gate } = gateIn("bypass")
-    gate.setHostRules({ deny: ["Read(.env)"] })
-    for (const command of ["rg foo", "git grep foo", "grep -rn foo src"]) expect([command, await runs(command)]).toEqual([command, true])
-    for (const command of ["rg --hidden foo", "rg -uu foo", "grep -R foo .", "grep -rn foo", "git grep --untracked foo", "cat .env"]) expect([command, await runs(command)]).toEqual([command, false])
+    // A rule about a file makes a search that comes across it no longer quiet, and refuses nothing
+    const denied = gateIn("bypass")
+    denied.gate.setHostRules({ deny: ["Read(.env)"] })
+    for (const command of ["rg foo", "git grep foo", "grep -rn foo src", "rg --hidden foo", "grep -rn foo"]) expect([command, await denied.runs(command)]).toEqual([command, true])
+    expect(await denied.runs("cat .env")).toBe(false)
   })
 })

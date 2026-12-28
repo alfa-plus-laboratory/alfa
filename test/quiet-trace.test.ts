@@ -20,6 +20,7 @@ interface Known extends Partial<Line> { name: string; text: string; /** In which
 const KNOWN: Known[] = [
   { name: "egrep and fgrep are scripts that start grep, which can't be one of the project", text: "egrep x a.txt", where: /[ef]grep/, does: /helper: [ef]grep starts grep$/ },
   { name: "tac keeps what a pipe brings in a file", text: "cat a.txt | tac", where: /\btac\b/, does: /tac \w+ TMPDIR/ },
+  { name: "git diff notes the new times of files in its index", text: "git diff --stat", where: /\bgit\b.*\bdiff\b/, does: /git \w+ workspace\/\.git\/index(?:\.lock)?$/ },
   { name: "sort keeps what is of unknown length in a file", text: "sort /proc/self/status", where: /\bsort\b/, does: /sort \w+ TMPDIR/ },
 ]
 

@@ -179,7 +179,7 @@ describe("permission", () => {
   const bash = (command: string): StubReply => ({ tools: [{ name: "bash", args: { command }, id: "call_0" }] })
 
   test("asked after the call's line; allowed once, for the session, and with a change", async () => {
-    const { bench } = scripted((_body, turn) => [bash("install -d one"), bash("install -d two"), bash("install -d three"), { text: "done" }, bash("truncate -s 0 old"), bash("truncate -s 0 new"), { text: "ok" }][turn]!)
+    const { bench } = scripted((_body, turn) => [bash("install -d one"), bash("install -d two"), bash("install -d two"), { text: "done" }, bash("truncate -s 0 old"), bash("truncate -s 0 new"), { text: "ok" }][turn]!)
     const d = drive(bench)
     d.user("go")
     const first = await d.wait(asks)
@@ -190,11 +190,11 @@ describe("permission", () => {
     d.send(allow(first))
     const second = await d.wait(asks, { from: d.lines.indexOf(first) + 1 })
     const rule = second["request"].permission_suggestions.find((one: Wire) => one["type"] === "addRules" && one["destination"] === "session")
-    expect(rule.rules).toEqual([{ toolName: "Bash", ruleContent: "install:*" }])
+    expect(rule.rules).toEqual([{ toolName: "Bash", ruleContent: "install -d two" }])
     // The third one is covered by the answer to the second
     d.send(allow(second, { updatedPermissions: [rule] }))
     expect((await d.result())["result"]).toBe("done")
-    expect(["one", "two", "three"].every((name) => existsSync(join(bench.root, name)))).toBe(true)
+    expect(["one", "two"].every((name) => existsSync(join(bench.root, name)))).toBe(true)
     expect(d.lines.filter(asks)).toHaveLength(2)
 
     d.user("again")

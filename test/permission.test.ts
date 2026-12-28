@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
 import { match } from "../src/permission/wildcard.ts"
-import { alwaysPattern, prefix } from "../src/permission/arity.ts"
 import { DEFAULTS, evaluate } from "../src/permission/rules.ts"
 import { PermissionGate, narrowAlways, type PromptRequest } from "../src/permission/gate.ts"
 import { scan } from "../src/tool/bash/scan.ts"
@@ -21,20 +20,6 @@ describe("wildcard", () => {
   test("regex metacharacters are escaped", () => {
     expect(match("a.b", "axb")).toBe(false)
     expect(match("a.b", "a.b")).toBe(true)
-  })
-})
-
-describe("arity reduction", () => {
-  test("git commit -m 'msg' → git commit *", () => {
-    expect(alwaysPattern(["git", "commit", "-m", "fix the parser"])).toBe("git commit *")
-  })
-
-  test("npm run dev is three tokens", () => {
-    expect(prefix(["npm", "run", "dev"])).toEqual(["npm", "run", "dev"])
-  })
-
-  test("commands not in the dictionary take only the first token", () => {
-    expect(alwaysPattern(["someunknowncmd", "--flag", "x"])).toBe("someunknowncmd *")
   })
 })
 
@@ -148,15 +133,6 @@ describe("always scope narrowing", () => {
     expect(narrowAlways("edit", "src/foo/a.ts")).toBe("src/foo/*")
   })
 
-  test("bash uses arity reduction", () => {
-    expect(narrowAlways("bash", 'git commit -m "x"')).toBe("git commit *")
-  })
-
-  test("★ an assignment in front, or an option where the subcommand would be, doesn't open every command", () => {
-    expect(narrowAlways("bash", "CI=1 npm test")).toBe("CI=1 npm test *")
-    for (const command of ["CI=1", "TITLE='a b' npm test", "python3 -c 'print(1)'", "node -e 1", "git -C other status"]) expect(narrowAlways("bash", command)).toBe(command)
-  })
-
   test("one MCP tool, one secret file, one protected file: a yes is for that one", () => {
     expect(narrowAlways("mcp", "github/create_issue")).toBe("github/create_issue")
     expect(narrowAlways("read", "config/.env")).toBe("config/.env")
@@ -190,16 +166,16 @@ describe("Gate interaction", () => {
     expect(asked).toBe(1)
   })
 
-  test("★ a remembered command doesn't reach protected files", async () => {
+  // With the edit tool the question comes back every time too
+  test("★ a command that writes a protected file or shows a secret one gets no always", async () => {
     const requests: PromptRequest[] = []
     const gate = new PermissionGate(async (request) => { requests.push(request); return "always" }, { root: "/repo" })
     const ask = (command: string) => gate.ask({ permission: "bash", patterns: [command], metadata: { command, workdir: "/repo", shellPosix: true } })
     await ask("cp a b")
-    await ask("cp c d")
+    await ask("cp a b")
     expect(requests).toHaveLength(1)
-    await ask("cp a .git/hooks/pre-commit")
-    await ask("cp a .git/hooks/pre-commit")
-    expect(requests.map((request) => request.forbidAlways)).toEqual([false, true, true])
+    for (const command of ["cp a .git/hooks/pre-commit", "cp a .git/hooks/pre-commit", "cat .env"]) await ask(command)
+    expect(requests.map((request) => request.forbidAlways)).toEqual([false, true, true, true])
   })
 
   test("with forbidAlways, always isn't recorded", async () => {

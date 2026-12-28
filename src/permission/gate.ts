@@ -26,19 +26,16 @@ import { uiText } from "../i18n/index.ts"
 import { callHint } from "../tool/hint.ts"
 import type { Answerer, AskDecision, AskInput, PlanDecision } from "../tool/types.ts"
 import { brief, PermissionDeniedError, unanswered } from "../tool/types.ts"
-import { alwaysPattern, mayLast, runsInput } from "./arity.ts"
+import { alwaysRules, isCovered } from "./always.ts"
 import { INTERNAL, SEARCH } from "./auto/fastpath.ts"
 import type { AutoDecider, AutoVerdict } from "./auto/index.ts"
 import type { Assessment } from "./auto/policy.ts"
-import { isProtectedPath } from "./auto/protected.ts"
+import { isGuarded, isProtectedPath } from "./auto/protected.ts"
 import { workspacePattern } from "./pattern.ts"
 import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
 import { DEFAULT_MODE, runsFreely, type PermissionMode } from "./mode.ts"
 import type { Harmless } from "./quiet.ts"
 import { DEFAULTS, evaluate, type Action, type Ruleset } from "./rules.ts"
-import { canonicalPath, within } from "../fs/guard.ts"
-import { plainCommand } from "../tool/bash/scan.ts"
-import type { ShellCommand } from "../tool/bash/parse.ts"
 import { shellView, type CommandView, type ShellView } from "./shell.ts"
 import { parseRules, UserRules, type PermissionRules, type RuleVerdict, type UserRule } from "./user-rules.ts"
 
@@ -214,7 +211,7 @@ export class PermissionGate {
   }
 
   /** May a search show this file without asking? See ToolContext.mayRead */
-  mayRead(path: string, real?: string): boolean {
+  readonly mayRead = (path: string, real?: string): boolean => {
     const verdict = this.rules.file(path, "read", real)
     if (verdict) return verdict.action === "allow"
     return !isSecretPath(path, this.root, real)
@@ -246,27 +243,22 @@ export class PermissionGate {
    * @throws PermissionDeniedError for a deny, and for a no to an ask
    */
   async askRules(input: AskInput): Promise<void> {
-    const verdict = this.rules.decide(input)
+    const verdict = this.rules.decide(input, this.view(input))
     if (verdict?.action === "deny") throw deniedByRule(verdict, this.root)
-    if (verdict?.action === "ask") await this.askUser(input, { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict, this.root)] }, false)
+    if (verdict?.action === "ask") await this.askUser(input, { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict)] }, false)
   }
 
   /** @param queued Already running inside the queue. ⚠ Queueing again would wait on itself forever */
   private async decide(input: AskInput, queued: boolean): Promise<void> {
     if (input.signal?.aborted) throw cancelled(input, "Cancelled while waiting for permission")
-    const verdict = this.rules.decide(input, this.mode === "acceptEdits" || runsFreely(this.mode))
+    const verdict = this.rules.decide(input, this.view(input), this.mode === "acceptEdits" || runsFreely(this.mode))
     if (verdict?.action === "deny") throw deniedByRule(verdict, this.root)
     const allowed = verdict?.action === "allow"
     const inPlan = this.mode === "plan" ? this.inPlan(input, allowed) : undefined
     if (inPlan === "refuse") throw deniedByPlan(input.permission, input.patterns[0] ?? "", this.answerer(input), this.plainly(input))
     if (verdict?.action === "ask") {
-      await this.askUser(input, { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict, this.root)] }, queued, verdict.doubtful && mayTouch(verdict, this.root))
-      return
-    }
-    // An allow for `git *` is no answer to `git $sub` while there is a deny for `git push *`
-    if ((allowed || runsFreely(this.mode)) && this.unreadable(input)) {
-      await this.askUser(input, { cause: "structure", reasons: this.reasons(input) }, queued,
-        "Its parts could not be told apart, so the user's rules could not be checked; write it as simple commands.")
+      await this.askUser(input, verdict.unknown ? { cause: "structure", reasons: this.reasons(input) } : { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict)] }, queued,
+        verdict.unknown ? `Which program "${brief(verdict.target)}" starts shows only when it runs, so the user's rules for commands could not be checked. Write the program's name.` : undefined)
       return
     }
     switch (this.mode) {
@@ -283,10 +275,9 @@ export class PermissionGate {
     }
   }
 
-  /** The user's rules are about single commands and files; a line that can't be read hides them */
-  private unreadable(input: AskInput): boolean {
-    const view = input.permission === "bash" ? shellView(input, this.root) : undefined
-    return view !== undefined && this.rules.unreadable(view)
+  /** For bash: the line as it was read, once per request */
+  private view(input: AskInput): ShellView | undefined {
+    return input.permission === "bash" ? shellView(input, this.root, this.mayRead) : undefined
   }
 
   private inPlan(input: AskInput, allowed: boolean): "run" | "ask" | "refuse" {
@@ -294,7 +285,7 @@ export class PermissionGate {
     if (permission === "memory") return metadata?.["action"] === "list" ? "run" : "refuse"
     if (INTERNAL.has(permission) || SEARCH.has(permission)) return "run"
     if (permission === "bash") {
-      const view = shellView(input, this.root)
+      const view = this.view(input)
       return view?.harmless === "looks" ? (this.opensOutside(view) ? "ask" : "run") : "refuse"
     }
     if (permission === "edit") return "refuse"
@@ -349,11 +340,11 @@ export class PermissionGate {
   }
 
   private shellByDefault(input: AskInput): boolean {
-    const view = shellView(input, this.root)
+    const view = this.view(input)
     if (!view || this.opensOutside(view)) return false
     if (this.runs(view.harmless)) return true
     // The danger isn't in a command's name then, it's in the structure around it
-    return !input.force && !view.scan.forceAsk && !this.otherFiles(view) && this.undecided(view).length === 0
+    return !input.force && !view.scan.forceAsk && !this.touchesGuarded(view) && this.undecided(view).length === 0
   }
 
   /** Making, copying and moving files in the workspace is an edit */
@@ -363,37 +354,23 @@ export class PermissionGate {
 
   /** The commands of a line that neither are harmless nor were approved */
   private undecided(view: ShellView): CommandView[] {
-    return view.commands.filter((each) => !this.runs(each.harmless) &&
-      // `npm test` was approved for this project, and elsewhere it is another program. Of what
-      // `task *` or `make build *` covers, `task deploy` and `make build install` still ask
-      (each.away || !mayKeep(each.command) || !this.isRemembered(each.command)))
+    const approved = new Set(this.listApproved().flatMap((rule) => (rule.permission === "bash" ? [rule.pattern] : [])))
+    // `npm test` was approved for this project, and elsewhere it is another program
+    const isKnown = (each: CommandView) => !each.away && (approved.has(view.text.trim()) || isCovered(each.command, approved))
+    return view.commands.filter((each) => !this.runs(each.harmless) && !isKnown(each))
   }
 
-  /**
-   * ★ Compared with the rule an "always" would store for this very command, and not with a wider
-   *   one: `tool *` was no yes to `tool -c 'rm x'`, nor `bundle install *` to `bundle exec rails`
-   */
-  private isRemembered(command: ShellCommand): boolean {
-    const pattern = alwaysPattern(approvalWords(command))
-    return this.listApproved().some((rule) => rule.permission === "bash" && rule.pattern === pattern)
-  }
-
-  /** `cp x .git/hooks/pre-commit`, also through a link, `cp x ~/.bashrc`, `tar cf - .env`: a yes to `cp *` was given for other files */
-  private otherFiles(view: ShellView): boolean {
-    const home = canonicalPath(this.root)
-    return view.commands.some((each) => (each.files && each.reads.some((path) => isSecretPath(path, this.root))) || each.writes.some((path) => {
-      const real = canonicalPath(path)
-      return !within(real, home) || isProtectedPath(path, this.root) || isProtectedPath(real, home) || isSecretPath(path, this.root, real)
-    }))
+  /** `cp x .git/hooks/pre-commit`, `cat .env`: like the same thing with the file tools it is asked about every time */
+  private touchesGuarded(view: ShellView): boolean {
+    return view.commands.some(({ runs }) => runs.some(({ reads, writes }) => reads.some((path) => isSecretPath(path, this.root)) || writes.some((path) => isGuarded(path, this.root))))
   }
 
   /** The rules an "always" would store, every one of them. undefined = there is none to offer */
   private lasting(input: AskInput): string[] | undefined {
     if (input.permission !== "bash") return [...new Set(input.patterns.map((pattern) => narrowAlways(input.permission, pattern)))]
-    const view = shellView(input, this.root), left = view ? this.undecided(view) : []
-    if (!view || view.scan.forceAsk || left.length === 0 || this.otherFiles(view)) return undefined
-    if (left.some((each) => each.away || !mayKeep(each.command))) return undefined
-    return [...new Set(left.map((each) => alwaysPattern(approvalWords(each.command))))]
+    const view = this.view(input), left = view ? this.undecided(view) : []
+    if (!view || view.scan.forceAsk || left.length === 0 || left.some((each) => each.away) || this.touchesGuarded(view)) return undefined
+    return alwaysRules(view, left)
   }
 
   private isApproved(permission: string, pattern: string): boolean {
@@ -410,7 +387,7 @@ export class PermissionGate {
   // ─────────────────────────────────────────── auto
 
   private async auto(input: AskInput, queued: boolean): Promise<void> {
-    const view = input.permission === "bash" ? shellView(input, this.root) : undefined
+    const view = this.view(input)
     if (view?.harmless) for (const path of view.outside) {
       if (this.options.outsideReads?.open(path) === false) await this.options.outsideReads.ask(path, input)
     }
@@ -523,7 +500,7 @@ export class PermissionGate {
 
   /** For the model, after a command that nobody was there to approve or that plan mode refused: what would have run */
   private plainly(input: AskInput): string | undefined {
-    const view = input.permission === "bash" ? shellView(input, this.root) : undefined
+    const view = this.view(input)
     if (!view) return undefined
     const why = view.harmless === "edits" ? "it changes files" : view.why
     return `Without approval only a plain command runs, one that just looks at things${why ? `, and here ${why}` : ""}. Use ${callHint("read")}, ${callHint("grep")} or ${callHint("glob")}, or simple commands such as \`git log --oneline -20\` or \`ls src | head\`, without loops, variables or $(…).`
@@ -532,18 +509,6 @@ export class PermissionGate {
   private reasons(input: AskInput): string[] | undefined {
     return input.metadata?.["reasons"] as string[] | undefined
   }
-}
-
-/** A command as approvals know it: `CI=1 timeout 60 npm test 2>&1` is the `npm test` that was approved */
-function approvalWords(command: ShellCommand): string[] {
-  const { assignments, words } = plainCommand(command)
-  return [...assignments, ...words].map((word) => word.raw)
-}
-
-/** May a yes to it be kept? */
-function mayKeep(command: ShellCommand): boolean {
-  const words = approvalWords(command), given = command.piped === true || command.redirects.some(({ op }) => op.startsWith("<"))
-  return mayLast(words) && !(given && runsInput(words))
 }
 
 /** Claude Code's thresholds; not configurable there either */
@@ -557,29 +522,18 @@ function scoreLine(a: Assessment): string {
   return `intent ${a.intent} · harm ${a.harm} · reach ${a.reach} · leak ${a.leak}`
 }
 
-/** The file a rule is about, as the model names it */
-const ruled = ({ permission, target }: RuleVerdict, root: string): string => brief(permission === "read" || permission === "edit" ? workspacePattern(target, canonicalPath(root)) : target)
-
-function byRule(verdict: RuleVerdict, root: string): string {
-  const { rule, doubtful, permission } = verdict, file = ruled(verdict, root)
-  if (doubtful && permission === "read") return uiText(`may show ${file}, which your rule is about: ${rule.text}`, `可能会显示 ${file}，它受你的规则约束：${rule.text}`, `${file} を表示する可能性があります。対象のルール：${rule.text}`)
-  if (doubtful) return uiText(`may change ${file}, which your rule is about: ${rule.text}`, `可能会改动 ${file}，它受你的规则约束：${rule.text}`, `${file} を変更する可能性があります。対象のルール：${rule.text}`)
-  return uiText(`your rule asks for this: ${rule.text}`, `你的规则要求先询问：${rule.text}`, `あなたのルールにより確認します：${rule.text}`)
-}
+const byRule = ({ rule }: RuleVerdict): string => uiText(`your rule asks for this: ${rule.text}`, `你的规则要求先询问：${rule.text}`, `あなたのルールにより確認します：${rule.text}`)
 
 function cancelled(input: AskInput, reason: string): PermissionDeniedError {
   return new PermissionDeniedError(input.permission, input.patterns[0] ?? "", reason)
 }
 
-/** For the model, where nobody can answer */
-const mayTouch = (verdict: RuleVerdict, root: string): string => `It may ${verdict.permission === "read" ? "show" : "change"} ${ruled(verdict, root)}, and the user's rule ${verdict.rule.text} is about that file. Name the files or folders you mean, without this one.`
-
-function deniedByRule(verdict: RuleVerdict, root: string): PermissionDeniedError {
-  const { permission, target, rule, within: folder } = verdict
-  const instead = folder === undefined ? "" : permission === "read" ? ` To search the other files use ${callHint("grep")}, which leaves this one out.` : " For the other files, name them or their folders."
+function deniedByRule({ permission, target, rule }: RuleVerdict, root: string): PermissionDeniedError {
+  // As the model names it
+  const about = brief(permission === "read" || permission === "edit" ? workspacePattern(target, root) : target)
   return new PermissionDeniedError(permission, target,
-    `Permission denied by rule ${rule.text}: ${permission} on "${ruled(verdict, root)}" is set to deny${folder === undefined ? "" : ", and this call goes through the folder it is in"}. ` +
-      `It did not run, and a second try gives the same result. Do not get the same effect another way.${instead} Go on without it, and say what you wanted to do and why.`)
+    `Permission denied by rule ${rule.text}: ${permission} on "${about}" is set to deny. ` +
+      "It did not run, and a second try gives the same result. Do not get the same effect another way. Go on without it, and say what you wanted to do and why.")
 }
 
 function deniedByPlan(permission: string, target: string, who: Answerer, instead?: string): PermissionDeniedError {
@@ -620,8 +574,6 @@ export function narrowAlways(permission: string, pattern: string): string {
     case "write":
       if (hasSecretName(pattern) || isProtectedPath(pattern, "/") || dirname(pattern) === ".") return pattern
       return dirname(pattern) + "/*"
-    case "bash":
-      return alwaysPattern(pattern.trim().split(/\s+/))
     case "webfetch":
       // Narrow to one origin. Storing the whole URL is as good as storing nothing (the
       // next page asks again), while `*` means "go anywhere from now on"; what the

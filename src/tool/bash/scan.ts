@@ -120,7 +120,7 @@ const EXEC_FLAGS: Record<string, readonly string[]> = {
   // here so nobody adds them to that allowlist next time
   tar: ["--use-compress-program", "--to-command", "-I", "--checkpoint-action", "--info-script", "--new-volume-script", "-F", "--rsh-command", "--rmt-command"],
   git: ["--upload-pack", "--receive-pack", "--extcmd", "--exec"], "git grep": ["--open-files-in-pager", "-O"], "git difftool": ["-x"], "git clone": ["-u", "-c", "--config"],
-  split: ["--filter"], fd: ["--exec", "--exec-batch", "-x", "-X"], man: ["--pager", "-P", "--html", "-H"],
+  "go test": ["-exec", "-toolexec", "-vettool"], split: ["--filter"], fd: ["--exec", "--exec-batch", "-x", "-X"], man: ["--pager", "-P", "--html", "-H"],
   zip: ["-TT", "--unzip-command"],
   xz: ["--files"],
 }

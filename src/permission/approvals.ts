@@ -28,7 +28,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { ensureDirSync } from "../fs/dir.ts"
 import { dirname, join } from "node:path"
 import { dataDir } from "../util/xdg.ts"
-import { alwaysPattern, mayLast } from "./arity.ts"
+import { tooWide } from "./always.ts"
 import type { Rule, Ruleset } from "./rules.ts"
 
 /** One stored allow. action is always allow, so it isn't in the file — see header ②. */
@@ -126,19 +126,10 @@ function isUsable(record: unknown): record is ApprovalRecord {
   if (value["permission"] === "*") return false
   if (typeof value["pattern"] !== "string" || value["pattern"].length === 0) return false
   if (typeof value["time"] !== "number" || !Number.isFinite(value["time"])) return false
-  return !tooBroad(value["permission"], value["pattern"])
-}
-
-/**
- * Versions before 0.20 saved "always" for `FOO=1 npm test` as `FOO=1 *`, for `python3 -c …` as
- * `python3 *` and for `cd dist; rm -rf old` as `rm *` next to the `cd *` they showed: every
- * command, any program. Such a record is asked for again. It is one that the same command
- * would no longer be saved as.
- */
-function tooBroad(permission: string, pattern: string): boolean {
-  if (permission !== "bash") return false
-  const tokens = pattern.replace(/ \*$/, "").split(" ")
-  return (pattern.endsWith(" *") && alwaysPattern(tokens) !== pattern) || !mayLast(tokens)
+  // Versions before 0.20 saved "always" for `FOO=1 npm test` as `FOO=1 *`, for `python3 -c …` as
+  // `python3 *` and for `cd dist; rm -rf old` as `rm *` next to the `cd *` they showed: every
+  // command, any program. Such a record is asked for again
+  return value["permission"] !== "bash" || !tooWide(value["pattern"])
 }
 
 function same(a: ApprovalRecord, b: ApprovalRecord): boolean {
