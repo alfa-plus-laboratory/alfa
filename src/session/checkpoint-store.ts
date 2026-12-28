@@ -15,7 +15,7 @@
  * outside.
  */
 import { createHash } from "node:crypto"
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { ensureDirSync } from "../fs/dir.ts"
 import { canonicalPath } from "../fs/guard.ts"
@@ -89,7 +89,7 @@ export class CheckpointStore implements Checkpoints {
 
   async keep(sessionID: string, messageID: string, path: string): Promise<void> {
     try {
-      const file = targetOf(path), journal = this.load(sessionID), now = this.look(file), known = journal.known.get(file)
+      const file = canonicalPath(path), journal = this.load(sessionID), now = this.look(file), known = journal.known.get(file)
       const added: Entry[] = []
       if (known !== undefined && known !== now.print) added.push({ kind: "foreign", path: file })
       if (!journal.entries.some((one) => one.kind === "keep" && one.path === file && one.message === messageID)) {
@@ -117,7 +117,7 @@ export class CheckpointStore implements Checkpoints {
 
   wrote(sessionID: string, path: string): void {
     try {
-      const file = targetOf(path), journal = this.load(sessionID), { print } = this.look(file)
+      const file = canonicalPath(path), journal = this.load(sessionID), { print } = this.look(file)
       if (journal.known.get(file) === print) return
       journal.known.set(file, print)
       this.append(sessionID, journal, [{ kind: "wrote", path: file, now: print }])
@@ -165,7 +165,7 @@ export class CheckpointStore implements Checkpoints {
         return skip(uiText("the copy was removed to save space", "为节省空间，副本已被清理", "容量節約のためコピーは削除されました"))
       }
       // A folder on the way was replaced by a link, or the file itself: writing would land elsewhere
-      if (targetOf(path) !== path || (now.was.type === "uncopied" && now.was.why === "special")) {
+      if (canonicalPath(path) !== path || (now.was.type === "uncopied" && now.was.why === "special")) {
         return skip(uiText("the path leads somewhere else now", "该路径现在指向别处", "このパスは別の場所を指しています"))
       }
       const foreign = journal.known.get(path) !== now.print || journal.entries.some((one, index) => index > first && one.kind === "foreign" && one.path === path)
@@ -312,15 +312,6 @@ export class CheckpointStore implements Checkpoints {
       if (total > this.limits.sessionBytes) rmSync(path, { force: true })
     }
   }
-}
-
-/** The file a write to this path really lands in. A link to a file that isn't there yet is followed too */
-function targetOf(path: string): string {
-  let at = canonicalPath(resolve(path))
-  for (let hops = 0; hops < 40 && lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink(); hops++) {
-    at = canonicalPath(resolve(dirname(at), readlinkSync(at)))
-  }
-  return at
 }
 
 function printOf(was: Was): string {
