@@ -18,7 +18,7 @@
  */
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { canonicalPath, within } from "../fs/guard.ts"
 import type { AskInput } from "../tool/types.ts"
 import type { Action } from "./rules.ts"
@@ -129,6 +129,10 @@ function parseRule(action: Action, text: string, root?: string): UserRule {
   const wrong = action === "allow" || specifier === undefined ? undefined : never(name, permission, specifier, root)
   if (wrong) throw new Error(`"${text}" would never apply: ${wrong}`)
   if (permission === "webfetch") specifier = specifier?.replace(/^domain:\s+/, "domain:")
+  // The same for a site without a page
+  if (permission === "webfetch" && action !== "allow") specifier = specifier?.replace(/^(https?:\/\/[^/*?]+)\/?$/i, "$1/*")
+  // ★ `Bash(curl)` in a deny was about a `curl` without any address, and stopped nothing. An allow stays what was written
+  if (permission === "bash" && action !== "allow" && specifier !== undefined && !/[*?]/.test(specifier)) specifier += " *"
   // `git log:*`, the older way to write `git log *`
   const front = permission === "bash" && specifier?.endsWith(":*") ? specifier.slice(0, -2) : undefined
   if (front !== undefined) return { action, text, permission, specifier: `${front} *`, ...(action === "allow" ? {} : { other: specifier! }) }
@@ -146,18 +150,23 @@ function never(name: string, permission: string, specifier: string, root: string
   if (permission === "bash") {
     const sign = /&&|\|\||[;|<>&]/.exec(unquoted(specifier))?.[0]
     if (sign) return `a rule is compared with one command at a time, without redirects, and this one has "${sign}" in it. Write one rule for each command, like "Bash(git push *)", and "Edit(path)" for files that commands write`
+    // `Bash(kubectl get pods,svc *)` is one command
+    if (/,\s|\*,|^[^\s,]*,/.test(unquoted(specifier))) return `it has more than one command in it. Write one rule for each, like "Bash(git push *)". If the comma belongs to the command, write "?" in its place`
   }
   if ((permission === "grep" || permission === "glob") && specifier.includes("/")) return `for files and folders write "Read(${specifier})", which searches keep to as well`
   if (permission === "read" || permission === "edit") {
     if (specifier.startsWith("!")) return `"!" has no meaning here. An exception is a rule of its own, and "deny" is stronger than "allow"`
     if (/\{[^{}]*,[^{}]*\}/.test(specifier)) return "braces stand for themselves. Write one rule for each of the names in them"
-    if (/,\s+\S*[/.*]/.test(specifier) && !(root !== undefined && existsSync(join(root, specifier)))) return "it has more than one path in it. Write one rule for each"
+    const literal = /^[^*?[]*/.exec(specifier)![0], isThere = root !== undefined && [specifier, literal, dirname(literal)].some((each) => /[,|(\s]/.test(each) && existsSync(resolve(root, each.replace(/^\/\//, "/").replace(/^~(?=\/)/, homedir()))))
+    if (!isThere && (/[,|]|[?*+@!]\(/.test(specifier) || /^\S*[*.]\S*\s+(?:\S*\/)?[*.]/.test(specifier))) return 'it has more than one path in it. Write one rule for each. If the sign belongs to the name of a file, write "?" in its place'
     if (/^\$\{?\w/.test(specifier)) return `variables are not filled in. The home folder is "~/": "${name}(~/.ssh/**)"`
     const first = /^\/([^/*?[]+)/.exec(specifier)?.[1]
     if (first && root !== undefined && existsSync(`/${first}`) && !existsSync(join(root, first))) return `"/" is the project folder, which has no ${first}. Write "${name}(/${specifier})" for the ${first} of this computer, or "${name}(.${specifier})" for one in the project`
   }
   if (permission === "webfetch") {
     const domain = /^domain:\s*(.*)$/s.exec(specifier)?.[1], host = (domain ?? specifier).replace(/^\w+:\/\//, "").replace(/[/:].*$/s, "")
+    if (/[,|]/.test(host)) return `it has more than one site in it. Write one rule for each, like "${name}(domain:${host.split(/[,|]/)[0]!.trim()})"`
+    if (domain?.startsWith(".")) return `the sites below another one are "${name}(domain:*${host})"`
     if (domain !== undefined ? /[/:\s]/.test(domain) && !domain.startsWith("[") : !/^https?:\/\/|^\*.*[/*]/i.test(specifier)) return `a site is its name alone. Write "${name}(domain:${host})"`
   }
   return undefined
@@ -403,7 +412,9 @@ function matches(rule: UserRule, target: string): boolean {
   let url: URL
   try { url = new URL(target) } catch { return domain === undefined && match(specifier, target) }
   if (domain) return match(plain(domain), plain(url.hostname))
-  return [target, `${url.protocol}//${plain(url.hostname)}${url.port ? `:${url.port}` : ""}${url.pathname}${url.search}`].some((each) => match(specifier, each))
+  // As the tool writes an address: `HTTPS://Example.com:443/a` is `https://example.com/a`
+  const own = specifier.replace(/^(https?):\/\/([^/*?]*)/i, (_, scheme: string, host: string) => `${scheme.toLowerCase()}://${plain(host.replace(scheme.length > 4 ? /:443$/ : /:80$/, ""))}`).replace(/^(\w+:\/\/[^/*?]+)$/, "$1/")
+  return [target, `${url.protocol}//${plain(url.hostname)}${url.port ? `:${url.port}` : ""}${url.pathname}${url.search}`].some((each) => match(own, each))
 }
 
 /** `mcp__github` stands for all its tools */

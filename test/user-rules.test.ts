@@ -224,14 +224,39 @@ describe("a mistake in a rule is no rule that protects nothing", () => {
   test("★ a pattern that nothing can match is an error that says how to write it", () => {
     const wrong: Record<string, string[]> = {
       "one command at a time": ["Bash(curl * | sh)", "Bash(npm run build && npm publish)", "Bash(* > *)", "Bash(a; b)"],
-      "Bash(rm *)": ["Bash('rm *')", "Bash(\"rm *\")", "Bash(`rm *`)"], "more than one rule": ["Bash(rm *), Bash(mv *)", "Bash(rm *) Bash(mv *)"],
+      "Bash(rm *)": ["Bash('rm *')", "Bash(\"rm *\")", "Bash(`rm *`)"], "more than one command": ["Bash(git push *, npm publish *)", "Bash(rm *, git push *)", "Bash(rm, git)", "Bash(curl,wget)", "Bash(rm *,mv *)"], "more than one site": ["WebFetch(domain:a.com,b.com)", "WebFetch(domain:a.com|b.com)"], "domain:*.example.com": ["WebFetch(domain:.example.com)"],
+      "more than one path": ["Edit(README.md,package.json)", "Edit(victim|x)", "Edit(*.pem *.key)", "Edit(*.(pem|key))", "Read(one, two)", "Edit(@(a|b))", "Read(**/.env, **/*.pem)", "Read(.env ~/.ssh/**)"], "more than one rule": ["Bash(rm *), Bash(mv *)", "Bash(rm *) Bash(mv *)"],
       "Write one rule for each": ["Edit(a/{b,c})", "Read(**/*.{ts,js})", "Edit(src/a, src/b)"], "~/": ["Read($HOME/.ssh/**)", "Read(${HOME}/.ssh/**)"], '"!" has no meaning': ["Edit(!src/**)"],
       "Read(secrets/**)": ["Grep(secrets/**)", "Glob(secrets/**)"], "domain:example.com": ["WebFetch(example.com)", "WebFetch(example.com/*)", "WebFetch(domain:https://example.com)", "WebFetch(domain:example.com/*)"], 'Write "Agent" for all of it': ["Agent(general)"], 'Write "Memory"': ["Memory(x)"],
     }
     for (const [says, rules] of Object.entries(wrong)) for (const rule of rules) for (const action of ["deny", "ask"] as const) expect(() => parseRules({ [action]: [rule] }), rule).toThrow(says)
     // An allow that matches nothing leaves nothing open, and lists written for another agent have such
     expect(parseRules({ allow: Object.values(wrong).flat().filter((rule) => !/\) ?,? ?Bash/.test(rule)) }).length).toBeGreaterThan(15)
-    for (const fine of ["Bash(echo 'a && b' *)", "Bash(git log --format='%h | %s' *)", "Read(one, two)", "Edit(a{b}.ts)", "WebFetch(https://example.com/*)", "WebFetch(*)", "Grep(TODO)", "Agent(*)", "Bash(npm run build:*)"]) expect([fine, parseRules({ deny: [fine] }).length]).toEqual([fine, 1])
+    for (const fine of ["Bash(echo 'a && b' *)", "Bash(git log --format='%h | %s' *)", "Bash(kubectl get pods,svc *)", "Bash(git log --format=%h,%an *)", "Bash(echo 'a, b' *)", "Read(one? two)", "Read(~/Library/Application Support/**)", "Edit(app/(auth)/page.tsx)", "Edit(My Report *.docx)", "Edit(a{b}.ts)", "WebFetch(https://example.com/*)", "WebFetch(*)", "Grep(TODO)", "Agent(*)", "Bash(npm run build:*)"]) expect([fine, parseRules({ deny: [fine] }).length]).toEqual([fine, 1])
+  })
+
+  test("a comma or a bar in the name of a file that is there is a part of it", () => {
+    for (const name of ["one,two", "a|b", "x, y.md"]) {
+      expect(() => parseRules({ deny: [`Edit(${name})`] }, ROOT), name).toThrow("more than one path")
+      writeFileSync(join(ROOT, name), "")
+      expect([name, parseRules({ deny: [`Edit(${name})`] }, ROOT).length]).toEqual([name, 1])
+      rmSync(join(ROOT, name))
+    }
+  })
+
+  test("★ a command or a site by its name alone, in a deny or an ask, is that with anything behind it", async () => {
+    const fetch = (url: string): AskInput => ({ permission: "webfetch", patterns: [url] })
+    for (const [rule, command] of [["Bash(git push)", "git push origin main"], ["Bash(rm)", "rm notes.md"], ["Bash(curl)", "curl https://x.example"], ["Bash(npm publish)", "npm publish --access public"], ["Bash(git push)", "git push"]] as const) {
+      expect([rule, command, await outcome({ deny: [rule] }, bash(command), "bypass")]).toEqual([rule, command, "deny"])
+      expect([rule, command, await outcome({ ask: [rule] }, bash(command), "bypass")]).toEqual([rule, command, "ask"])
+    }
+    expect(await outcome({ deny: ["Bash(git push)"] }, bash("git pushy"), "bypass")).toBe("run")
+    // An allow is for what it says
+    expect(await outcome({ allow: ["Bash(npm test)"] }, bash("npm test"))).toBe("run")
+    expect(await outcome({ allow: ["Bash(npm test)"] }, bash("npm test -- --run x"))).toBe("ask")
+    for (const rule of ["https://example.com", "https://example.com/", "HTTPS://Example.com:443/a", "https://example.com/*"]) expect([rule, await outcome({ deny: [`WebFetch(${rule})`] }, fetch("https://example.com/a"), "bypass")]).toEqual([rule, "deny"])
+    expect(await outcome({ allow: ["WebFetch(https://example.com)"] }, fetch("https://example.com/"))).toBe("run")
+    expect(await outcome({ allow: ["WebFetch(https://example.com)"] }, fetch("https://example.com/a"))).toBe("ask")
   })
 
   test("★ `/etc` is a folder of the project, and whoever has none meant the computer's", () => {
