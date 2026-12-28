@@ -144,7 +144,7 @@ describe("a rule about files", () => {
     for (const mode of ["default", "plan", "acceptEdits"] as const) await all("deny", hidden, ["git log -p -- internal/plan.txt", "git show HEAD"], { mode })
     await all("deny", hidden, ["git log -p -1"], { mode: "default", dontAsk: true })
     // Git is asked which files are in it, so what doesn't touch them stays what it was. Names alone are nobody's secret
-    await all("run", hidden, ["git diff", "git diff -- src", "git log -p -- src", "git log --oneline -- internal", "git show --stat HEAD", "git diff --name-only HEAD", "git status", "git log --stat -3"], { mode: "default" })
+    await all("run", hidden, ["git diff", "git diff -- src", "git log -p -- src", "git log --oneline -- internal", "git show --stat HEAD", "git diff --name-only HEAD..HEAD", "git status", "git log --stat -3"], { mode: "default" })
   })
 
   test("★ what is added in the same line is not in what git was asked before", async () => {

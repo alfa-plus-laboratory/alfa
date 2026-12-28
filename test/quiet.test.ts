@@ -390,7 +390,7 @@ describe.skipIf(process.platform === "win32")("what a patch shows", () => {
       const date = git(moved, "log", "-1", "--skip=4", "--format=%cd", "--date=format:%Y-%m-%d %H:%M:%S").stdout.toString().trim()
       const shows = ["git diff --exit-code side HEAD~3", "git show --exit-code HEAD~2", "git show --diff-filter=R HEAD~2", "git log -p --diff-filter=R", "git diff --diff-filter=RM side HEAD", "git -C src diff side --exit-code", "git diff --check HEAD~5 side", "git log --check", "git log --relative -p", `git show 'main@{${date}}'`, "git show 'HEAD^{/sec:ond}'", "git show ':/sec:ond'", "git show 'main^{/three}'"]
       for (const line of shows) expect([line, judge(line, moved, moved).line]).toEqual([line, undefined])
-      expect(["git show 'HEAD@{0}'", "git log -p -1", "git diff --quiet", "git log --diff-filter=R --stat"].map((line) => judge(line, moved, moved).line)).toEqual(["looks", "looks", "looks", "looks"])
+      expect(["git show 'HEAD@{0}'", "git log -p -1", "git diff --quiet HEAD~1..HEAD", "git log --diff-filter=R --stat"].map((line) => judge(line, moved, moved).line)).toEqual(["looks", "looks", "looks", "looks"])
     })
   })
 })

@@ -21,7 +21,6 @@ const KNOWN: Known[] = [
   { name: "egrep and fgrep are scripts that start grep, which can't be one of the project", text: "egrep x a.txt", where: /[ef]grep/, does: /helper: [ef]grep starts grep$/ },
   { name: "tac keeps what a pipe brings in a file", text: "cat a.txt | tac", where: /\btac\b/, does: /tac \w+ TMPDIR/ },
   { name: "sort keeps what is of unknown length in a file", text: "sort /proc/self/status", where: /\bsort\b/, does: /sort \w+ TMPDIR/ },
-  { name: "log, show and diff show what was committed, a file with a key too", text: "git log -p", place: "sub", where: /git .*(?:log|show|diff)/, does: /secret file/ },
 ]
 
 const backend = confinement(), able = backend !== undefined && Bun.which("strace") !== null
