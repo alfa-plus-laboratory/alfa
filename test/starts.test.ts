@@ -54,7 +54,7 @@ const PLACES: Record<string, Place> = {
   // ── Connections ──
   "src/tool/web/fetch.ts": { uses: { fetch: 1 }, decision: "ctx.ask(webfetch)", text: "the model's address" },
   "src/tool/web/search.ts": { uses: { fetch: 3 }, decision: "ctx.ask(websearch)", text: "the model's query, to a fixed address" },
-  "src/tool/web/url.ts": { uses: { "dns/promises lookup": 1 }, decision: "ctx.ask(webfetch) comes after the first lookup", text: "the host name in the model's address" },
+  "src/tool/web/url.ts": { uses: { "dns/promises lookup": 1 }, decision: "ctx.ask(webfetch); before it only the name itself is looked at", text: "the host name in the model's address" },
   "src/mcp/http.ts": { uses: { fetch: 1 }, decision: "as mcp/transport.ts; ctx.ask(mcp) for each call of a tool", text: "the definition's address, the model's arguments as JSON" },
   "src/llm/transport.ts": { uses: { fetch: 1, "Bun.connect": 1 }, decision: MODEL, text: "the conversation" },
   "src/llm/providers/anthropic.ts": { uses: { fetch: 1 }, decision: MODEL, text: "none: a property of fetch, passed on" },

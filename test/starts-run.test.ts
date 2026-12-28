@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import * as dns from "node:dns/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { PermissionGate } from "../src/permission/gate.ts"
+import { PermissionGate, type PromptFn } from "../src/permission/gate.ts"
 import { createToolContext } from "../src/tool/context.ts"
 import { asks, drive, scripted } from "./helpers/driver.ts"
 import type { Workspace } from "./helpers/cli.ts"
@@ -252,13 +252,14 @@ describe("an address that nobody has approved", () => {
     asked.push(name)
     return Promise.reject(new Error("no such name"))
   } }))
-  const refusal = async (set: (gate: PermissionGate) => void) => {
+  const refusal = async (set: (gate: PermissionGate) => void, url = "https://what-the-model-read.example.invalid/", answer: PromptFn = async () => "reject") => {
     const { WebFetchTool } = await import("../src/tool/webfetch.ts")
-    const gate = new PermissionGate(async () => "reject", { root: shared })
+    const gate = new PermissionGate(answer, { root: shared })
     set(gate)
     const context = createToolContext({ cwd: shared, root: shared, sessionID: "s", ask: (input) => gate.ask(input), onProgress() {}, onMetadata() {} }, { messageID: "m", callID: "c", abortSignal: new AbortController().signal })
     asked.length = 0
-    return WebFetchTool.execute({ url: "https://what-the-model-read.example.invalid/" }, context).then(() => "fetched", (error: Error) => error.message)
+    return WebFetchTool.execute({ url }, context).then(() => "fetched", (error: Error) => error.message)
+    if (name.startsWith("inside")) return Promise.resolve([{ address: "10.0.0.1", family: 4 }])
   }
   const modes: Array<[string, (gate: PermissionGate) => void]> = [
     ["plan", (gate) => gate.setMode("plan")], ["dontAsk", (gate) => gate.setMode("default", { dontAsk: true })],
@@ -267,6 +268,14 @@ describe("an address that nobody has approved", () => {
   for (const [name, set] of modes) {
     test(`${name}: is refused`, async () => { expect(await refusal(set)).toStartWith("Permission denied") })
     // Whoever runs the name server of that domain reads the name, and the model can put anything in it
-    test.failing(`${name}: and nobody is asked for it by name`, async () => { await refusal(set); expect(asked).toEqual([]) })
+    test(`★ ${name}: and nobody is asked for it by name`, async () => { await refusal(set); expect(asked).toEqual([]) })
   }
 })
+
+  test("★ an approved name that leads into the user's own network is a question of its own", async () => {
+    const seen: Array<string[] | undefined> = []
+    const result = await refusal((gate) => gate.setMode("default"), "https://inside.example.invalid/", async ({ reasons }) => { seen.push(reasons); return seen.length === 1 ? "once" : "reject" })
+    expect(result).toStartWith("Permission denied")
+    expect(seen).toEqual([undefined, ["inside.example.invalid resolves to 10.0.0.1, which is on this machine or this private network"]])
+    expect(asked).toEqual(["inside.example.invalid"])
+  })
