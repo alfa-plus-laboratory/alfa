@@ -164,7 +164,7 @@ export function renderContextReport(report: ContextReport, model: string): strin
   // is estimated. Without them, the user takes a number like 251.0k as exact and makes
   // decisions on it
   lines.push(theme.dim(`  ${report.estimated ? t.ctxAllEstimated : t.ctxSplitEstimated}`))
-  lines.push(theme.dim("  " + tr("/cache-hit shows cache usage for recent LLM calls", "/cache-hit 查看近期 LLM 调用缓存情况", "/cache-hit で最近の LLM 呼び出しのキャッシュ状況を確認")))
+  lines.push(theme.dim("  " + tr("/cache-hit shows how much of it came from the cache", "/cache-hit 查看命中缓存的比例", "/cache-hit でキャッシュ利用率を確認")))
   if (report.ratio >= WARN_AT) lines.push(paint(`  ${t.ctxCompactHint}`))
   else lines.push(theme.dim(`  ${t.ctxCompactHint}`))
 
@@ -242,17 +242,17 @@ export function renderCacheMetrics(snapshot: DiagnosticSnapshot, scope: "tasks" 
     return "  " + theme.dim(padToWidth(label, 32)) + padRight(value, 8) +
       (ratio === null ? theme.dim("─".repeat(BAR_WIDTH)) : theme.cyan(gauge(ratio, BAR_WIDTH))) + coverage(known, total)
   }
-  const lines = ["  " + theme.bold(tr("Cache hits for this invocation", "本次调用的缓存命中情况", "今回の呼び出しのキャッシュヒット状況"))]
+  const lines = ["  " + theme.bold(tr("Prompt cache since alfa was started", "本次启动以来的缓存命中情况", "起動後のキャッシュ利用状況"))]
   for (const group of groupDiagnosticsByModelEffort(entries)) {
     const actual = summarizeDiagnostics(group.entries)
     const structural = aggregateCacheDiagnostics(group.entries.flatMap(entry => entry.usage.cache ? [entry.usage.cache] : []))
     const normalizedInput = group.entries.some(entry => entry.usage.cache?.inputTokenSource === "sdk-normalized")
     const effort = group.effort
-      ? group.effort.level ?? tr("provider default", "厂商默认", "プロバイダー既定")
+      ? group.effort.level ?? t.effortProviderDefault
       : tr("unknown", "未知", "不明")
     const thinking = group.effort?.thinking
     const budget = group.effort?.budgetTokens
-    lines.push("", "  " + theme.bold(`${group.model.providerID}/${group.model.modelID}`) + theme.dim(` · effort: ${effort}${thinking ? ` · thinking: ${thinking}` : ""}${budget != null ? ` · budget: ${budget}` : ""}`),
+    lines.push("", "  " + theme.bold(`${group.model.providerID}/${group.model.modelID}`) + theme.dim(` · ${tr("effort", "推理强度", "推論")}: ${effort}${thinking ? ` · ${tr("thinking", "思考", "思考")}: ${thinking}` : ""}${budget != null ? ` · budget: ${budget}` : ""}`),
       amount(tr("Total input", "总输入", "総入力"), actual.input.tokens, actual.input.known, actual.requests),
       amount(tr("Cached input", "缓存命中输入", "キャッシュ済み入力"), actual.read.tokens, actual.read.known, actual.requests),
       amount(tr("Total output", "总输出", "総出力"), actual.output.tokens, actual.output.known, actual.requests),
@@ -265,9 +265,9 @@ export function renderCacheMetrics(snapshot: DiagnosticSnapshot, scope: "tasks" 
     )
     if (normalizedInput) lines.push(theme.dim("  " + tr("Input total uses SDK normalization where cache-write usage is omitted", "未返回缓存写入量的请求，总输入采用 SDK 归一化值", "書込量が省略されたリクエストの総入力には SDK 正規化値を使用")))
   }
-  if (!entries.length) lines.push(theme.dim("  " + tr("No completed requests in this scope", "此范围内暂无已结束请求", "この範囲に完了リクエストはありません")))
+  if (!entries.length) return [...lines, theme.dim("  " + tr("No request has been completed yet.", "还没有已完成的请求。", "完了したリクエストはまだありません。"))].join("\n")
   lines.push("",
-    theme.dim("  " + tr(`Process · ${scope === "tasks" ? "main/subagents" : "all calls"}: ${entries.length} · latest ${snapshot.entries.length}/${snapshot.totalRequests} sampled requests`, `本进程 · ${scope === "tasks" ? "主/子 agent" : "全部调用"} ${entries.length} 次 · 最近 ${snapshot.entries.length}/${snapshot.totalRequests} 次采样`, `プロセス · ${scope === "tasks" ? "主/子 agent" : "全呼出"} ${entries.length} 件 · 直近 ${snapshot.entries.length}/${snapshot.totalRequests} 件を採集`)),
+    theme.dim("  " + tr(`Process · ${scope === "tasks" ? "main/subagents" : "all calls"}: ${entries.length} · latest ${snapshot.entries.length}/${snapshot.totalRequests} sampled requests`, `本进程 · ${scope === "tasks" ? "主代理和子代理" : "全部调用"} ${entries.length} 次 · 最近 ${snapshot.entries.length}/${snapshot.totalRequests} 次采样`, `プロセス · ${scope === "tasks" ? "メインとサブエージェント" : "全呼出"} ${entries.length} 件 · 直近 ${snapshot.entries.length}/${snapshot.totalRequests} 件を採集`)),
     theme.dim("  " + tr("~ estimated · — unknown · each row uses its available requests", "~ 估计 · — 未知 · 各行按有数据的请求统计", "~ 推定 · — 不明 · 各行は観測できたリクエストのみ集計")),
     theme.dim("  " + tr("Details: /debugger → Cache", "详情：/debugger → 缓存", "詳細：/debugger → キャッシュ")),
   )

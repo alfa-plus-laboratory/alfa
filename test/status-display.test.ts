@@ -592,7 +592,7 @@ describe("tips", () => {
       const shell = new Shell({ keyboard, region: term.region, editor: new Editor([]), placeholder: () => tips.current({ ratio: 0, staleSessions: 0 }), onSubmit() {}, onCancel() {}, onExit() {} })
       shell.start()
       try {
-        expect(term.all()).toContain("tips Type / for commands")
+        expect(term.all()).toContain("tip Type / for commands")
         // the label is coloured and the tip italic, so neither can pass for typed text
         expect(term.frames.join("")).toContain("\u001b[3m")
         tips.dismiss()

@@ -222,9 +222,9 @@ export async function addProviderModels(form: Form): Promise<string | undefined>
   ])
   if (id === "__back__") return undefined
   const effective = available.find(p => p.id === id)!
-  form.say(uiText("Fetching model candidates…", "正在获取模型候选…", "モデル候補を取得中…"))
+  form.say(uiText("Asking for the list of models…", "正在获取模型列表…", "モデル一覧を取得中…"))
   const found = effective.apiKey || effective.noKey ? await discoverModels({ type: effective.type, apiKey: effective.apiKey ?? "", baseURL: effective.baseURL, keyHeader: effective.keyHeader }) : undefined
-  if (!found) form.say(uiText("Discovery unavailable. You can still enter a model ID.", "无法获取列表，仍可手动输入模型 ID。", "一覧を取得できません。モデル ID を手入力できます。"))
+  if (!found) form.say(uiText("No list available; enter the model ID.", "无法获取列表，请输入模型 ID。", "一覧を取得できません。モデル ID を入力してください。"))
   else if (found.dropped || found.truncated) form.say(uiText("Some results were filtered or omitted; manual model IDs are always accepted.", "部分结果已过滤或省略，仍可手动输入模型 ID。", "一部の結果は省略されています。モデル ID は手入力も可能です。"))
   for (;;) {
     config = loadConfig()
@@ -282,10 +282,10 @@ export async function manageProviders(form: Form): Promise<string | undefined> {
   const providers = resolveProviders({ config, auth, includeDisabled: true })
   const action = await choose(form, uiText("Manage connections", "管理连接", "接続の管理"), [
     {value:"add",label:uiText("Add provider", "添加厂商", "追加")},
-    {value:"add-model",label:uiText("Discover & add models", "获取列表并添加模型", "モデルを取得して追加")},
+    {value:"add-model",label:uiText("Add models from its list", "从厂商列表添加模型", "一覧からモデルを追加")},
     {value:"switch",label:uiText("Switch model", "切换模型", "モデル切替")},
     {value:"edit",label:uiText("Edit provider", "编辑厂商", "編集")},
-    {value:"model",label:uiText("Manage model records", "管理模型记录", "モデル管理")},
+    {value:"model",label:uiText("Manage models", "管理模型", "モデル管理")},
     {value:"test",label:uiText("Test connection", "测试连接", "接続テスト")},
     {value:"disable",label:uiText("Disable provider", "禁用厂商", "無効化")},
     {value:"enable",label:uiText("Enable provider", "启用厂商", "有効化")},
@@ -308,8 +308,8 @@ export async function manageProviders(form: Form): Promise<string | undefined> {
   const id = await choose(form, uiText("Provider", "厂商", "プロバイダー"), saved.map(p => ({
     value: p.id,
     label: p.id,
-    current: p.disabled ? uiText("disabled", "已禁用", "無効") : p.type,
-    description: `${p.baseURL ?? uiText("protocol default", "协议默认值", "プロトコル既定値")} · ${p.source}`,
+    current: p.disabled ? uiText("disabled", "已禁用", "無効") : protocolName(p.type),
+    description: `${p.baseURL ?? uiText("the usual address", "默认地址", "既定のアドレス")} · ${p.noKey ? uiText("no key needed", "不需要密钥", "キー不要") : p.source === "none" ? uiText("no key", "没有密钥", "キーなし") : p.source === "env" ? uiText("key from the environment", "密钥来自环境变量", "キーは環境変数") : uiText("key saved", "密钥已保存", "キー保存済み")}`,
   })))
   if (action === "edit") return configureProvider(form, id)
   const provider = config.providers?.[id]
@@ -327,7 +327,7 @@ export async function manageProviders(form: Form): Promise<string | undefined> {
     delete config.providers![id]; delete auth[id]
   } else if (action === "disable" || action === "enable") provider.disabled = action === "disable"
   else if (action === "model") {
-    const selected = await choose(form, uiText("Model records", "模型记录", "モデル"), [...Object.keys(provider.models ?? {}).map(value => ({ value, label: value })), { value: "__new__", label: uiText("Add model…", "添加模型…", "モデルを追加…") }])
+    const selected = await choose(form, uiText("Models", "模型", "モデル"), [...Object.keys(provider.models ?? {}).map(value => ({ value, label: value })), { value: "__new__", label: uiText("Add model…", "添加模型…", "モデルを追加…") }])
     const model = selected === "__new__" ? (await form.ask(uiText("Model ID:", "模型 ID：", "モデル ID："))).trim() : selected
     if (!model) throw new Error(uiText("Model ID required.", "请输入模型 ID。", "モデル ID が必要です。"))
     const op = selected === "__new__" ? "add" : await choose(form, uiText("Model action", "模型操作", "モデル操作"), [

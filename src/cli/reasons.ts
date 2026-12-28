@@ -79,8 +79,8 @@ export function approvalReason(request: PromptRequest): string {
 /** The permission's name in the rules is `path.read`; on the card it is what happens */
 export function operationName(permission: string): string {
   switch (permission) {
-    case "path.read": return uiText("read outside the workspace", "读取工作区外的内容", "ワークスペース外の読み取り")
-    case "path.write": return uiText("write outside the workspace", "写入工作区外", "ワークスペース外への書き込み")
+    case "path.read": return uiText("read outside the workspace", "读取工作区外的内容", "作業範囲外の読み取り")
+    case "path.write": return uiText("write outside the workspace", "写入工作区外", "作業範囲外への書き込み")
     case "ssh.host": return "ssh"
     default: return permission
   }

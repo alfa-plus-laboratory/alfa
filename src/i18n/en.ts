@@ -26,7 +26,7 @@ export const en = {
   interrupted: "interrupted",
   stepLimit: "stopped at the step limit",
   retrying: (message: string, seconds: string, attempt: number, max: number) =>
-    `${message} — retrying in ${seconds} (attempt ${attempt}/${max})`,
+    `${message} · retrying in ${seconds} (attempt ${attempt}/${max})`,
 
   // ─────────────────────────────────────────── Status line
   queuedStatus: (n: number) => `${n} queued`,

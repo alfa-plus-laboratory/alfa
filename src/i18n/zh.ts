@@ -21,7 +21,7 @@ export const zh: Catalog = {
   interrupted: "已中断",
   stepLimit: "已达到步数上限",
   retrying: (message: string, seconds: string, attempt: number, max: number) =>
-    `${message}，${seconds} 后重试（第 ${attempt}/${max} 次）`,
+    `${message} · ${seconds} 后重试（第 ${attempt}/${max} 次）`,
 
   queuedStatus: (n: number) => `排队 ${n} 条`,
   queuedLive: "已发送，模型将在下一步看到",

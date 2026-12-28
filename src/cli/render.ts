@@ -26,7 +26,9 @@ import type { OutputSink } from "./live.ts"
 import { hangOf, MarkdownStream } from "./markdown.ts"
 import { planChanges, planRows } from "./plan.ts"
 import type { UIEvent } from "../agent/events.ts"
+import { programName } from "../env/program.ts"
 import { t, uiText } from "../i18n/index.ts"
+import { errorKind } from "../llm/errors.ts"
 import { padToWidth, splitAtWidth, stripAnsi, wrapHanging, wrapToWidth } from "./width.ts"
 import { terminalText } from "./terminal-text.ts"
 import type { ReasoningPart, ToolPart } from "../session/schema.ts"
@@ -166,6 +168,9 @@ export class Renderer {
 
       case "error":
         this.line(theme.red(`  ✗ ${event.error.message}`))
+        if (errorKind(event.error) === "authentication_failed") this.line(theme.dim(`    ${this.speakers
+          ? uiText("The provider refused the key. Change it in /settings → Providers & keys.", "厂商拒绝了这个密钥，可在 /settings → 厂商与密钥 中修改。", "プロバイダーがキーを拒否しました。/settings → 接続とキー で変更できます。")
+          : uiText(`The provider refused the key. Change it with ${programName()} auth login.`, `厂商拒绝了这个密钥，可用 ${programName()} auth login 修改。`, `プロバイダーがキーを拒否しました。${programName()} auth login で変更できます。`)}`))
         break
 
       case "message.start":
@@ -315,12 +320,12 @@ export class Renderer {
   // ───────────────────────────────────────────── status line
 
   private stepLine(tokens: Tokens, finishReason: string): void {
-    if (this.speakers && (finishReason === "stop" || finishReason === "tool-calls")) return
+    // A reply that hit the output limit has a line of its own, about what happens next
+    if (this.speakers && ["stop", "tool-calls", "length"].includes(finishReason)) return
     const ms = this.stepStarted > 0 ? Date.now() - this.stepStarted : 0
     const bits = [
-      `${compact(tokens.input)} in`,
-      `${compact(tokens.output)} out`,
-      tokens.cache.read > 0 ? `${compact(tokens.cache.read)} cached` : "",
+      t.ctxSpentShort(compact(tokens.input), compact(tokens.output)),
+      tokens.cache.read > 0 ? uiText(`${compact(tokens.cache.read)} cached`, `缓存 ${compact(tokens.cache.read)}`, `キャッシュ ${compact(tokens.cache.read)}`) : "",
       ms > 0 ? duration(ms) : "",
       finishReason !== "stop" && finishReason !== "tool-calls" ? finishReason : "",
     ].filter(Boolean)
@@ -482,7 +487,8 @@ export function commandLines(text: string, width: number, first: boolean): strin
   const out: string[] = []
   for (const row of rows) {
     if (blank(row)) { out.push(""); continue }
-    for (const piece of wrapToWidth(indent > 0 ? splitAtWidth(row, indent)[1] : row, Math.max(1, width - 4))) {
+    const own = " ".repeat(/^ */.exec(stripAnsi(row))![0].length - indent)
+    for (const piece of wrapHanging(indent > 0 ? splitAtWidth(row, indent)[1] : row, Math.max(1, width - 4), own)) {
       out.push((first ? theme.muted(`  ${COMMAND_ELBOW} `) : "    ") + piece)
       first = false
     }

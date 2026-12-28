@@ -248,7 +248,9 @@ export function explain(error: Error): Error {
   if (kind === "endpoint_unreachable") return new EndpointUnreachableError(urlOf(error), error)
   if (status === undefined && kind === "server_error") {
     const at = place(urlOf(error) ?? "")
-    return new LLMError(uiText(`The connection broke off. ${at}`, `连接中断。${at}`, `接続が切れました。${at}`).trim(), kind, error)
+    return new LLMError(at
+      ? uiText(`The connection to ${at} broke off`, `与 ${at} 的连接中断`, `${at} との接続が切れました`)
+      : uiText("The connection broke off", "连接中断", "接続が切れました"), kind, error)
   }
   const sentence = said(error)
   return sentence === undefined || sentence === error.message ? error : new LLMError(sentence, kind, error)

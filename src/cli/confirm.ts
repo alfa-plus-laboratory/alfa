@@ -35,7 +35,7 @@ import type { LiveCursor } from "./live.ts"
 import { terminalText } from "./terminal-text.ts"
 import { approvalReason, findings, operationName } from "./reasons.ts"
 import { t, uiText } from "../i18n/index.ts"
-import { joinToWidth, wrapToWidth } from "./width.ts"
+import { joinToWidth, wrapHanging, wrapToWidth } from "./width.ts"
 import { truncate } from "../util/format.ts"
 import { theme } from "./theme.ts"
 
@@ -219,21 +219,24 @@ async function confirmCard(request: PromptRequest, deps: ConfirmDeps): Promise<A
       const header = "  " + theme.yellow(theme.bold(label("⚠ Approve", "⚠ 需要确认", "⚠ 承認が必要")) + ` · ${operationName(request.permission)}${job ? ` · ${terminalText(job)}` : ""}`)
       const metadata = request.metadata ?? {}
       const command = typeof metadata["command"] === "string" ? metadata["command"] : request.patterns.join("\n")
-      const workdir = metadata["workdir"] ?? metadata["workdirLabel"]
+      const workdir = metadata["workdirLabel"]
       // Only what was found about this operation has the warning colour
       const reason = (request.reasons?.length ? theme.yellow : theme.muted)(approvalReason(request))
-      const body = expanded ? requestLines(request) : [
-        ...command.split("\n").map(line => theme.bold(line)),
-        ...(typeof workdir === "string" ? [theme.muted(label("in ", "目录 ", "場所 ") + workdir)] : []),
-        reason,
+      const inner = Math.max(1, width - 4)
+      // The header above has what the first of requestLines says. Commands are cut by column,
+      // so that every character of them is there
+      const body = expanded ? requestLines(request).slice(1).flatMap(line => wrapToWidth(terminalText(line), inner)) : [
+        ...command.split("\n").flatMap(line => wrapToWidth(terminalText(theme.bold(line)), inner)),
+        ...(typeof workdir === "string" ? wrapToWidth(terminalText(theme.muted(label("in ", "目录 ", "場所 ") + workdir)), inner) : []),
+        ...wrapHanging(terminalText(reason), inner),
       ]
-      const wrapped = body.flatMap(line => wrapToWidth(terminalText(line), Math.max(1, width - 4)).map(piece => "    " + piece))
+      const wrapped = body.map(piece => "    " + piece)
       const rows = choices.flatMap((choice, index) => {
         const active = !editing && index === cursor
         const lead = `  ${active ? theme.accent("❯") : " "} ${index + 1}. `
         // Reject is labelled with esc, not n: the key an IME can't swallow (see optionsLine)
         const text = (active ? theme.accent(choice.label) : choice.label) + theme.muted(` (${choice.decision === "reject" ? "esc" : choice.key})`)
-        return wrapToWidth(text, Math.max(1, width - 7)).map((piece, at) => (at === 0 ? lead : "       ") + piece)
+        return wrapHanging(text, Math.max(1, width - 8)).map((piece, at) => (at === 0 ? lead : "       ") + piece)
       })
       // An empty draft box only said "Draft preserved" about nothing; it shows when there
       // is a draft to keep or the user has switched to it
@@ -243,7 +246,7 @@ async function confirmCard(request: PromptRequest, deps: ConfirmDeps): Promise<A
         : [
           label("⏎ select", "⏎ 选择", "⏎ 選択"), label("↑↓ move", "↑↓ 移动", "↑↓ 移動"),
           `d ${expanded ? label("summary", "收起", "要約") : label("details", "详情", "詳細")}`,
-          ...(editor ? [label("Tab draft", "Tab 草稿", "Tab 下書き")] : []),
+          ...(editor && !editor.empty ? [label("Tab draft", "Tab 草稿", "Tab 下書き")] : []),
           label("esc reject", "esc 拒绝", "esc 拒否"),
         ]
       const hint = [

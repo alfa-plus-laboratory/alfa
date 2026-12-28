@@ -22,6 +22,7 @@ import type { PromptRequest } from "../src/permission/gate.ts"
 import type { Key } from "../src/cli/keys.ts"
 import { displayWidth, stripAnsi } from "../src/cli/width.ts"
 import type { ToolPart } from "../src/session/schema.ts"
+import { LLMError } from "../src/llm/errors.ts"
 import type { UIEvent } from "../src/agent/events.ts"
 import { terminalText } from "../src/cli/terminal-text.ts"
 import { isLiveCommand } from "../src/cli/slash.ts"
@@ -399,6 +400,12 @@ describe("Renderer", () => {
       { type: "tool.state", part },
     ])
     expect(text.split("● bash").length - 1).toBe(1)
+  })
+
+  test("a refused key comes with the way to change it", () => {
+    const refused = new LLMError("Incorrect API key provided", "authentication_failed")
+    expect(render([{ type: "error", error: refused }])).toMatch(/✗ Incorrect API key provided\n.*auth login/)
+    expect(render([{ type: "error", error: new Error("bad") }])).toBe("  ✗ bad\n")
   })
 
   test("pending is not drawn — the arguments aren't complete, drawing it would only flicker", () => {

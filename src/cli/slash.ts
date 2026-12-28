@@ -205,11 +205,9 @@ export async function slashCommand(
       } else if (name === "/agents" && id && action === "suspend") {
         deps.reply(await deps.suspendAgent(id))
       } else if (id) deps.reply(await deps.jobOutput(id, action === "kill"))
-      else deps.reply((name === "/agents" ? deps.agents() : deps.jobs()).map(j => `${j.id} · ${j.status}${j.setup?.model ? ` · ${j.setup.model}` : ""} · ${j.command}`).join("\n") || uiText(
-        "No background tasks. Use /jobs <id> or /agents <id> for output; append kill to stop.",
-        "暂无后台任务。使用 /jobs <id> 或 /agents <id> 查看输出；末尾加 kill 可停止。",
-        "バックグラウンドタスクはありません。出力は /jobs <id> または /agents <id>、停止は末尾に kill を付けます。",
-      ))
+      else deps.reply((name === "/agents" ? deps.agents() : deps.jobs()).map(j => `${j.id} · ${statusName(j.status)}${j.setup?.model ? ` · ${j.setup.model}` : ""} · ${j.command}`).join("\n") || (name === "/agents"
+        ? uiText("No subagents yet.", "还没有子代理。", "サブエージェントはまだありません。")
+        : uiText("Nothing is running in the background.", "没有在后台运行的命令。", "バックグラウンドで動くコマンドはありません。")))
     } catch (error) { deps.reply(describe(error)) }
     return true
   }
@@ -252,10 +250,11 @@ export async function slashCommand(
           `${g.mode === "read" ? "读取" : "写入"} ${g.directory ? "目录" : "文件"} ${g.path}（${g.persistent ? "长期" : "本次会话"}）`,
           `${g.mode === "read" ? "読み取り" : "書き込み"} ${g.directory ? "ディレクトリ" : "ファイル"} ${g.path}（${g.persistent ? "永続" : "このセッション"}）`,
         )).join("\n")
+        const status = sandboxStatus(deps.access), sandbox = status === "off" ? uiText("off", "关", "オフ") : status
         deps.reply(uiText(
-          `Initial root: ${deps.access.root}\nOS sandbox: ${sandboxStatus(deps.access)}\n${grants}\n/access add read|write session|persistent /absolute/directory\n/access revoke /absolute/path|all`,
-          `初始根目录：${deps.access.root}\n系统沙盒：${sandboxStatus(deps.access)}\n${grants}\n/access add read|write session|persistent /absolute/directory\n/access revoke /absolute/path|all`,
-          `初期ルート：${deps.access.root}\nOS サンドボックス：${sandboxStatus(deps.access)}\n${grants}\n/access add read|write session|persistent /absolute/directory\n/access revoke /absolute/path|all`,
+          `Workspace: ${deps.access.root}\nOS sandbox: ${sandbox}\n${grants}\n/access add read|write session|persistent <folder>\n/access revoke <path>|all`,
+          `工作区：${deps.access.root}\n系统沙盒：${sandbox}\n${grants}\n/access add read|write session|persistent <目录>\n/access revoke <路径>|all`,
+          `ワークスペース：${deps.access.root}\nOS サンドボックス：${sandbox}\n${grants}\n/access add read|write session|persistent <フォルダー>\n/access revoke <パス>|all`,
         ))
       }
     } catch (error) { deps.reply(describe(error)) }
@@ -1172,6 +1171,12 @@ async function compactCommand(arg: string, deps: InteractiveDeps): Promise<void>
  * user has is "but I definitely wrote one". The error must say which file and what's
  * wrong.
  */
+const statusName = (status: "queued" | "running" | "exited") => ({
+  queued: uiText("waiting", "排队中", "待機中"), running: uiText("running", "运行中", "実行中"), exited: uiText("finished", "已结束", "終了"),
+})[status]
+
+const originName = (origin: string) => origin === "project" ? uiText("from this project", "此项目", "このプロジェクト") : uiText("yours", "个人", "個人")
+
 function skillsCommand(deps: InteractiveDeps): void {
   const set = deps.skillSet()
   const lines: string[] = []
@@ -1180,8 +1185,12 @@ function skillsCommand(deps: InteractiveDeps): void {
     lines.push(theme.dim(`  ${t.skillsEmpty}`))
   } else {
     lines.push(theme.dim(`  ${t.skillsCount(set.skills.length)}`))
+    // What alfa brings along is about alfa, and its descriptions are written for the model
+    const own = set.skills.filter((one) => one.origin === "builtin")
+    if (own.length > 0) lines.push(`  ${uiText("part of alfa: ", "alfa 自带：", "alfa に付属：")}${theme.dim(own.map((one) => one.name).join(", "))}`)
     for (const one of set.skills) {
-      lines.push(`  ${theme.bold(one.name)} ${theme.dim(one.origin)}`)
+      if (one.origin === "builtin") continue
+      lines.push(`  ${theme.bold(one.name)} ${theme.dim(originName(one.origin))}`)
       lines.push(`      ${theme.dim(one.description)}`)
     }
   }
@@ -1277,7 +1286,7 @@ async function mcpCommand(arg: string, deps: InteractiveDeps): Promise<void> {
           : one.state === "needs-approval"
             ? theme.yellow("●")
             : theme.dim("○")
-    const head = `  ${mark} ${theme.bold(one.name)} ${theme.dim(one.origin)}`
+    const head = `  ${mark} ${theme.bold(one.name)} ${theme.dim(originName(one.origin))}`
     const unknown = one.unknownTools ? `\n      ${theme.yellow(t.mcpUnknownTools(terminalText(one.unknownTools.join(", "))))}` : ""
     if (one.state === "ready") return `${head}  ${theme.dim(t.mcpTools(one.tools))}${unknown}`
     if (one.state === "failed") return `${head}\n      ${theme.red(terminalText(one.why ?? "failed"))}${one.tools > 0 ? `\n      ${theme.dim(t.mcpAgain)}` : ""}`

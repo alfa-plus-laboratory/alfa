@@ -62,9 +62,9 @@ export async function repairInvalidProviderType(error: InvalidProviderTypeError)
     keyboard.onHangup = () => { region.close(); keyboard.close(); process.exit(130) }
     form = terminalForm(keyboard, region)
     form.say(uiText(
-      `Configuration error:\n${error.message}\n\nOpening Settings → Providers so you can choose the protocol.`,
-      `配置有误：\n${error.message}\n\n正在打开“设置 → 厂商与凭据”，请选择正确协议。`,
-      `設定エラー:\n${error.message}\n\n設定 → 接続と認証情報を開きます。正しいプロトコルを選んでください。`,
+      `Configuration error:\n${error.message}\n\nChoose the protocol of this provider.`,
+      `配置有误：\n${error.message}\n\n请为这个厂商选择协议。`,
+      `設定エラー:\n${error.message}\n\nこのプロバイダーのプロトコルを選んでください。`,
     ))
     const type = await choose(form, uiText(
       `Protocol for ${error.providerID}`,

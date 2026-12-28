@@ -4,6 +4,8 @@
  */
 import { test, expect } from "bun:test"
 import { settings, type SettingsHost, type SettingsState } from "../src/cli/settings.ts"
+import type { Choice } from "../src/cli/form.ts"
+import { setInterfaceLanguage } from "../src/i18n/index.ts"
 import { InputCancelled } from "../src/cli/secret-input.ts"
 
 const state = (): SettingsState => ({ sandbox: true, limit: { context: 128000, output: 8192 }, model: "local/test", classifier: undefined, classifierOff: false, permission: "default", trust: "trusted", interface: "zh", reply: "auto", check: true, thinking: false, agentflow: 4, autoCompact: true, theme: "terminal", toolOutput: "compact", animation: "on", reasoning: "preview" })
@@ -15,10 +17,29 @@ test("opening or cancelling settings triggers no check, compaction or toggle cha
   const commands: string[] = []
   await settings({ ask: async () => { throw new Error("must not ask for a typed command") }, say() {}, choose: async (_title, items) => {
     expect(items.find(item => item.value === "model")?.current).toBe("local/test")
-    expect(items.find(item => item.value === "interface")?.current).toBe("zh")
+    expect(items.find(item => item.value === "interface")?.current).toBe("中文")
     throw new InputCancelled()
   } }, host(commands))
   expect(commands).toEqual([])
+})
+
+test("the list says what a setting is, in the user's language, not how it is stored", async () => {
+  const shown = async (patch: Partial<SettingsState>) => {
+    let rows: Choice[] = []
+    await settings({ ask: async () => "", say() {}, choose: async (_title, items) => { rows = items; return "back" } }, host([], { ...state(), ...patch }))
+    return Object.fromEntries(rows.map((row) => [row.value, row.current]))
+  }
+  try {
+    for (const language of ["zh", "ja"] as const) {
+      setInterfaceLanguage(language)
+      const rows = await shown({ thinking: undefined, trust: "checking" })
+      for (const key of ["theme", "toolOutput", "animation", "reasoning", "thinking", "effort", "access", "trust", "interface", "reply", "check", "agentflow"]) {
+        expect(rows[key], key).toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/)
+      }
+      // One setting asked in two places has one name for "not set"
+      expect(rows["effort"]).toBe(rows["thinking"]!)
+    }
+  } finally { setInterfaceLanguage("en") }
 })
 
 test("cancelling a submenu returns to settings, and after a change the state is re-read and settings stay usable", async () => {

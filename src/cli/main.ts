@@ -79,6 +79,7 @@ import { Activity, turnReceipt } from "./activity.ts"
 import { footerLines } from "./footer.ts"
 import { pinnedRows } from "./pinned.ts"
 import { Tips } from "./tips.ts"
+import { displayWidth, padToWidth } from "./width.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { brandMark, clearInteractiveViewport } from "./brand.ts"
 import { setColorEnabled, theme, setTheme, currentTheme, type ThemeName } from "./theme.ts"
@@ -944,7 +945,8 @@ function noticeUpdate(deps: InteractiveDeps): void {
 
 function banner(deps: InteractiveDeps): void {
   const { renderer } = deps
-  const label = (text: string) => theme.dim(`  ${text.padEnd(6)} `)
+  const column = Math.max(...[t.bannerModel, t.bannerWindow, t.bannerCwd, t.bannerRoot, t.bannerRules].map(displayWidth))
+  const label = (text: string) => theme.dim(`  ${padToWidth(text, column)} `)
   const warn = (line: string) => renderer.line(theme.yellow(`  ${line}`))
   const danger = (line: string) => renderer.line(theme.red(`  ${line}`))
   renderer.line(theme.bold(`alfa ${VERSION}`))
@@ -955,8 +957,8 @@ function banner(deps: InteractiveDeps): void {
   renderer.line(
     label(t.bannerWindow) + theme.dim(t.bannerWindowValue(windowSize(snapshot.limit), compactNumber(snapshot.budget))),
   )
-  renderer.line(label(t.bannerCwd) + theme.dim(deps.cwd))
-  if (deps.root !== deps.cwd) renderer.line(label(t.bannerRoot) + theme.dim(deps.root))
+  renderer.line(label(t.bannerCwd) + theme.dim(homePath(deps.cwd)))
+  if (deps.root !== deps.cwd) renderer.line(label(t.bannerRoot) + theme.dim(homePath(deps.root)))
   renderer.line(label(t.bannerRules) + rulesLine(deps))
   // Falling back to PowerShell / cmd is an **invisible input**: it decides what syntax the
   // model should write and whether every command gets asked about separately, and if not a

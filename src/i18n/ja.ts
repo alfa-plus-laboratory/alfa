@@ -17,7 +17,7 @@ export const ja: Catalog = {
   interrupted: "中断しました",
   stepLimit: "ステップ上限に達して停止しました",
   retrying: (message: string, seconds: string, attempt: number, max: number) =>
-    `${message} —— ${seconds}後に再試行（${attempt}/${max} 回目）`,
+    `${message} · ${seconds} 後に再試行（${attempt}/${max} 回目）`,
 
   queuedStatus: (n: number) => `待機 ${n} 件`,
   queuedLive: "送信済み。次のステップでモデルに渡ります",

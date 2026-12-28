@@ -66,9 +66,9 @@ alfa --continue
 alfa --resume
 ```
 
-First launch guides you through a provider template or custom API, protocol, base URL, hidden credential, model discovery or manual model ID, and an actual connection test. Choose **switch** for this session or **default** for future sessions. Failed tests and cancellation do not save a partial configuration.
+First launch guides you through a provider template or custom API, protocol, address, hidden key, a model from the provider's list or by its ID, and an actual connection test. The model becomes the default. Esc goes back to the first step; nothing is saved before the test succeeds.
 
-Use `/settings` → **Providers & credentials** to add, edit, enable, disable or delete providers and model records, or test a connection. `/model` opens a searchable model picker. Settings show current values; use arrows and Enter to select, type to search, and Esc to go back. `/model provider/model` remains available and remembers the default unless `ALFA_MODEL` overrides it. Discovery is optional: an unsupported `/models`, a network error, or an incomplete list never means “no models”. Servers on this machine or in your own network can do without a key.
+Use `/settings` → **Providers & keys** to add, edit, enable, disable or delete providers and model records, or test a connection. `/model` opens a searchable model picker. Settings show current values; use arrows and Enter to select, type to search, and Esc to go back. `/model provider/model` remains available and remembers the default unless `ALFA_MODEL` overrides it. Discovery is optional: an unsupported `/models`, a network error, or an incomplete list never means “no models”. Servers on this machine or in your own network can do without a key.
 
 Named providers share three protocol adapters: `anthropic`, `openai-responses` (OpenAI-compatible Responses API), and `openai-chat` (OpenAI-compatible Chat Completions). New custom endpoints default to Responses; select Chat Completions explicitly for older gateways without `/responses`. Templates supply defaults, not separate integrations. Custom authentication headers and disabled discovery are supported.
 
