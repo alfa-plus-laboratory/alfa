@@ -65,19 +65,59 @@ test("★ a call written as text, and nothing else, runs like any other", async 
   expect(JSON.stringify(server.requests[1].messages.at(-1))).toContain("hello")
 }, 20_000)
 
-test.each([["-p", "SIGTERM", 143], ["-p", "SIGINT", 130], ["piped", "SIGTERM", 143], ["piped", "SIGINT", 130]] as const)("★ %s: %s takes the background jobs down with it", async (mode, signal, code) => {
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true } catch { return false } }
+const gone = async (pid: number): Promise<boolean> => { for (let i = 0; i < 120 && alive(pid); i++) await Bun.sleep(25); return !alive(pid) }
+/** A model that starts a job and then says nothing for a while. Waits until both are so and returns the job's pid */
+const withJob = (): (() => Promise<number>) => {
   let held = false
   setup(body => {
     if (body.messages.some((message: any) => message.role === "tool")) { held = true; return { delayMs: 15_000, text: "done" } }
     return { tools: [{ name: "bash", args: { command: "echo $$ > pid; exec sleep 300", description: "wait", background: true } }] }
   })
+  const file = join(space.root, "pid")
+  return async () => {
+    for (let i = 0; i < 400 && !(held && existsSync(file)); i++) await Bun.sleep(25)
+    const pid = Number(readFileSync(file, "utf8"))
+    expect(alive(pid)).toBe(true)
+    return pid
+  }
+}
+
+test.each([["-p", "SIGTERM", 143], ["-p", "SIGINT", 130], ["-p", "SIGHUP", 129], ["piped", "SIGTERM", 143], ["piped", "SIGINT", 130], ["piped", "SIGHUP", 129]] as const)("★ %s: %s takes the background jobs down with it", async (mode, signal, code) => {
+  const started = withJob()
   const child = mode === "-p" ? space.spawn(["-p", "start it"]) : space.spawn([], { stdin: "start it\n" })
-  const pidFile = join(space.root, "pid")
-  for (let i = 0; i < 400 && !(held && existsSync(pidFile)); i++) await Bun.sleep(25)
-  const pid = Number(readFileSync(pidFile, "utf8"))
-  expect(() => process.kill(pid, 0)).not.toThrow()
+  const pid = await started()
   child.kill(signal)
   expect(await child.exited).toBe(code)
-  for (let i = 0; i < 40; i++) { try { process.kill(pid, 0) } catch { break } await Bun.sleep(25) }
-  expect(() => process.kill(pid, 0)).toThrow()
+  expect(await gone(pid)).toBe(true)
+}, 20_000)
+
+test.skipIf(process.platform === "win32")("★ closing the terminal window takes them down as well", async () => {
+  const started = withJob()
+  let screen = ""
+  const terminal = new (Bun as any).Terminal({ cols: 100, rows: 30, data: (_: unknown, bytes: Uint8Array) => { screen += new TextDecoder().decode(bytes) } })
+  const child = space.terminal(terminal)
+  // Typed before the input box is there, the line is lost
+  for (let i = 0; i < 250 && !screen.includes("stub/m"); i++) await Bun.sleep(40)
+  await Bun.sleep(300)
+  terminal.write("start it")
+  await Bun.sleep(100)
+  terminal.write("\r")
+  const pid = await started()
+  terminal.close()
+  await child.exited
+  expect(await gone(pid)).toBe(true)
+}, 30_000)
+
+// A handler would undo it: nohup works by ignoring the signal
+test.skipIf(process.platform === "win32")("a run under nohup stays when the terminal goes", async () => {
+  const started = withJob()
+  const child = space.spawn(["-p", "start it"], { under: ["nohup"] })
+  const pid = await started()
+  child.kill("SIGHUP")
+  await Bun.sleep(500)
+  expect([child.exitCode, alive(pid)]).toEqual([null, true])
+  child.kill("SIGTERM")
+  expect(await child.exited).toBe(143)
+  expect(await gone(pid)).toBe(true)
 }, 20_000)

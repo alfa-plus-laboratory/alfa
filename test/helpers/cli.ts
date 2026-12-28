@@ -64,7 +64,8 @@ export interface Workspace {
   dir: string
   /** sessions.db of the runs in this workspace */
   database: string
-  spawn(args: string[], options?: { stdin?: string; env?: Record<string, string>; keepOpen?: boolean }): Bun.Subprocess<"pipe", "pipe", "pipe">
+  /** @param options.under a program to start it with, such as nohup */
+  spawn(args: string[], options?: { stdin?: string; env?: Record<string, string>; keepOpen?: boolean; under?: string[] }): Bun.Subprocess<"pipe", "pipe", "pipe">
   /** The interactive CLI on a pseudo terminal (Bun.Terminal) */
   terminal(terminal: unknown): Bun.Subprocess
   run(args: string[], options?: { stdin?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<{ exit: number; stdout: string; stderr: string }>
@@ -89,7 +90,7 @@ export function workspace(server: { url: string }, config: Record<string, unknow
   }
   const command = [process.execPath, resolve(import.meta.dir, "../../src/cli/main.ts"), "-c", root, "--no-color"]
   const spawn: Workspace["spawn"] = (args, options = {}) => {
-    const child = Bun.spawn([...command, ...args], { env: environment(options.env), stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+    const child = Bun.spawn([...(options.under ?? []), ...command, ...args], { env: environment(options.env), stdin: "pipe", stdout: "pipe", stderr: "pipe" })
     if (options.stdin !== undefined) child.stdin.write(options.stdin)
     if (!options.keepOpen) child.stdin.end()
     return child
