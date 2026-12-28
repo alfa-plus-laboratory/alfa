@@ -22,7 +22,7 @@ import { Store, type SessionRow } from "../session/store.ts"
 import { redact, registerSecret } from "../util/redact.ts"
 import { dataDir } from "../util/xdg.ts"
 import { agentTaskID, sessionUUID, wireUsage } from "./stream-json.ts"
-import { agentCalls, agentPages, databasePath, readPage, transcriptPath } from "./transcript.ts"
+import { agentCalls, agentPages, databasePath, readImage, readPage, transcriptPath } from "./transcript.ts"
 
 /** What a list says about a session a program ran, in the word such programs look for */
 const DRIVEN = "agentplus"
@@ -31,6 +31,8 @@ const PROTOCOL = 1
 const TYPES: readonly ProviderType[] = ["openai-chat", "openai-responses", "anthropic"]
 const DEFAULT_OUTPUT = 8_192
 const PROBE_LOOK_MS = 2_000
+/** Characters of base64. More than this and hosts refuse the answer */
+const MAX_IMAGE = 11 * 1024 * 1024
 
 type Args = Record<string, unknown>
 const asArgs = (value: unknown): Args => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Args : {}
@@ -52,7 +54,7 @@ const said = (error: unknown): string =>
 const OPS: Record<string, Op> = {
   probe: (_args, version) => probe(version),
   discover, configure,
-  list_sessions: listSessions, read_transcript: readTranscript, delete_session: deleteSession, rename_session: renameSession, usage_scan: usageScan,
+  list_sessions: listSessions, read_transcript: readTranscript, transcript_image: transcriptImage, delete_session: deleteSession, rename_session: renameSession, usage_scan: usageScan,
 }
 
 /** @returns the exit code */
@@ -306,6 +308,16 @@ function readTranscript(args: Args): unknown {
     })
     return { ...page, ...agent, ...(args["subagents"] === true && !agent ? { subagents: agentPages(store, id, page, options) } : {}) }
   }) ?? (() => { throw new OpError("not_found", "no such session") })()
+}
+
+/** The fields of a `ref` in, one image out */
+function transcriptImage(args: Args): unknown {
+  const image = withStore(undefined, (store) => {
+    const id = findSession(store, String(args["session_id"] ?? "")), row = store.sessionRows().find((one) => one.id === id)
+    return id === undefined || !row ? undefined : readImage(store, id, String(args["uuid"] ?? ""), Number(args["k"]), { cwd: row.directory, cacheInInput: cacheAccounting() })
+  })
+  if (!image) throw new OpError("not_found", "no such image")
+  return image.b64.length > MAX_IMAGE ? { kind: "too_large" } : { kind: "image", ...image }
 }
 
 function deleteSession(args: Args): unknown {

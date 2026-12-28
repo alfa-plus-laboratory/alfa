@@ -52,13 +52,7 @@ export function readPage(store: Store, sessionID: string, options: TranscriptOpt
   const ids = store.messageIDs(sessionID)
   const end = Math.max(0, Math.min(ids.length, options.before ?? ids.length))
   const limit = Math.min(MAX_BYTES, Math.max(1, options.maxBytes ?? DEFAULT_BYTES))
-  // Jobs are named in the results of calls that may stand on an earlier page
-  const jobs = new Map<string, string>()
-  const naming: ToolNaming = {
-    cwd: options.cwd,
-    taskID: (job) => jobs.get(job) ?? jobs.set(job, findJob(store, sessionID, job)).get(job),
-    command: (part) => ({ id: commandTaskID(part.id), file: outputFile(part) }),
-  }
+  const naming = namingOf(store, sessionID, options.cwd)
   const pages: Line[][] = []
   let start = end, size = 0
   // One message is always read, however large: a page without any would be read for ever
@@ -66,7 +60,7 @@ export function readPage(store: Store, sessionID: string, options: TranscriptOpt
     const id = ids[--start]!, info = store.getMessage(id)
     // The brief of a subagent is in the call that sent it
     if (!info || (options.agent && start === 0)) continue
-    const lines = messageLines({ info, parts: store.listParts(id) }, { naming, cacheInInput: options.cacheInInput }).map(shorten)
+    const lines = messageLines({ info, parts: store.listParts(id) }, { naming, cacheInInput: options.cacheInInput }).map((line) => shorten(line, sessionUUID(sessionID)))
       .filter((line) => !options.agent || line.type === "user" || line.type === "assistant")
       .map((line) => options.agent ? { ...line, ...options.agent } : line)
     const bytes = lines.reduce((sum, line) => sum + JSON.stringify(line).length, 0)
@@ -78,6 +72,16 @@ export function readPage(store: Store, sessionID: string, options: TranscriptOpt
     pages.push(lines)
   }
   return { records: pages.toReversed().flat(), start, size: ids.length, has_more: start > 0 }
+}
+
+function namingOf(store: Store, sessionID: string, cwd: string): ToolNaming {
+  // Jobs are named in the results of calls that may stand on an earlier page
+  const jobs = new Map<string, string>()
+  return {
+    cwd,
+    taskID: (job) => jobs.get(job) ?? jobs.set(job, findJob(store, sessionID, job)).get(job),
+    command: (part) => ({ id: commandTaskID(part.id), file: outputFile(part) }),
+  }
 }
 
 /** The subagents whose calls are on a page, each with its newest steps */
@@ -126,30 +130,56 @@ function findJob(store: Store, sessionID: string, job: string): string {
 }
 
 /** Long texts are for reading, not for keeping: a page has to stay a page */
-function shorten(line: Line): Line {
+function shorten(line: Line, session: string): Line {
   const message = line["message"] as { content?: unknown } | undefined
   if (!message || !Array.isArray(message.content)) {
     return typeof message?.content === "string" ? { ...line, message: { ...message, content: cut(message.content, MAX_TEXT) } } : line
   }
-  return { ...line, message: { ...message, content: message.content.map(shortBlock) } }
+  let k = 0
+  const image = (block: unknown) => ({ type: "image", omitted: true, ...(picture(block) ? { ref: { s: session, u: line["uuid"], k: k++ } } : {}) })
+  return { ...line, message: { ...message, content: message.content.map((block) => shortBlock(block, image)) } }
 }
 
-function shortBlock(raw: unknown): unknown {
+function shortBlock(raw: unknown, image: (block: unknown) => unknown): unknown {
   const block = raw as Record<string, unknown>
   switch (block["type"]) {
     case "text": return { ...block, text: cut(String(block["text"]), MAX_TEXT) }
     case "thinking": return { ...block, thinking: cut(String(block["thinking"]), MAX_THINKING) }
-    case "image": return { type: "image", omitted: true }
+    case "image": return image(block)
     case "tool_use": return { ...block, input: cutStrings(block["input"]) }
     case "tool_result": {
       const { content } = block
       return { ...block, content: typeof content === "string" ? cut(content, MAX_RESULT) : Array.isArray(content) ? content.map((one) => {
         const { type, text } = one as { type?: string; text?: string }
-        return type === "text" ? { type, text: cut(text ?? "", MAX_RESULT) } : { type: "image", omitted: true }
+        return type === "text" ? { type, text: cut(text ?? "", MAX_RESULT) } : image(one)
       }) : content }
     }
     default: return block
   }
+}
+
+/** What a page leaves out of an image, if it is one that a host can draw */
+function picture(block: unknown): { mime: string; b64: string } | undefined {
+  const { type, source } = block as { type?: unknown; source?: { type?: unknown; media_type?: unknown; data?: unknown } }
+  const mime = String(source?.media_type)
+  return type === "image" && source?.type === "base64" && /^image\/(?:png|jpeg|gif|webp)$/.test(mime) ? { mime, b64: String(source.data) } : undefined
+}
+
+/**
+ * The image a `ref` on a page stands for: number `k` of those in one record, in the order
+ * they stand there. undefined = the session has no such record or image.
+ */
+export function readImage(store: Store, sessionID: string, uuid: string, k: number, options: Pick<TranscriptOptions, "cwd" | "cacheInInput">): { mime: string; b64: string } | undefined {
+  const naming = namingOf(store, sessionID, options.cwd)
+  for (const id of store.messageIDs(sessionID).toReversed()) {
+    const info = store.getMessage(id)
+    const line = info && messageLines({ info, parts: store.listParts(id) }, { naming, cacheInInput: options.cacheInInput }).find((one) => one["uuid"] === uuid)
+    if (!line) continue
+    const content = (line["message"] as { content?: unknown } | undefined)?.content
+    const blocks = (Array.isArray(content) ? content : []).flatMap((block) => block.type === "tool_result" && Array.isArray(block.content) ? block.content : [block])
+    return blocks.flatMap((block) => picture(block) ?? [])[k]
+  }
+  return undefined
 }
 
 function cutStrings(value: unknown): unknown {

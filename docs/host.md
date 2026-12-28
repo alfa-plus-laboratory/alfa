@@ -49,7 +49,7 @@ When stdin closes, the running turn is finished and the process ends. SIGTERM st
 - `result`, once per turn, however it ended: `success` (`is_error` tells a failed one), `error_during_execution` after an interrupt, `error_max_turns`.
 - `control_request` with `can_use_tool`: may this call run? Questions to the user come as the tool `AskUserQuestion`, a finished plan as `ExitPlanMode`. `control_cancel_request` withdraws one. `mcp_message` calls a tool the host offered in `initialize`.
 - `command_lifecycle`: a message was `queued`, `started`, `completed` or `cancelled`.
-- `system/task_started`, `task_progress`, `task_notification`, `background_tasks_changed`: subagents and commands in the background. A process with tasks in that list is still working, also between two turns.
+- `system/task_started`, `task_progress`, `task_notification`, `background_tasks_changed`: subagents and commands in the background. A process with tasks in that list is still working, also between two turns: the report of a subagent, or the end of a command in the background, starts a turn that no message asked for.
 - `system/status`, `compact_boundary`, `api_retry`.
 - `system/partial`: what is being written right now, at most twice a second. `phase` is `prefill` (the server reads the prompt: `processed`, `total`, `cached`), `text` or `tool` (`tool_name`, `target`). For display only; the finished block replaces it.
 
@@ -74,6 +74,7 @@ Arguments as JSON on stdin, one line `{"ok":true,"data":…}` or `{"ok":false,"e
 | `configure` | `provider`, `model`, `context`, `max_output`, `vision` | store a provider and make its model the default |
 | `list_sessions` | `limit`, `include` | newest first, without subagents |
 | `read_transcript` | `path`, `before`, `max_bytes`, `subagents` | a page of a session, the last one without `before` |
+| `transcript_image` | `session_id`, `uuid`, `k` | an image that a page left out: the fields `s`, `u` and `k` of its `ref`. `{"kind":"image","mime","b64"}`, or `too_large` |
 | `rename_session`, `delete_session` | `session_id`, `title` | an open session is not deleted |
 | `usage_scan` | `budget_ms` | tokens per session, hour and model |
 

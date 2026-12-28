@@ -243,6 +243,30 @@ test("tools of the host run over the same pipes", async () => {
   await d.end()
 })
 
+test("★ an image that a page of the history leaves out can be had by its reference", async () => {
+  const { bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "mcp__desk__shot", args: {} }] } : { text: "seen" }, AUTO)
+  const d = drive(bench), [mine, second, shot] = ["iVBORw0KGgoB", "iVBORw0KGgoC", "iVBORw0KGgoD"]
+  const image = (data: string) => ({ type: "image", source: { type: "base64", media_type: "image/png", data } })
+  await d.control({
+    subtype: "initialize", sdkMcpServers: ["desk"],
+    sdkMcpServerManifests: { desk: { toolsListResult: { tools: [{ name: "shot", inputSchema: { type: "object", properties: {} } }] } } },
+  })
+  d.user([image(mine!), image(second!), { type: "text", text: "compare these with the screen" }])
+  const call = await d.wait((line) => line["request"]?.subtype === "mcp_message")
+  d.send({ type: "control_response", response: { subtype: "success", request_id: call["request_id"], response: { mcp_response: { jsonrpc: "2.0", id: call["request"].message.id, result: { content: [{ type: "text", text: "the screen" }, { type: "image", data: shot, mimeType: "image/png" }] } } } } })
+  await d.result()
+  await d.end()
+  const [row] = (await hostOp(bench, "list_sessions", {})).data
+  const { data } = await hostOp(bench, "read_transcript", { path: row.path }), page = JSON.stringify(data)
+  for (const each of [mine, second, shot]) expect(page).not.toContain(each)
+  const refs = [...page.matchAll(/\{"type":"image","omitted":true,"ref":(\{[^}]*\})\}/g)].map((hit) => JSON.parse(hit[1]!))
+  expect(refs.map(({ s, k }) => [s, k])).toEqual([[row.session_id, 0], [row.session_id, 1], [row.session_id, 0]])
+  for (const [i, { s, u, k }] of refs.entries()) {
+    expect((await hostOp(bench, "transcript_image", { session_id: s, uuid: u, k })).data).toEqual({ kind: "image", mime: "image/png", b64: [mine, second, shot][i] })
+  }
+  expect((await hostOp(bench, "transcript_image", { session_id: refs[0].s, uuid: refs[0].u, k: 2 })).error).toBe("not_found: no such image")
+})
+
 test("the rest of a long result of the host is in a file", async () => {
   const { server, bench } = scripted((_body, turn) => turn === 0 ? { tools: [{ name: "mcp__desk__dump", args: {} }] } : { text: "ok" }, AUTO)
   const d = drive(bench)
