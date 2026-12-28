@@ -172,7 +172,7 @@ try:
     send('add\r');wait_for('type to search')
     for text,needle in [('custom','Connection name'),('local2','API protocol'),('openai-chat','API address'),(base,'need a key?'),('none','Model ID'),('mock','Context window in tokens'),('','Is this right?'),('test','use it in this session')]:
         send(text+'\r');wait_for(needle)
-    send('switch\r');wait_for('Active model: local2/mock')
+    send('switch\r');wait_for('Active model: local2/mock');time.sleep(0.6)
     send('\x1b');time.sleep(0.2)
     # The next steps run commands. Where the kernel sandbox can't start (Ubuntu restricts user
     # namespaces) alfa rightly refuses to, so they run without it everywhere.
