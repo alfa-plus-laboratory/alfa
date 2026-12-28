@@ -29,6 +29,7 @@ import { tmpdir } from "node:os"
 import { configDir, dataDir } from "../util/xdg.ts"
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, renameSync, statSync } from "node:fs"
 import { dirname, resolve, join } from "node:path"
+import { atPrompt } from "../env/reader.ts"
 import { canonicalPath, within } from "../fs/guard.ts"
 import { ensureDirSync } from "../fs/dir.ts"
 import { PermissionDeniedError } from "../tool/types.ts"
@@ -98,7 +99,7 @@ export class AccessManager {
   private check(path: string, mode: Grant["mode"]): void {
     if (this.unrestricted) return
     if (within(path, canonicalPath(configDir())) || (within(path, canonicalPath(dataDir())) && !within(path, canonicalPath(join(dataDir(), "tool-output"))))) {
-      throw new PermissionDeniedError(`path.${mode}`, path, `Permission denied: ${path} holds alfa's own settings, keys or sessions, and tools may not touch it. The user changes settings with /settings.`)
+      throw new PermissionDeniedError(`path.${mode}`, path, `Permission denied: ${path} holds alfa's own settings, keys or sessions, and tools may not touch it. Only the user changes settings${atPrompt(", with /settings", "")}.`)
     }
     if (mode === "write" && ["/", "/etc", "/System", "/usr", "/bin", "/sbin", "/Library"].some(p => p === "/" ? path === p : within(path, canonicalPath(p)))) {
       throw new PermissionDeniedError("path.write", path, `Permission denied: ${path} is a system path, and the file tools do not write there. If the user wants the change, show them the command to run themselves.`)

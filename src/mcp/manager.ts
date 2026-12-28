@@ -22,6 +22,7 @@ import { McpClient, RpcError } from "./client.ts"
 import { ConnectionLostError, RpcTimeoutError } from "./protocol.ts"
 import { openTransport, type Transport } from "./transport.ts"
 import type { McpServerEntry } from "./config.ts"
+import { atPrompt } from "../env/reader.ts"
 import type { ToolDef } from "../tool/types.ts"
 import { logger } from "../util/log.ts"
 import { redact } from "../util/redact.ts"
@@ -398,12 +399,12 @@ export class McpManager {
 
     const wait = slot.retryAt - Date.now()
     if (wait > PATIENCE_MS) {
-      throw new Error(`The MCP server "${entry.name}" is not running, after ${slot.failures} attempts. The next one is in ${Math.ceil(wait / 1_000)} s. Work without it, or tell the user: /mcp shows why.`)
+      throw new Error(`The MCP server "${entry.name}" is not running, after ${slot.failures} attempts. The next one is in ${Math.ceil(wait / 1_000)} s. Work without it, or tell the user${atPrompt(": /mcp shows why", "")}.`)
     }
     if (wait > 0) await unlessAborted(new Promise((resolve) => setTimeout(resolve, wait)), signal)
     await unlessAborted(this.connect(slot), signal)
     // connect() leaves its outcome in the slot, which the type checker can't see
-    if ((slot.state as McpState) !== "ready" || !slot.client) throw new Error(`The MCP server "${entry.name}" could not be connected again. /mcp shows the user why.`)
+    if ((slot.state as McpState) !== "ready" || !slot.client) throw new Error(`The MCP server "${entry.name}" could not be connected again.${atPrompt(" /mcp shows the user why.", "")}`)
     return slot.client
   }
 }

@@ -7,7 +7,8 @@
  */
 import { ContextMeter, contextReport, type ContextReport } from "../agent/context.ts"
 import { WARN_AT } from "../agent/tokens.ts"
-import { t } from "../i18n/index.ts"
+import { atPrompt } from "../env/reader.ts"
+import { t, uiText } from "../i18n/index.ts"
 import type { ModelInfo } from "../llm/types.ts"
 import { skillCatalogue, type SkillSet } from "../prompt/skills.ts"
 import type { MessageWithParts } from "../session/schema.ts"
@@ -75,7 +76,8 @@ export function createGauge({ info, history, system, tools, skills, notice }: {
     // The reminder fires only once, and as a receipt rather than a popup: it's about
     // something **not broken yet**, and interrupting what the user is doing would be out
     // of proportion
-    const line = t.ctxNearlyFull(Math.round(ratio * 100))
+    const percent = Math.round(ratio * 100)
+    const line = atPrompt(t.ctxNearlyFull(percent), uiText(`context ${percent}% full`, `上下文已使用 ${percent}%`, `コンテキストは ${percent}% です`))
     notice({ tone: "warn", mark: "⌁", text: line })
   }
 

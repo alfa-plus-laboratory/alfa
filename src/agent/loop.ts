@@ -24,6 +24,7 @@
  * ── Why the exit test ignores finishReason ──
  * See needsAnotherRound(). This is the easiest place in this file to get wrong.
  */
+import { atPrompt } from "../env/reader.ts"
 import { uiText } from "../i18n/index.ts"
 import {
   ContextOverflowError,
@@ -803,10 +804,18 @@ function toError(value: unknown): Error {
 
 /** Context overflow, and the user wants to make room themselves: a line they can act on */
 function describe(error: Error): Error {
-  const hint = new ContextOverflowError(
-    `Context window exceeded. Run /compact to fold this session into a summary and keep going, ` +
-      `or /clear to start fresh. (${error.message})`,
-  )
+  const hint = new ContextOverflowError(atPrompt(
+    uiText(
+      "The context window is full. Fold this session into a summary with /compact, or begin a new one with /clear.",
+      "上下文窗口已满。可用 /compact 把本会话折叠成摘要，或用 /clear 开始新会话。",
+      "コンテキストウィンドウがいっぱいです。/compact でこのセッションを要約するか、/clear で新しいセッションを始めてください。",
+    ),
+    uiText(
+      "The context window is full. Compact this session, or start a new one.",
+      "上下文窗口已满。请压缩本会话，或开始新会话。",
+      "コンテキストウィンドウがいっぱいです。このセッションを圧縮するか、新しいセッションを始めてください。",
+    ),
+  ) + ` (${error.message})`)
   hint.cause = error
   return hint
 }
@@ -818,9 +827,9 @@ function tooSmall(promptTokens: number, context: number): Error {
     ? [`The request needs about ${n} tokens, but this server gives ${context}.`, `该请求约需 ${n} tokens，但此服务器只提供 ${context}。`, `このリクエストには約 ${n} トークンが必要ですが、このサーバーの上限は ${context} です。`]
     : [`This server refuses the request of about ${n} tokens as too long.`, `该请求约 ${n} tokens，服务器认为过长并拒绝了它。`, `約 ${n} トークンのリクエストは長すぎるとして、サーバーに拒否されました。`]
   return new ContextOverflowError(uiText(
-    `${en} Start the server with a larger context, or use /clear to begin a new session.`,
-    `${zh}请用更大的上下文启动服务器，或用 /clear 开始新会话。`,
-    `${ja}より大きなコンテキストでサーバーを起動するか、/clear で新しいセッションを始めてください。`,
+    `${en} Start the server with a larger context, or ${atPrompt("use /clear to begin a new session", "start a new session")}.`,
+    `${zh}请用更大的上下文启动服务器，或${atPrompt("用 /clear ", "")}开始新会话。`,
+    `${ja}より大きなコンテキストでサーバーを起動するか、${atPrompt("/clear で", "")}新しいセッションを始めてください。`,
   ))
 }
 

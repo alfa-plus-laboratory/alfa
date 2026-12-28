@@ -23,6 +23,7 @@ import { loadAuth } from "../config/auth.ts"
 import { type Config, InvalidProviderTypeError, loadConfig } from "../config/config.ts"
 import { hangupIgnored } from "../env/hangup.ts"
 import { programName } from "../env/program.ts"
+import { setReader } from "../env/reader.ts"
 import { findWorkspaceRoot } from "../fs/workspace.ts"
 import { forgetMachineModels, readEndpoint } from "../host/endpoint.ts"
 import { inputLines, pipedText } from "../host/input.ts"
@@ -89,6 +90,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const lines = driven || flags["endpoint-stdin"] === true ? inputLines(process.stdin, () => { process.stderr.write("A line on stdin was too long and was ignored.\n") }) : undefined
   /** One prompt, whichever way it comes in and whatever form the answer has */
   const oneShot = !driven && (flags.prompt !== undefined || outputFormat !== "text")
+  setReader(driven || outputFormat !== "text" ? "program" : oneShot ? "shell" : "prompt")
   /**
    * Whether we can ask the user something right now.
    *
