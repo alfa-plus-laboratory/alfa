@@ -9,7 +9,7 @@ alfa -p "Which tests cover the parser?"
 git diff | alfa -p "Review this" --output-format json
 ```
 
-- `text` (default): the answer on stdout and nothing else, written while the model writes it. Tool calls, notes and errors go to stderr, and so does a short remark before a tool call. What was written stays when the run is stopped.
+- `text` (default): the final answer on stdout and nothing else. In a pipe or a file it comes in one piece when the run is over, on a terminal while the model writes it. Tool calls, notes, errors and what the model says before a tool call go to stderr. A run stopped with Ctrl-C or SIGTERM writes the answer as far as it had come.
 - `json`: one line, the `result` line described below.
 - `stream-json`: every step as a line, then the result.
 

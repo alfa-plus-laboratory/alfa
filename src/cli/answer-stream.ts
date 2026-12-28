@@ -1,20 +1,20 @@
 /**
- * What `-p` writes to stdout: the answer, while the model writes it, and nothing else. On a
- * model of one's own a run that shows nothing until its end looks hung for minutes, and
- * stopping it threw away everything it had written.
+ * What `-p` writes to stdout: the answer and nothing else.
  *
- * ★ Whether a text is the answer shows only behind it: "Let me look at the file" is followed
- *   by a tool call and belongs to stderr. So in a pipe a text waits until the run is over, or
- *   until it is longer than what a model says on the way. A terminal is read by a person, who
- *   sees both anyway, and there it goes out at once.
+ * ★ Whether a text is the answer shows only behind it: it may be followed by a tool call, or
+ *   break off and be asked for again. What a pipe has been given can't be taken back, so
+ *   there the text waits until the run is over, however long it is. For a while the first 400
+ *   characters decided, and `x=$(alfa -p …)` got half a lost reply in front of the real one,
+ *   with exit code 0. A terminal is read by a person, who sees everything anyway, and there it
+ *   goes out while the model writes it.
+ *
+ * Stopped by a signal, a pipe gets what is in hand: a slow model may have written for minutes.
  */
 import type { UIEvent } from "../agent/events.ts"
 import type { TextPart } from "../session/schema.ts"
 import { redact } from "../util/redact.ts"
 import { MarkdownStream } from "./markdown.ts"
 
-/** Longer than a remark before a tool call, in characters */
-const REMARK = 400
 /** Up to where nothing that comes later can turn it into a key: keys have no spaces in them */
 const SAFE = /^[\s\S]*(?:\s|[^\x00-\x7f])(?<!\bbearer\s+)/i
 
@@ -69,8 +69,10 @@ export class AnswerStream {
         }
         if (this.over) return true
         if (!this.parts.includes(part)) this.parts.push(part)
-        const rest = this.text().slice(this.sent)
-        if (this.sent > 0 || this.options.terminal || rest.length > REMARK) this.send(event.type === "part.end" ? rest : SAFE.exec(rest)?.[0] ?? "")
+        if (this.options.terminal) {
+          const rest = this.text().slice(this.sent)
+          this.send(event.type === "part.end" ? rest : SAFE.exec(rest)?.[0] ?? "")
+        }
         return true
       }
       default:
@@ -90,7 +92,7 @@ export class AnswerStream {
     return this.parts.map((part) => part.text).join("")
   }
 
-  /** Something else follows, so this wasn't the answer. What is out already stays */
+  /** Something else follows, so this wasn't the answer */
   private settle(): void {
     const text = this.text()
     if (this.sent > 0) this.send(text.slice(this.sent))

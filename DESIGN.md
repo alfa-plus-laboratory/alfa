@@ -5790,10 +5790,11 @@ permission system and a refusal printed the instructions to the model. Now the m
 is the stored one, `cli/reasons.ts` has the person's version of it, and nothing decides by
 reading either back: kinds of errors and a subagent's report are fields.
 
-`-p` in a pipe can't take back what it wrote, and a model often says a line before it calls a
-tool. So the first 400 characters wait: a tool call before that makes them a remark for stderr,
-anything longer is the answer. A long remark therefore lands on stdout. The other choice was to
-hold everything to the end, which loses all of it when the run is stopped.
+`-p` in a pipe can't take back what it wrote, and whether a text is the answer shows only behind
+it. So a pipe gets the answer in one piece when the run is over. First only 400 characters
+waited, and a script got a long remark, a reply that had broken off or a tool call written as
+text in front of the answer, with exit code 0. Holding it all loses nothing when the run is
+stopped: a signal handler writes what is in hand. A terminal still shows the text as it comes.
 
 ### Not there yet
 

@@ -5,7 +5,7 @@ import { AnswerStream } from "../src/cli/answer-stream.ts"
 import { setColorEnabled } from "../src/cli/theme.ts"
 import type { TextPart, ToolPart } from "../src/session/schema.ts"
 import { registerSecret } from "../src/util/redact.ts"
-import { stubServer, workspace } from "./helpers/cli.ts"
+import { stubServer, workspace, type StubReply } from "./helpers/cli.ts"
 
 const LONG = "A sentence of the answer, one of many. ".repeat(20)
 
@@ -32,28 +32,28 @@ function bench(options: { terminal?: boolean; markdown?: boolean } = {}) {
 }
 
 describe("in a pipe", () => {
-  test("★ the answer goes out while it is written, once it is longer than a remark", () => {
+  test("★ nothing goes out before the run is over, however long the text", () => {
     const run = bench()
     run.message()
     run.say(LONG)
-    expect(run.out().length).toBeGreaterThan(LONG.length - 60)
-    expect(LONG.startsWith(run.out())).toBe(true)
+    expect(run.out()).toBe("")
     run.answer.end()
     expect(run.out()).toBe(`${LONG.trim()}\n`)
   })
 
   test("what the model says before a tool call goes to stderr, whole, and what it says last to stdout", () => {
-    const run = bench()
-    run.message()
-    run.say("Let me look at the file.")
-    expect(run.out()).toBe("")
-    run.tool()
-    expect(run.aside).toEqual(["Let me look at the file."])
-    run.message()
-    run.say("It is empty.")
-    run.answer.end()
-    expect(run.out()).toBe("It is empty.\n")
-    expect(run.aside).toHaveLength(1)
+    for (const remark of ["Let me look at the file.", LONG.trim()]) {
+      const run = bench()
+      run.message()
+      run.say(remark)
+      run.tool()
+      expect([run.out(), run.aside]).toEqual(["", [remark]])
+      run.message()
+      run.say("It is empty.")
+      run.answer.end()
+      expect(run.out()).toBe("It is empty.\n")
+      expect(run.aside).toHaveLength(1)
+    }
   })
 
   test("only the last answer counts when a report wakes the run again", () => {
@@ -114,28 +114,55 @@ describe("in a terminal", () => {
   })
 })
 
-/** A reply that never ends, a line every few milliseconds */
-function endless(): Response {
+/** A reply in many pieces, a line every few milliseconds. @param end after how many lines, and how */
+function lines(end: { at: number; broken?: boolean } = { at: Infinity }, sent: (line: number) => void = () => {}): Response {
   const encoder = new TextEncoder()
   let line = 0
+  const piece = (choice: object) => encoder.encode(`data: ${JSON.stringify({ id: "s", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: {}, finish_reason: null, ...choice }] })}\n\n`)
   return new Response(new ReadableStream({
     async pull(controller) {
-      await Bun.sleep(5)
-      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ id: "s", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: { content: `line ${line++} of the answer\n` }, finish_reason: null }] })}\n\n`))
+      await Bun.sleep(2)
+      if (line >= end.at) {
+        if (end.broken) return controller.error(new Error("gone"))
+        controller.enqueue(piece({ finish_reason: "stop" }))
+        return controller.close()
+      }
+      controller.enqueue(piece({ delta: { content: `line ${line++} of the answer\n` } }))
+      sent(line)
     },
   }), { headers: { "content-type": "text/event-stream" } })
 }
 
-test("★ stopped in the middle of its answer, a run keeps what it wrote and says so with its exit code", async () => {
-  const server = stubServer(() => endless()), space = workspace(server)
-  try {
-    const child = space.spawn(["-p", "go"]), stderr = new Response(child.stderr).text()
-    let out = ""
-    for await (const chunk of child.stdout as unknown as AsyncIterable<Uint8Array>) {
-      if (out === "") child.kill("SIGINT")
-      out += new TextDecoder().decode(chunk)
+test("★ in a pipe a script gets the final answer alone, whatever long text came before it", async () => {
+  const remark = "I will look at every file of the project first. ".repeat(60)
+  const cases: Record<string, (turn: number) => StubReply | Response> = {
+    "a connection that broke off": (turn) => turn === 0 ? lines({ at: 60, broken: true }) : { text: "FINAL ANSWER" },
+    "a tool call behind it": (turn) => turn === 0 ? { text: remark, tools: [{ name: "glob", args: { pattern: "*" } }] } : { text: "FINAL ANSWER" },
+    "a call written as text": (turn) => turn === 0 ? { text: `${remark}<tool_call>\n{"name":"glob","arguments":{"pattern":"*"}}\n</tool_call>` } : { text: "FINAL ANSWER" },
+  }
+  await Promise.all(Object.entries(cases).map(async ([name, reply]) => {
+    let turn = 0
+    const server = stubServer((body) => body.tools?.length ? reply(turn++) : { text: "title" }), space = workspace(server)
+    try {
+      const { exit, stdout } = await space.run(["-p", "go"])
+      expect({ name, exit, stdout, requests: turn }).toEqual({ name, exit: 0, stdout: "FINAL ANSWER\n", requests: 2 })
+    } finally {
+      space.remove()
+      await server.stop()
     }
+  }))
+}, 30_000)
+
+test("★ stopped in the middle of its answer, a run keeps what it wrote and says so with its exit code", async () => {
+  let reached = (): void => {}
+  const written = new Promise<void>((resolve) => { reached = resolve })
+  const server = stubServer(() => lines(undefined, (line) => { if (line === 40) reached() })), space = workspace(server)
+  try {
+    const child = space.spawn(["-p", "go"]), stderr = new Response(child.stderr).text(), stdout = new Response(child.stdout).text()
+    await written
+    child.kill("SIGINT")
     expect(await child.exited).toBe(130)
+    const out = await stdout
     expect(out).toStartWith("line 0 of the answer\nline 1 of the answer\n")
     expect(out).toEndWith("\n")
     expect(await stderr).toContain("interrupted")
@@ -145,13 +172,11 @@ test("★ stopped in the middle of its answer, a run keeps what it wrote and say
   }
 }, 30_000)
 
-test("a reader that has seen enough ends the run", async () => {
-  const server = stubServer(() => endless()), space = workspace(server)
+test("a reader that is gone when the answer comes shows in the exit code", async () => {
+  const server = stubServer(() => lines({ at: 200 })), space = workspace(server)
   try {
     const child = space.spawn(["-p", "go"])
-    const reader = (child.stdout as ReadableStream<Uint8Array>).getReader()
-    await reader.read()
-    await reader.cancel()
+    await (child.stdout as ReadableStream<Uint8Array>).cancel()
     expect(await child.exited).toBe(141)
   } finally {
     space.remove()
