@@ -15,7 +15,7 @@ import { scan } from "../src/tool/bash/scan.ts"
 import type { AskDecision, AskInput } from "../src/tool/types.ts"
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "alfa-dev-"))), ROOT = join(dir, "project")
-for (const path of [".env", "package.json", "src/a.ts", "src/b.ts", "script.sh", "script.py", ".venv/bin/activate", ".venv/bin/pytest", "gradlew", "frontend/package.json", "../other/Makefile"]) {
+for (const path of [".env", ".husky/pre-commit", "package.json", "src/a.ts", "src/b.ts", "script.sh", "script.py", ".venv/bin/activate", ".venv/bin/pytest", "gradlew", "frontend/package.json", "../other/Makefile"]) {
   mkdirSync(dirname(join(ROOT, path)), { recursive: true })
   writeFileSync(join(ROOT, path), "")
 }
@@ -62,7 +62,7 @@ const ONCE: Record<string, string> = {
   // Everything else as it stands there
   ...Object.fromEntries([
     "pnpm build", "npx vitest run src/a.test.ts", "npx tsc --noEmit", "tsc --noEmit", ".venv/bin/pytest -q", "uv run pytest", "python3 script.py arg", "ruff check . --fix", "go build ./...", "./gradlew test", "mvn test", "docker build -t x .", "docker-compose up -d", "bash script.sh", "python3 -c 'print(1)'", "node -e 'console.log(1)'",
-    "sed -i s/a/b/g src/a.ts", "make", "mise exec -- npm test", "npx cross-env NODE_ENV=test jest", "git fetch origin", "sudo ls", "ssh host uptime", "npm install", "npm ci", "pip install -r requirements.txt", "curl -s http://localhost:3000/health", "env A=1 npm test", "go install ./cmd/x", "/opt/tool x", "npm run deploy", "make release", "tar czf a.tgz src", "rm src/a.ts", "rm -rf node_modules", "git branch -D x", "NODE_OPTIONS=--inspect npm test",
+    "sed -i s/a/b/g src/a.ts", "make", "mise exec -- npm test", "npx cross-env NODE_ENV=test jest", "git fetch origin", "sudo ls", "ssh host uptime", "npm install", "npm ci", "pip install -r requirements.txt", "curl -s http://localhost:3000/health", "env A=1 npm test", "go install ./cmd/x", "/opt/tool x", "npm run deploy", "npm run buildAndDeploy", "npm run prod:Release", "make release", "make Publish", "tar czf a.tgz src", "rm src/a.ts", "rm -rf node_modules", "git branch -D x", "NODE_OPTIONS=--inspect npm test",
     // An option that makes it other work
     "npm test --script-shell=./x", "cargo test --config ./x.toml", "pytest -c other.ini", "git commit -F notes.txt", "make test deploy", "make test SHELL=./x", "npm test -- ../other", "pytest --pastebin=all", "python -m pytest /tmp/test_x.py",
   ].map((command) => [command, command])),
@@ -74,6 +74,8 @@ const ONCE: Record<string, string> = {
 const EACH_TIME = [
   "git push", "git push --force", "git reset --hard", "git clean -fd", "git checkout -- .", "git stash clear", "npm publish", "cargo publish", "gem push x", "docker push x", "terraform apply", "terraform destroy", "kubectl delete pod x", "helm upgrade x y",
   "npm test && git push", "sudo git push", "npm test > out.txt", "npm test $(date)", "((i++)); npm test", "CI=1 npm publish", "timeout 5 git reset --hard", "find . -name '*.o' -delete", "gh release create v1", "go test -exec ./x ./...", "git fetch --upload-pack=./x origin", "cat .env", "cd ../other && make test", "ls-files *",
+  // They open the file in ways that no list knows, or hand it on
+  "git add .env", "cd frontend && git add ../.env", "node script.js .env", "npx prettier --write .husky/pre-commit",
 ]
 
 describe("a day of commands", () => {
@@ -141,14 +143,15 @@ describe("a day of commands", () => {
   test("★ of the commands that may come with other words, no option that runs a program or reaches elsewhere is covered", async () => {
     for (const [approved, later] of Object.entries({
       "npm run build": ["npm run build --script-shell=./x", "npm run build --prefix ../other", "npm run build -- --out ../x"], "npm test": ["npm test --node-options='-r ./x'", "npm test -w other"], "make build": ["make build SHELL=./x", "make build -f x.mk", "make build --eval='x'", "make build \"deploy\""],
-      "go test ./...": ["go test -toolexec ./x ./...", "go test -exec=./x ./...", "go test -vettool=./x ./...", "go test -C ../x ./..."], "cargo build": ["cargo build --config 'build.rustc-wrapper=\"./x\"'", "cargo build --manifest-path ../x/Cargo.toml"], "pytest": ["pytest -p x", "pytest -c x.ini", "pytest ../other", "pytest --pastebin=all"], "git commit -m x": ["git commit -F notes.txt", "git commit --template=x"],
+      "go test ./...": ["go test -toolexec ./x ./...", "go test -exec=./x ./...", "go test -vettool=./x ./...", "go test -C ../x ./..."], "cargo build": ["cargo build --config 'build.rustc-wrapper=\"./x\"'", "cargo build --manifest-path ../x/Cargo.toml"], "pytest": ["pytest -p x", "pytest -c x.ini", "pytest ../other", "pytest --pastebin=all"], "git commit -m x": ["git commit -F notes.txt", "git commit --template=x", "git commit -m two -- ../other/Makefile", `git commit -m "" ${dir}/other/Makefile`, "git commit -mfoom ../other/Makefile"],
+      "git add src/a.ts": ["git add ../other/Makefile", `git add ${dir}/other/Makefile`, `git add ${ROOT}/../other`, "git add ~/x"],
     })) expect([approved, (await askedAfter(approved, later)).filter(([, asked]) => !asked)]).toEqual([approved, []])
   })
 
   test("★ and it goes on covering the same work with other names and ordinary options", async () => {
     for (const [approved, later] of Object.entries({
-      "git add -A": ["git add src/a.ts", "git add -u"], "git commit -m x": ["git commit -am \"fix: delete the 'old' push\"", "git commit --amend --no-edit", "git commit -m 'docs: /etc and ../x'"], "npm run build": ["npm run build -- --mode production"], "npm test": ["CI=1 npm test 2>&1 | tail -5", "cd frontend && npm test"],
-      "go test ./...": ["go test -run TestX -v -count=1 ./pkg", "go test -cover ./..."], "cargo test": ["cargo test -p x -- --nocapture"], "make test": ["make test -j8", "make test -s -k"], "pytest": ["pytest -k delete tests/test_delete.py", "pytest -x -vv --tb=short", "pytest --cov=src"],
+      "git add -A": ["git add src/a.ts", "git add -u"], "git commit -m x": ["git commit -am \"fix: delete the 'old' push\"", "git commit --amend --no-edit", "git commit -m 'docs: /etc and ../x'", "git commit -am /etc", "git commit --message=../x src/a.ts"], "npm run build": ["npm run build -- --mode production"], "npm test": ["CI=1 npm test 2>&1 | tail -5", "cd frontend && npm test", `npm test -- ${ROOT}/src/a.test.ts`],
+      "go test ./...": ["go test -run TestX -v -count=1 ./pkg", "go test -cover ./..."], "cargo test": ["cargo test -p x -- --nocapture"], "make test": ["make test -j8", "make test -s -k"], "pytest": ["pytest -k delete tests/test_delete.py", "pytest -x -vv --tb=short", "pytest --cov=src", `pytest ${ROOT}/tests/test_a.py -q`],
     })) expect([approved, (await askedAfter(approved, later)).filter(([, asked]) => asked)]).toEqual([approved, []])
   })
 

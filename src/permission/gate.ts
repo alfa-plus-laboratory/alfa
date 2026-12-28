@@ -356,7 +356,7 @@ export class PermissionGate {
   private undecided(view: ShellView): CommandView[] {
     const approved = new Set(this.listApproved().flatMap((rule) => (rule.permission === "bash" ? [rule.pattern] : [])))
     // `npm test` was approved for this project, and elsewhere it is another program
-    const isKnown = (each: CommandView) => !each.away && (approved.has(view.text.trim()) || isCovered(each.command, approved))
+    const isKnown = (each: CommandView) => !each.away && (approved.has(view.text.trim()) || isCovered(each.command, approved, this.root))
     return view.commands.filter((each) => !this.runs(each.harmless) && !isKnown(each))
   }
 
@@ -376,7 +376,7 @@ export class PermissionGate {
     if (permission !== "bash") return [...new Set(patterns.flatMap((pattern, at) => (this.isDelicate(permission, pattern) ? [pattern] : at > 0 || permission === "read" ? [] : [narrowAlways(permission, pattern)])))]
     const view = this.view(input), left = view ? this.undecided(view) : []
     if (!view?.posix || view.scan.forceAsk || left.length === 0 || left.some((each) => each.away) || this.touchesGuarded(view)) return undefined
-    return alwaysRules(view, left)
+    return alwaysRules(view, left, this.root)
   }
 
   private isApproved(permission: string, pattern: string): boolean {

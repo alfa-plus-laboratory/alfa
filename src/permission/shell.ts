@@ -34,6 +34,8 @@ export interface CommandView {
   command: ShellCommand
   /** It needs no review of its own, see quiet.ts */
   harmless: Harmless | undefined
+  /** Where it runs, as far as that can be told */
+  dir: string
   /** It runs outside the workspace, or nobody can tell where. An approval given here doesn't count for that */
   away: boolean
   runs: Run[]
@@ -99,7 +101,7 @@ export function commandsOf(line: ScanResult, workdir: string, root: string, dept
     const run: Run = { stages: all, unknown: command.words.length > 0 && last.length > 0 && name === undefined, ...filesOf(command, last, dir) }
     const inside = depth < MAX_DEPTH ? shellTexts(last).flatMap((text) => commandsOf(scan(text), dir, root, depth + 1)) : []
     if (name === "cd" || name === "pushd" || name === "popd") dirs.set(command.shell, changed(last, dir) ?? join(root, SOMEWHERE))
-    return { command, harmless: undefined, away: dir.startsWith(join(root, SOMEWHERE)) || !within(canonicalPath(dir), home), runs: [run, ...inside.flatMap((each) => each.runs)] }
+    return { command, harmless: undefined, dir, away: dir.startsWith(join(root, SOMEWHERE)) || !within(canonicalPath(dir), home), runs: [run, ...inside.flatMap((each) => each.runs)] }
   })
 }
 

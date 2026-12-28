@@ -9,37 +9,44 @@
  *   `docker build *` each had an option in them that ran something else. When in doubt leave it
  *   out: that costs one more question.
  */
+import { existsSync } from "node:fs"
+import { resolve } from "node:path"
 import type { ShellCommand, Word } from "../tool/bash/parse.ts"
 import { isPlain, plainCommand } from "../tool/bash/scan.ts"
 import { ofCommand } from "./auto/floors.ts"
+import { isGuarded } from "./auto/protected.ts"
 import type { CommandView, ShellView } from "./shell.ts"
 
 /** Somewhere else the same words are about other files */
 const ELSEWHERE = /(?:^|[ =])(?:~|\/|(?:[^ ]*\/)?\.\.(?:\/| |$))/
-const has = (option: RegExp) => (rest: string): boolean => option.test(rest) || ELSEWHERE.test(rest)
+const NEVER = /(?!)/
 
-/** The first words → do the others make it another command? */
-const PREFIXES: ReadonlyArray<readonly [RegExp, (rest: string) => boolean]> = [
+/** The first words, what behind them makes it another command, and what there is a text and no path */
+const PREFIXES: ReadonlyArray<readonly [front: RegExp, other: RegExp, text?: RegExp]> = [
   // Behind `--` stands what the project's own script gets, in front of it are options of npm itself
-  [/^(?:npm|pnpm|yarn|bun) (?:test|run (?!\S*(?:deploy|publish|release))[\w:.-]+)(?= |$)/, (rest) => / -/.test(rest.split(/ --(?= |$)/)[0]!) || ELSEWHERE.test(rest)],
-  [/^(?:python3? -m )?pytest(?= |$)/, has(/ -(?:[a-zA-Z]*[cop]|-(?:pyargs|override-ini|config-file|import-mode|rootdir|basetemp|pastebin))/)],
-  [/^go test(?= |$)/, has(/ --?(?:exec|toolexec|vettool|ldflags|overlay|modfile|C|o)\b/)],
-  [/^cargo (?:test|build|check|clippy)(?= |$)/, has(/ (?:-[CZ]|--(?:config|fix|manifest-path|target-dir|artifact-dir|out-dir))/)],
-  [/^git add(?= |$)/, () => false],
+  [/^(?:npm|pnpm|yarn|bun) (?:test|run [\w:.-]+)(?= |$)/, /^(?:(?! --(?: |$)).)* -(?!-(?: |$))/],
+  [/^(?:python3? -m )?pytest(?= |$)/, / -(?:[a-zA-Z]*[cop]|-(?:pyargs|override-ini|config-file|import-mode|rootdir|basetemp|pastebin))/],
+  [/^go test(?= |$)/, / --?(?:exec|toolexec|vettool|ldflags|overlay|modfile|C|o)\b/],
+  [/^cargo (?:test|build|check|clippy)(?= |$)/, / (?:-[CZ]|--(?:config|fix|manifest-path|target-dir|artifact-dir|out-dir))/],
+  [/^git add(?= |$)/, NEVER],
   // From a file
-  [/^git commit(?= |$)/, (rest) => / (?:-[a-zA-Z]*[Ft]|--(?:fil|te|pathspec-from))/.test(rest)],
+  [/^git commit(?= |$)/, / (?:-[a-zA-Z]*[Ft]|--(?:fil|te|pathspec-from))/, / (?:-[aeinopqsvz]*m ?|--message[ =])\S*/g],
   // Another word is another target, and `SHELL=./x` another program
-  [/^make (?!\S*(?:deploy|publish|release))[\w.-]+(?= |$)/, has(/ (?!-(?:[Bks]+|j\d*|O)(?: |$))/)],
+  [/^make [\w.-]+(?= |$)/, / (?!-(?:[Bks]+|j\d*|O)(?: |$))/],
 ]
+const frontOf = (pattern: RegExp, text: string): string | undefined => {
+  const front = pattern.exec(text)?.[0]
+  return front === undefined || /deploy|publish|release/i.test(front) ? undefined : front
+}
 
 /** The rule for a command that is one of those. `CI=1 timeout 60 npm test` is an `npm test` */
-function prefixOf(command: ShellCommand): string | undefined {
+function prefixOf(command: ShellCommand, root: string): string | undefined {
   const { assignments, words } = plainCommand(command)
   if (assignments.length > 0 || !words.every(isPlain)) return undefined
-  const text = words.map((word) => word.text.replaceAll(/\s/g, "_")).join(" ")
-  for (const [pattern, isOther] of PREFIXES) {
-    const front = pattern.exec(text)?.[0]
-    if (front !== undefined) return isOther(text.slice(front.length)) ? undefined : `${front} *`
+  const oneWord = (text: string) => text.replaceAll(/\s/g, "_"), line = words.map((word) => oneWord(word.text)).join(" ")
+  for (const [pattern, other, text = NEVER] of PREFIXES) {
+    const front = frontOf(pattern, line), rest = line.slice(front?.length)
+    if (front !== undefined) return other.test(rest) || ELSEWHERE.test(rest.replace(text, "").replaceAll(` ${oneWord(root)}/`, " ")) ? undefined : `${front} *`
   }
   return undefined
 }
@@ -48,14 +55,14 @@ function prefixOf(command: ShellCommand): string | undefined {
 const exact = (text: string): string | undefined => (text.endsWith(" *") ? undefined : text)
 
 /** The rule for one command of a line. undefined = only the whole line says what it does: something in it shows when it runs, or it reads what the one in front of it writes */
-function ruleOf(command: ShellCommand): string | undefined {
+function ruleOf(command: ShellCommand, root: string): string | undefined {
   const words = [...command.assignments, ...command.words]
-  return prefixOf(command) ?? (command.piped || !words.every((word) => word.literal) ? undefined : exact(words.map((word) => word.raw).join(" ")))
+  return prefixOf(command, root) ?? (command.piped || !words.every((word) => word.literal) ? undefined : exact(words.map((word) => word.raw).join(" ")))
 }
 
 /** Was one of these rules stored for it? */
-export function isCovered(command: ShellCommand, rules: ReadonlySet<string>): boolean {
-  const rule = ruleOf(command)
+export function isCovered(command: ShellCommand, rules: ReadonlySet<string>, root: string): boolean {
+  const rule = ruleOf(command, root)
   return rule !== undefined && rules.has(rule)
 }
 
@@ -66,18 +73,22 @@ const isGrave = (words: readonly Word[]): boolean => {
   return harm + reach > 0 || DEPLOYS.test(words.map((word) => word.text).join(" "))
 }
 
+/** `git add .env` is no yes to `git add *`, nor to the same with whatever is in there next time */
+const namesGuarded = ({ command, dir }: CommandView, root: string): boolean =>
+  command.words.some((word) => { const path = resolve(dir, word.text); return isPlain(word) && existsSync(path) && isGuarded(path, root) })
+
 /**
  * The rules that an always for these commands of a line stores, every one of them. undefined =
  * there is none to offer: the next time is another decision for what publishes, throws work away
- * or changes what others use.
+ * or changes what others use, and for a file with secrets or one that other programs trust.
  */
-export function alwaysRules(line: ShellView, commands: readonly CommandView[]): string[] | undefined {
-  if (commands.some(({ runs }) => runs.some((run) => run.stages.some(isGrave)))) return undefined
-  const rules = new Set(commands.map((each) => ruleOf(each.command)))
+export function alwaysRules(line: ShellView, commands: readonly CommandView[], root: string): string[] | undefined {
+  if (commands.some((each) => each.runs.some((run) => run.stages.some(isGrave)) || namesGuarded(each, root))) return undefined
+  const rules = new Set(commands.map((each) => ruleOf(each.command, root)))
   if (!rules.has(undefined)) return [...rules] as string[]
   const whole = exact(line.text.trim())
   return whole === undefined ? undefined : [whole]
 }
 
 /** Was it stored by an older version, and covers more than an always does now? */
-export const tooWide = (rule: string): boolean => rule.endsWith(" *") && !PREFIXES.some(([pattern]) => pattern.exec(rule)?.[0] === rule.slice(0, -2))
+export const tooWide = (rule: string): boolean => rule.endsWith(" *") && !PREFIXES.some(([pattern]) => frontOf(pattern, rule) === rule.slice(0, -2))
