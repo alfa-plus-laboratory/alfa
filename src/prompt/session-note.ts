@@ -44,19 +44,20 @@ const PLAIN_MODES: ReadonlySet<PermissionMode> = new Set(["default", "acceptEdit
 function modeLine(state: SessionState): string {
   const alone = state.unattended === true || state.subagent === true
   const irreversible = alone ? "" : " Before a step that cannot be undone and that the user did not plainly ask for, ask the user."
-  const denied = "reading, searching and edits in the workspace run at once. A call that would need the user's approval is denied instead, so plan the work around that."
+  // ★ What runs at once is one ladder, and each mode's line names its own step of it
+  const runs = `reading, searching and commands that only look${state.mode === "acceptEdits" ? ", and edits in the workspace," : ""} run at once.`
+  const denied = `${runs} A call that would need the user's approval is denied instead${state.mode === "acceptEdits" ? "" : ", edits included"}, so plan the work around that.`
   if (state.dontAsk && state.mode === "default") return `Permission mode dontAsk: ${denied}`
   // "The wait is normal" would be wrong where nobody is there to end it
   if (state.unattended && (state.mode === "default" || state.mode === "acceptEdits")) return `Permission mode ${state.mode}: ${denied}`
   if (state.unattended && state.mode === "confirm") return "Permission mode confirm: every tool call needs the user's approval, reads included, and nobody can give it in this run."
-  const asks = "Shell commands, the network and paths outside the workspace may ask the user first. Just make the call: alfa asks for you, and the wait is normal."
+  const asks = `${state.mode === "acceptEdits" ? "Other" : "Edits and other"} commands, the network and paths outside the workspace may ask the user first. Just make the call: alfa asks for you, and the wait is normal.`
   switch (state.mode) {
     case "confirm":
       return "Permission mode confirm: the user approves every tool call, reads included. Make few calls and put what belongs together into one."
     case "default":
-      return `Permission mode default: reading, searching and edits in the workspace run at once. ${asks}`
     case "acceptEdits":
-      return `Permission mode acceptEdits: reading, searching and every edit in the workspace run at once. ${asks}`
+      return `Permission mode ${state.mode}: ${runs} ${asks}`
     case "plan":
       return `Permission mode plan: only calls that change nothing will run, in the shell too. Read, search and think. ${
         alone || !canCall("exit_plan")
@@ -104,6 +105,8 @@ const ENDED: Partial<Record<SessionFact, string>> = {
 
 /** The mode needs no word at the start: templates/local.txt says how to act in these */
 export function isPlain(state: SessionState, profile: ModelProfile): boolean {
+  // Without anybody to approve them, default means no edits at all
+  if (state.mode === "default" && state.unattended) return false
   return profile === "compact" && !state.dontAsk && PLAIN_MODES.has(state.mode) && (state.mode !== "auto" || state.classifier)
 }
 

@@ -21,9 +21,9 @@ function scratch(): string {
 describe("persisting to disk", () => {
   test("what is saved reads back", () => {
     const path = scratch()
-    rememberApprovals("/repo/a", [{ permission: "bash", pattern: "npm run *", action: "allow" }], path)
+    rememberApprovals("/repo/a", [{ permission: "bash", pattern: "npm run build *", action: "allow" }], path)
     const back = loadApprovals("/repo/a", path)
-    expect(back.map((one) => one.pattern)).toEqual(["npm run *"])
+    expect(back.map((one) => one.pattern)).toEqual(["npm run build *"])
     expect(back[0]!.permission).toBe("bash")
   })
 
@@ -54,7 +54,16 @@ describe("persisting to disk", () => {
     const path = scratch()
     const stored = ["FOO=1 *", "python -c *", "git -C *", "FOO=1 npm test *", "npm run build *", "git commit *", "make *", "python -c print(1)"]
     writeFileSync(path, JSON.stringify({ version: 1, workspaces: { "/repo": stored.map((pattern) => ({ permission: "bash", pattern, time: 1 })) } }))
-    expect(loadApprovals("/repo", path).map((one) => one.pattern)).toEqual(["FOO=1 npm test *", "npm run build *", "git commit *", "make *", "python -c print(1)"])
+    expect(loadApprovals("/repo", path).map((one) => one.pattern)).toEqual(["FOO=1 npm test *", "npm run build *", "git commit *", "python -c print(1)"])
+  })
+
+  // What 0.19 stored for `python3 -c …`, `node x.js`, `rm x` and the like
+  test("★ records of 0.19 for a whole interpreter, or for deleting and deploying, are dropped", () => {
+    const path = scratch()
+    const broad = ["python3 *", "node *", "npx *", "perl *", "ruby *", "php *", "bash *", "sh *", "uv *", "sudo *", "make *", "rm *", "git push *", "terraform apply *", "kubectl delete *", "npm publish *", "docker *", "docker run *", "deno eval *", "find *", "sed *", "ssh *"]
+    const fine = ["npx tsc *", "python3 script.py *", "npm test *", "git commit *", "cargo test *", "tsc *", "docker build *", "cp *"]
+    writeFileSync(path, JSON.stringify({ version: 1, workspaces: { "/repo": [...broad, ...fine].map((pattern) => ({ permission: "bash", pattern, time: 1 })) } }))
+    expect(loadApprovals("/repo", path).map((one) => one.pattern)).toEqual(fine)
   })
 
   test("★ a hand-edited permission:* is always dropped", () => {
@@ -110,13 +119,13 @@ describe("the gate side", () => {
 
   test("★ only always is persisted, once is not", async () => {
     const once = makeGate("once")
-    await once.gate.ask({ permission: "bash", patterns: ["npm run deploy"] })
+    await once.gate.ask({ permission: "bash", patterns: ["npm run build"] })
     expect(once.saved).toEqual([])
 
     const always = makeGate("always")
-    await always.gate.ask({ permission: "bash", patterns: ["npm run deploy"] })
+    await always.gate.ask({ permission: "bash", patterns: ["npm run build"] })
     // What is saved is the **narrowed** rule, not this command verbatim — see narrowAlways
-    expect(always.saved).toEqual([{ permission: "bash", pattern: "npm run deploy *", action: "allow" }])
+    expect(always.saved).toEqual([{ permission: "bash", pattern: "npm run build *", action: "allow" }])
   })
 
   test("forbidAlways saves nothing at all", async () => {
@@ -127,12 +136,12 @@ describe("the gate side", () => {
 
   test("★ once restored it stops asking — that's the whole point of 'remember'", async () => {
     const first = makeGate("always")
-    await first.gate.ask({ permission: "bash", patterns: ["npm run deploy"] })
+    await first.gate.ask({ permission: "bash", patterns: ["npm run build"] })
 
     // Open a new gate (= one restart) and load back what was saved
     const next = makeGate("reject")
     next.gate.restoreApproved(toRuleset(first.saved.map((r) => ({ ...r, time: 0 }))))
-    await next.gate.ask({ permission: "bash", patterns: ["npm run deploy --force"] })
+    await next.gate.ask({ permission: "bash", patterns: ["npm run build --force"] })
     expect(next.asks()).toBe(0)
   })
 

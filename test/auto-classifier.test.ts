@@ -45,7 +45,7 @@ describe("fast path", () => {
     await gate.ask({ permission: "read", patterns: ["/etc/hosts"] })
     await gate.ask({ permission: "grep", patterns: ["TODO"] })
     await gate.ask({ permission: "edit", patterns: ["src/a.ts"], metadata: { filePath: "/repo/src/a.ts" } })
-    await gate.ask({ permission: "edit", patterns: [".github/workflows/ci.yml"], metadata: { filePath: "/repo/.github/workflows/ci.yml" } })
+    await gate.ask({ permission: "edit", patterns: [".github/labeler.yml"], metadata: { filePath: "/repo/.github/labeler.yml" } })
     for (const command of [
       "ls -la src | head -20", "rg -n TODO src 2>/dev/null", "mkdir -p build && touch build/.keep", "cd src && ls",
       'echo "=== disk ==="; df -h / 2>/dev/null; pmset -g batt', "date +%s", "sort -u names.txt",

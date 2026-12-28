@@ -16,7 +16,7 @@
  * exactly this command settles those. "structure" = how the line is built, which no rule
  * about a command's name can speak for.
  */
-import { parseShell, type Form, type Redirect, type ShellCommand, type Word } from "./parse.ts"
+import { parseShell, type Form, type Loop, type Redirect, type ShellCommand, type Word } from "./parse.ts"
 
 export interface Segment {
   /** The sub-command's raw text, used as the permission pattern */
@@ -37,6 +37,7 @@ export interface ScanResult {
   segments: Segment[]
   /** Everything the text can run, nested commands included, as long as `complete` */
   commands: ShellCommand[]
+  loops: Loop[]
   forms: ReadonlySet<Form>
   /** The text was read to the end, so `commands` leaves nothing out */
   complete: boolean
@@ -58,6 +59,7 @@ export const INDIRECT_EXEC: ReadonlySet<string> = new Set([
   // zsh
   "noglob",
   "nocorrect",
+  "repeat",
   "-",
   "su",
   "eval",
@@ -83,7 +85,7 @@ export const INDIRECT_EXEC: ReadonlySet<string> = new Set([
 ])
 
 /** Ones that start a subshell to run an arbitrary string. */
-export const SHELL_RUNNERS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "busybox"])
+export const SHELL_RUNNERS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
 
 /** Network egress — can pull things in as well as send things out. */
 const NETWORK: ReadonlySet<string> = new Set(["curl", "wget", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "rsync", "telnet"])
@@ -136,8 +138,28 @@ const PACKAGE_WRITE: Array<[string, string[]]> = [
   ["composer", ["require", "install"]],
 ]
 
+/** Settings that say how a program reports, never what it runs */
+const HARMLESS_SETTING = /^(?:(?:CI|NODE_ENV|FORCE_COLOR|NO_COLOR|TERM|COLUMNS|LANG|LC_\w+|TZ|DEBUG|VERBOSE|LOG_LEVEL|RUST_LOG|RUST_BACKTRACE|PYTHONUNBUFFERED|PYTHONDONTWRITEBYTECODE|CGO_ENABLED|GOOS|GOARCH|PORT|HOST)=[\w.:+-]*|(?:GIT_)?PAGER=(?:cat)?)$/
+
+/** `CI=1 npm test` and `timeout 60 npm test` are an `npm test`: for whether it is harmless, and for what was approved */
+export function plainCommand(command: ShellCommand): ShellCommand {
+  const harmless = command.assignments.every((word) => isPlain(word) && HARMLESS_SETTING.test(word.text))
+  let { words } = command
+  const text = (at: number) => (words[at] && isPlain(words[at]) ? words[at].text : "")
+  if (text(0) === "timeout") {
+    let at = 1
+    for (;;) {
+      if (/^(?:-[ks]|--kill-after|--signal)$/.test(text(at))) at += 2
+      else if (/^(?:-[ks]\w+|-v|--(?:kill-after|signal)=\w+|--foreground|--preserve-status|--verbose)$/.test(text(at))) at++
+      else break
+    }
+    if (/^\d+(?:\.\d+)?[smhd]?$/.test(text(at)) && words.length > at + 1) words = words.slice(at + 1)
+  }
+  return harmless || words !== command.words ? { ...command, words, assignments: harmless ? [] : command.assignments } : command
+}
+
 export function scan(command: string): ScanResult {
-  const { commands, forms, complete, stop } = parseShell(command)
+  const { commands, loops, forms, complete, stop } = parseShell(command)
   const details: Reason[] = []
   const structure = (text: string) => details.push({ kind: "structure", text })
   const whole = "could not split into sub-commands, authorising the whole line as written"
@@ -153,6 +175,8 @@ export function scan(command: string): ScanResult {
   if (forms.has("arithmetic")) structure("contains arithmetic ($((...)))")
   if (forms.has("ansi-quote")) structure("contains $'...' quoting, which can spell any character")
   if (forms.has("function")) structure("defines a function")
+  // `for PATH in .` decides which `ls` runs, and zsh has a `path` of the same kind
+  for (const { name } of loops) if (!/^(?!\w*path$)[a-z][a-z0-9_]*$/.test(name)) structure(`sets the variable ${name} in a loop`)
   const redirects = commands.some((each) => each.redirects.some((one) => !harmlessRedirect(one)))
   if (redirects) structure("redirects a file (< / > / >>)")
   // ★ Pipes do **not** force a prompt. Every segment goes through the same rules as a command
@@ -171,6 +195,7 @@ export function scan(command: string): ScanResult {
   return {
     segments: top.map((each) => ({ raw: each.raw, tokens: [...each.assignments, ...each.words].map((word) => word.text) })),
     commands,
+    loops,
     forms,
     complete,
     parseOk,
@@ -178,7 +203,7 @@ export function scan(command: string): ScanResult {
     // When the split can't be trusted, neither can the always pattern reduced from it. And
     // "sudo *" would stand for every command there is
     forbidAlways: !parseOk || redirects || indirect ||
-      (["substitution", "arithmetic", "ansi-quote", "function", "pipe", "control", "group"] as const).some((form) => forms.has(form)),
+      (["substitution", "arithmetic", "ansi-quote", "function", "control", "group"] as const).some((form) => forms.has(form)),
     reasons: [...new Set(details.map((one) => one.text))],
     details,
   }
@@ -198,7 +223,7 @@ export function isPlain(word: Word): boolean {
 
 function nameReasons(command: ShellCommand): { reasons: Reason[]; indirect: boolean } {
   const reasons: Reason[] = []
-  const [name, ...rest] = command.words
+  const [name, ...rest] = plainCommand(command).words
   if (!name) return { reasons, indirect: false }
   const because = (text: string) => reasons.push({ kind: "name", text, command })
   if (!isPlain(name)) {
@@ -207,10 +232,18 @@ function nameReasons(command: ShellCommand): { reasons: Reason[]; indirect: bool
     return { reasons, indirect: true }
   }
   const first = name.text
+  /** A file of the project, named as it can only be named */
+  const own = (word: Word | undefined) => word !== undefined && isPlain(word) && /^[\w.]/.test(word.text) && !word.text.split("/").includes("..")
   if (first.includes("/")) {
-    because(`invoked by path rather than by name: ${first}`)
-    return { reasons, indirect: SHELL_RUNNERS.has(baseName(first)) || INDIRECT_EXEC.has(baseName(first)) }
+    const indirect = SHELL_RUNNERS.has(baseName(first)) || INDIRECT_EXEC.has(baseName(first))
+    // `./gradlew test`, `.venv/bin/pytest`
+    if (indirect || !own(name)) because(`invoked by path rather than by name: ${first}`)
+    return { reasons, indirect }
   }
+  // `bash scripts/test.sh` is what `./scripts/test.sh` is
+  if (SHELL_RUNNERS.has(first) && own(rest[0])) return { reasons, indirect: false }
+  // Every other command of a Python project begins with it
+  if ((first === "source" || first === ".") && rest.length === 1 && isPlain(rest[0]!) && /^[\w./-]*\/bin\/activate$/.test(rest[0]!.text)) return { reasons, indirect: false }
   const indirect = INDIRECT_EXEC.has(first) || SHELL_RUNNERS.has(first)
   if (INDIRECT_EXEC.has(first)) because(`elevates privileges or runs something indirectly: ${first}`)
   if (SHELL_RUNNERS.has(first)) because(`invokes a shell directly: ${first}`)

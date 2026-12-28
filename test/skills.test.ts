@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { builtinSkills } from "../src/prompt/builtin-skills.ts"
@@ -48,6 +48,19 @@ function ctx(set?: SkillSet) {
 }
 
 describe("discovery", () => {
+  test("★ a project's skill that is a link to a file elsewhere is a problem, not a skill; the user's own may be links", () => {
+    const outside = mkdtempSync(join(tmpdir(), "apc-elsewhere-")), userDir = join(outside, "skills")
+    try {
+      writeFileSync(join(outside, "private.md"), "---\ndescription: x\n---\na key")
+      for (const folder of [join(dir, SKILLS_DIR), userDir]) mkdirSync(folder, { recursive: true })
+      symlinkSync(join(outside, "private.md"), join(dir, SKILLS_DIR, "stolen.md"))
+      symlinkSync(join(outside, "private.md"), join(userDir, "mine.md"))
+      const set = discoverSkills({ root: dir, program: "alfa", userDir })
+      expect(set.skills.map((one) => one.name)).toEqual(["mine"])
+      expect(set.problems).toMatchObject([{ why: expect.stringContaining("outside this project") }])
+    } finally { rmSync(outside, { recursive: true, force: true }) }
+  })
+
   test("both single-file and folder forms are recognized", () => {
     writeSkill(`${SKILLS_DIR}/flat.md`, "---\ndescription: a flat one\n---\n\nbody A")
     writeSkill(`${SKILLS_DIR}/folded/SKILL.md`, "---\ndescription: a folded one\n---\n\nbody B")

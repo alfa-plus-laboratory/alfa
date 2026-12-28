@@ -850,12 +850,13 @@ export class Driver {
       throw new PermissionDeniedError(request.permission, target, undefined, { comment })
     }
     const changed = changedInput(call.input, asRecord(response["updatedInput"]))
-    if (changed && part) {
+    if (changed) {
       // The tool holds the input it was called with. Running that one would do what the user
-      // has just corrected, so the model sends the call again, and then it isn't asked about
-      const next = { ...asRecord(input), ...changed }
-      this.allowed.add(`${part.tool} ${JSON.stringify(next)}`)
-      throw denied(request, `Permission denied for this input: the user changed the call. Nothing ran. Send it again with exactly this input: ${JSON.stringify(next)}`)
+      // has just corrected, so the model sends the call again, and then it isn't asked about.
+      // A question from outside any call, about a path, is asked again for the new one
+      const next = part ? { ...asRecord(input), ...changed } : changed
+      if (part) this.allowed.add(`${part.tool} ${JSON.stringify(next)}`)
+      throw denied(request, `Permission denied for this input: the user changed the call. Nothing ran. ${part ? "Send it again with exactly this input" : "Use this instead"}: ${JSON.stringify(next)}`)
     }
     // A mode picked along with a plan holds before the plan is carried out, or the first
     // steps run in the mode from before it
@@ -882,7 +883,7 @@ export class Driver {
         else this.rules.push(...toRules(update["rules"], "allow"))
       } else if (update["type"] === "addDirectories" && request.permission.startsWith("path.")) {
         const paths = Array.isArray(update["directories"]) ? update["directories"] : []
-        if (JSON.stringify(paths) === JSON.stringify(request.patterns)) widen(update["destination"])
+        if (JSON.stringify(paths) === JSON.stringify(request.alwaysPatterns)) widen(update["destination"])
       }
     }
     return decision

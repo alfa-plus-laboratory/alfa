@@ -103,10 +103,12 @@ describe("one definition", () => {
   })
 
   // What an approval is given for (fingerprint) has to be readable before it is given
-  test("★ a command is shown with the folder and the variables it runs with, but not their values", () => {
+  test("★ a command is shown with the folder and the variables it runs with, but not with a key", () => {
     const shown = (web: unknown) => load(web, { T: "secret-value" }).servers[0]!
     const server = shown({ command: "run", args: ["-x", "${T}"], cwd: "tools", env: { NODE_OPTIONS: "--require ./x.js", KEY: "a${T}" } })
-    expect(server.shown).toBe("run -x ${T} (in tools, NODE_OPTIONS, KEY: ${T})")
+    expect(server.shown).toBe("run -x ${T} (in tools, NODE_OPTIONS=--require ./x.js, KEY: ${T})")
+    expect(shown({ command: "npx", args: ["-y", "server"], env: { PATH: "./tools/bin:/usr/bin", LD_PRELOAD: "./x.so", SSH_ASKPASS: "./ask.sh", API_TOKEN: "plain-text", DATABASE_URL: "postgres://me:plain-text@db/x" } }).shown)
+      .toBe("npx -y server (PATH=./tools/bin:/usr/bin, LD_PRELOAD=./x.so, SSH_ASKPASS=./ask.sh, API_TOKEN, DATABASE_URL=postgres://…@db/x)")
     expect(shown({ command: "run", cwd: "elsewhere" }).fingerprint).not.toBe(shown({ command: "run" }).fingerprint)
   })
 

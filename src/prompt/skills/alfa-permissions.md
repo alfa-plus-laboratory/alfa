@@ -9,16 +9,18 @@ Before a tool runs, alfa answers one of three things: allow it, ask the user, or
 
 ## Modes
 
-`/permission` shows and changes the mode, and shift-tab goes to the next one. The choice is kept across restarts, except `plan`.
+`/permission` shows and changes the mode, and shift-tab goes to the next one. The choice is kept across restarts, except `plan` and `bypass`.
 
-| mode | what happens |
-| --- | --- |
-| `confirm` | every call asks, reads included |
-| `default` | reading, searching and edits in the workspace run; shell commands ask unless alfa knows them as harmless; the network and MCP tools ask |
-| `acceptEdits` | like `default`, and an edit in the workspace asks only for files such as `.git` or `.alfa` (below) |
-| `plan` | only calls that change nothing run; ends when the user approves the plan |
-| `auto` | reading and edits in the workspace run; everything else is checked instead of asking |
-| `bypass` | everything runs that no rule forbids; only by command line, settings or a host program, not by shift-tab |
+| mode | runs without a question | asks |
+| --- | --- | --- |
+| `confirm` | nothing | every call, reads included |
+| `default` | reading, searching, commands that only look | edits, all other commands, the network, MCP tools |
+| `acceptEdits` | the same, and edits in the workspace | all other commands, the network, MCP tools, edits of files such as `.git` or `.alfa` (below) |
+| `plan` | only calls that change nothing | the finished plan; approving it ends the mode |
+| `auto` | reading and edits in the workspace; everything else after a check | see below |
+| `bypass` | everything that no rule forbids | nothing |
+
+`bypass` is not on shift-tab. The command line, `/permission bypass` or a host program switch it on for that session; only `/settings` saves it, after a warning. Up to version 0.19 `default` let edits through; a mode saved by such a version is read as `acceptEdits`.
 
 With `{{program}} -p`, or wherever nobody can answer, a call that would ask is denied. `{{program}} --permission <mode>` sets the mode for one run; `dontAsk` there is `default` with a refusal in place of each question.
 
@@ -34,18 +36,18 @@ With `{{program}} -p`, or wherever nobody can answer, a call that would ask is d
 } }
 ```
 
-A path that starts with `//` is absolute, `~/` is the home directory, and any other path belongs to the workspace; the patterns are those of .gitignore. `Edit` covers every tool that writes, and what a shell command visibly writes. An MCP tool is named like `mcp__github__create_issue` or `mcp__github__*`. Deny is stronger than ask, and ask is stronger than allow. The rules hold in every mode, `bypass` included.
+A path that starts with `//` is absolute, `~/` is the home directory, and any other path belongs to the workspace; the patterns are those of .gitignore. `Edit` covers every tool that writes, and what a shell command visibly writes. An MCP tool is named like `mcp__github__create_issue` or `mcp__github__*`. Deny is stronger than ask, and ask is stronger than allow. The rules hold in every mode, `bypass` included, and `/permission` lists them. A name that no tool has stops the start.
 
 Without a rule of the user:
 
 - Reading asks for files that may hold secrets, such as `.env`, private keys and cloud credentials.
-- Editing asks for files that other programs run or trust: `.git`, `.github/workflows`, `.alfa`, `.husky`, shell start files and similar.
+- Editing files that other programs run or trust asks in `acceptEdits` too: `.git`, CI workflows, `.alfa`, `.husky`, shell start files and similar.
 - A shell command is judged by its structure too: a redirect into a file, `$(...)`, sudo and network access ask, whatever the command is called. Each part of a pipe is judged on its own.
 - webfetch, websearch and MCP tools ask, because the address or the request can come from a page and not from the user.
 
 ## "Don't ask again"
 
-"Always" in a question saves an allow rule for this repository. It covers the kind of command or the site, not the exact text. A no is never saved. `/permission` lists the saved rules, and `/permission forget` removes them. That answers "why did it stop asking me about X".
+"Always" in a question saves an allow rule for this repository. It covers the kind of command or the site, not the exact text, and the question names every rule it saves. Commands that delete, publish or reach machines ask each time. A no is never saved. `/permission` lists the saved rules, and `/permission forget` removes them. That answers "why did it stop asking me about X".
 
 ## The check in auto mode
 

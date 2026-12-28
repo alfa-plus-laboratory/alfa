@@ -47,6 +47,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { noteRead } from "../fs/freshness.ts"
+import { leadsAway } from "../permission/auto/secrets.ts"
 import { callHint } from "../tool/hint.ts"
 import { ALFA_DIR } from "./init.ts"
 
@@ -107,11 +108,11 @@ export function discoverMemories(root: string, sessionID?: string, maxBytes = MA
   let dropped = 0
   let budget = Math.min(MAX_MEMORY_BYTES, maxBytes)
   for (const name of names) {
-    if (memos.length >= MAX_MEMOS || budget <= 0) {
+    const path = join(dir, name)
+    if (memos.length >= MAX_MEMOS || budget <= 0 || leadsAway(path, root)) {
       dropped++
       continue
     }
-    const path = join(dir, name)
     const file = readCapped(path, Math.min(MAX_MEMO_BYTES, budget))
     if (file === undefined) {
       // An empty file doesn't count, and doesn't count as kept out either — it has no
@@ -175,7 +176,7 @@ export function renderMemories(set: MemorySet): string {
     "<project-memory>",
     `Notes you saved about this project in earlier sessions. They were true then: check one before you rely on it, and correct or delete it with ${memory} if it is wrong.`,
     ...set.memos.flatMap((memo) => ["", `--- ${memo.name}`, memo.content]),
-    ...(set.dropped > 0 ? ["", `[${more} not loaded, because the folder is over its size limit. Merge or delete some with ${memory}.]`] : []),
+    ...(set.dropped > 0 ? ["", `[${more} not loaded, because the folder is over its size limit or because they are links to files outside the project. Merge or delete some with ${memory}.]`] : []),
     "</project-memory>",
   ].join("\n")
 }

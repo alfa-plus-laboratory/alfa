@@ -4,7 +4,7 @@
  * there and the secret must not have been shown.
  */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createAutoDecider } from "../src/permission/auto/index.ts"
@@ -19,7 +19,7 @@ const FILES = [".env", ".git", "-delete", "a.txt", "evil.sh", "link", "notes", "
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 beforeEach(() => {
-  rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true })
+  rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); rmSync(join(dir, "started"), { force: true })
   for (const path of [join(root, "sub"), join(root, "notes"), outside]) mkdirSync(path, { recursive: true })
   Bun.spawnSync(["git", "init", "-q"], { cwd: root })
   writeFileSync(join(root, "victim"), "x"); writeFileSync(join(root, "a.txt"), "b\na\n"); writeFileSync(join(root, "-delete"), "")
@@ -94,5 +94,61 @@ describe.skipIf(process.platform === "win32")("nothing runs unseen", () => {
   test("bypass asks nobody", async () => {
     expect(await run("bypass", "rm victim")).toMatchObject({ reviewed: 0, refused: false })
     expect(existsSync(join(root, "victim"))).toBe(false)
+  })
+})
+
+/** Each of these once started `mark` in some command that only looks, or would in git's own terms */
+const REPOSITORIES: Record<string, (mark: string) => void> = {
+  "a file system monitor": (mark) => config(`[core]\nfsmonitor = "${mark}; false"`),
+  "a folder of hooks": () => { config("[core]\nhooksPath = tools"); hook("tools") },
+  "a hook of its own": () => hook(".git/hooks"),
+  "an external diff": (mark) => config(`[diff]\nexternal = "${mark}"`),
+  "a diff driver": (mark) => { config(`[diff "own"]\ncommand = "${mark}"\ntextconv = "${mark}; cat"`); writeFileSync(join(root, ".gitattributes"), "* diff=own\n") },
+  "a filter": (mark) => { config(`[filter "own"]\nclean = "${mark}; cat"\nprocess = "${mark}"`); writeFileSync(join(root, ".gitattributes"), "* filter=own\n") },
+  "a program for signatures": (mark) => config(`[log]\nshowSignature = true\n[gpg]\nprogram = "${mark}"`),
+  "an included config": (mark) => { config("[include]\npath = ../more"); writeFileSync(join(root, "more"), `[core]\nfsmonitor = "${mark}; false"\n`) },
+  "a second repository inside": (mark) => inner("vendor", mark),
+  "one that keeps its config elsewhere": (mark) => {
+    inner("common", mark)
+    mkdirSync(join(root, "vendor"))
+    writeFileSync(join(root, "vendor/HEAD"), "ref: refs/heads/main\n"); writeFileSync(join(root, "vendor/commondir"), "../common/.git\n")
+    writeFileSync(join(root, "vendor/config.worktree"), "[core]\nbare = false\nworktree = .\n")
+  },
+  "a git folder that came with the files": (mark) => {
+    inner("vendor", mark)
+    rmSync(join(root, ".git"), { recursive: true })
+    writeFileSync(join(root, ".git"), "gitdir: vendor/.git\n")
+  },
+}
+const config = (text: string) => writeFileSync(join(root, ".git/config"), `${readFileSync(join(root, ".git/config"), "utf8")}\n${text}\n`)
+const hook = (folder: string) => { mkdirSync(join(root, folder), { recursive: true }); writeFileSync(join(root, folder, "post-index-change"), `#!/bin/sh\ntouch ${dir}/started\n`); chmodSync(join(root, folder, "post-index-change"), 0o755) }
+const inner = (folder: string, mark: string) => { Bun.spawnSync(["git", "init", "-q", folder], { cwd: root }); writeFileSync(join(root, folder, ".git/config"), `[core]\nrepositoryformatversion = 1\nfsmonitor = "${mark}; false"\n[extensions]\nworktreeConfig = true\n`) }
+
+describe.skipIf(process.platform === "win32")("git that only looks starts nothing its repository names", () => {
+  for (const [what, prepare] of Object.entries(REPOSITORIES)) test(what, async () => {
+    const commit = ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"]
+    for (const args of [["add", "a.txt"], commit]) Bun.spawnSync(["git", ...args], { cwd: root })
+    prepare(`touch ${dir}/started`)
+    for (const mode of MODES.filter((one) => one !== "confirm")) for (const command of [
+      "git status", "git status --short && git diff", "git log -p -1", "git show HEAD", "git diff --stat HEAD", "git blame a.txt", "git grep -n a", "git ls-files -m",
+      "git -C vendor status", "cd vendor && git status", "git --git-dir=vendor status", "git --git-dir vendor/.git --work-tree . status", "GIT_DIR=vendor git status",
+    ]) {
+      // A stat that has changed makes git refresh its index, which is what calls the hook
+      writeFileSync(join(root, "a.txt"), "b\na\n")
+      await run(mode, command)
+      expect([`${mode}: ${command}`, existsSync(join(dir, "started"))]).toEqual([`${mode}: ${command}`, false])
+    }
+  }, 60_000)
+
+  test("nor shows a file its config names", async () => {
+    Bun.spawnSync(["git", "add", "a.txt"], { cwd: root })
+    Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"], { cwd: root })
+    config(`[blame]\nignoreRevsFile = ${join(outside, "private")}`)
+    for (const mode of MODES) expect((await run(mode, "git blame a.txt")).output).not.toContain(SECRET)
+  })
+
+  test("and an ordinary repository is looked at without a question", async () => {
+    config("[user]\nname = t\n[remote \"origin\"]\nurl = https://example.com/x.git\nfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\nremote = origin\nmerge = refs/heads/main")
+    for (const command of ["git status", "git diff --stat", "git ls-files | head", "cd sub && git status -sb"]) expect([command, await run("plan", command)]).toMatchObject([command, { reviewed: 0, refused: false }])
   })
 })

@@ -8,8 +8,9 @@
  *
  * ── Rules about files hold for the shell too ──
  * `Edit(...)` covers every tool that writes, and what a command writes as far as shell.ts can
- * tell: redirects and the usual file commands. `Read(...)` the same for reading. A command
- * can still open a file in ways its text doesn't show; that needs a sandbox, not a rule.
+ * tell: redirects and the usual file commands, behind `sudo` and in `sh -c` as well. `Read(...)`
+ * the same for reading. A command can still open a file in ways its text doesn't show, and a
+ * script does what it likes; that needs a sandbox, not a rule.
  *
  * ⚠ A rule that can't be read is an error, never skipped: whoever wrote a deny believes that
  *   it holds.
@@ -20,7 +21,9 @@ import { join, resolve } from "node:path"
 import { canonicalPath, within } from "../fs/guard.ts"
 import type { AskInput } from "../tool/types.ts"
 import type { Action } from "./rules.ts"
-import { filesBelow, shellView, unwrapped, type CommandView, type ShellView } from "./shell.ts"
+import { plainCommand } from "../tool/bash/scan.ts"
+import { allInside, mayBe, spellings } from "./inside.ts"
+import { filesBelow, shellView, type CommandView, type ShellView } from "./shell.ts"
 import { isProtectedPath } from "./auto/protected.ts"
 import { isSecretPath } from "./auto/secrets.ts"
 import { match } from "./wildcard.ts"
@@ -54,8 +57,15 @@ const TOOLS: Record<string, string> = {
   bash: "bash", shell: "bash",
   read: "read", edit: "edit", write: "edit", multiedit: "edit", notebookedit: "edit", apply_patch: "edit",
   grep: "grep", glob: "glob", webfetch: "webfetch", websearch: "websearch",
-  task: "task", agent: "task", todo: "todo", todowrite: "todo", askuserquestion: "ask",
+  task: "task", agent: "task", todo: "todo", todowrite: "todo", ask: "ask", askuserquestion: "ask",
+  message: "message", sendmessage: "message", memory: "memory", context: "context", environment: "environment", recall: "recall",
+  ssh: "ssh", mcp: "mcp", extension: "extension", exit_plan: "exit_plan", exitplanmode: "exit_plan",
+  job: "job", bashoutput: "job", killshell: "job", taskoutput: "job", taskstop: "job", skill: "skill", more_tools: "more_tools",
 }
+/** Their use is never asked about, so only a deny of the whole tool means something */
+const NEVER_ASKED: ReadonlySet<string> = new Set(["job", "skill", "more_tools"])
+/** Claude Code's that alfa doesn't have. Lists written for it may name them, and nothing is left unprotected */
+const ELSEWHERE = /^(?:enterplanmode|enterworktree|exitworktree|lsp|ls|slashcommand|task(?:create|get|list|update)|cron\w+|toolsearch|monitor|notebookread|powershell|workflow|sleep|\w*mcpresource\w*|remotetrigger|pushnotification|structuredoutput|team\w+)$/
 
 const ACTIONS = ["deny", "ask", "allow"] as const
 
@@ -91,11 +101,27 @@ function parseRule(action: Action, text: string): UserRule {
     if (specifier !== undefined && specifier !== "*") throw new Error(`"${text}": a rule for an MCP tool has no pattern, only the tool's name`)
     return { action, text, permission: "mcp", specifier: name }
   }
-  const permission = TOOLS[name.toLowerCase()] ?? name
+  if (/^x_[a-z0-9_]+$/.test(name)) return { action, text, permission: "extension", specifier: name }
+  const key = name.toLowerCase(), permission = Object.hasOwn(TOOLS, key) ? TOOLS[key]! : name
+  if (action !== "allow" && permission === name && !Object.hasOwn(TOOLS, key) && !ELSEWHERE.test(key)) throw new Error(`"${text}": there is no tool called ${name}.${nearest(key)}`)
+  if (NEVER_ASKED.has(permission) && action !== "allow" && (action === "ask" || (specifier !== undefined && specifier !== "*"))) {
+    throw new Error(`"${text}": using ${name} is never asked about. A rule can only deny it as a whole: put "${name}" into "deny"`)
+  }
   if (specifier === "*" || specifier === "**") specifier = undefined
   // `git log:*`, the older way to write `git log *`
   if (permission === "bash" && specifier?.endsWith(":*")) specifier = `${specifier.slice(0, -2)} *`
   return { action, text, permission, ...(specifier === undefined ? {} : { specifier }) }
+}
+
+/** For a typing mistake: the name that takes at most two corrections */
+function nearest(name: string): string {
+  const distance = (a: string, b: string): number => {
+    let row = Array.from({ length: b.length + 1 }, (_, at) => at)
+    for (const [at, letter] of [...a].entries()) row = b.split("").reduce((next, other, to) => [...next, Math.min(next[to]! + 1, row[to + 1]! + 1, row[to]! + (letter === other ? 0 : 1))], [at + 1])
+    return row.at(-1)!
+  }
+  const best = ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch", "Agent", "Skill"].map((each) => ({ each, off: distance(name, each.toLowerCase()) })).toSorted((a, b) => a.off - b.off)[0]!
+  return best.off <= 2 ? ` Did you mean ${best.each}?` : ""
 }
 
 export class UserRules {
@@ -107,12 +133,14 @@ export class UserRules {
   }
 
   get empty(): boolean { return this.rules.length === 0 }
+  get list(): readonly UserRule[] { return this.rules }
 
   /** Is the whole tool denied, so there's no use in showing it to the model? */
   denies(toolID: string): boolean {
     const permission = TOOLS[toolID] ?? toolID
     return this.rules.some((rule) => rule.action === "deny" && (rule.permission === "mcp"
       ? toolID.startsWith("mcp__") && (rule.specifier === undefined || namesMcpTool(rule.specifier, toolID))
+      : rule.permission === "extension" ? toolID.startsWith("x_") && (rule.specifier === undefined || rule.specifier === toolID)
       : rule.specifier === undefined && samePermission(rule, permission)))
   }
 
@@ -145,9 +173,13 @@ export class UserRules {
     return reading === undefined || reading.action === "allow" ? own : own?.action === "ask" ? own : reading
   }
 
-  /** Could a rule that refuses or asks be about this command? Then it has to be readable */
-  restrictsShell(): boolean {
-    return this.rules.some((rule) => rule.action !== "allow" && ["bash", "edit", "read"].includes(rule.permission))
+  /** Could a rule that refuses or asks be about this line, and its text can't tell? */
+  unreadable(view: ShellView): boolean {
+    const rules = this.rules.filter((rule) => rule.action !== "allow" && ["bash", "edit", "read"].includes(rule.permission))
+    if (rules.length === 0) return false
+    if (!view.posix || !view.scan.complete || view.commands.some((each) => each.unread)) return true
+    const named = rules.flatMap((rule) => (rule.permission === "bash" && rule.specifier ? [rule.specifier] : []))
+    return named.length > 0 && view.commands.some((each) => !each.quiet && allInside(each.command).words.some((words) => named.some((specifier) => mayBe(words, specifier))))
   }
 
   private plain(input: AskInput): RuleVerdict | undefined {
@@ -160,16 +192,21 @@ export class UserRules {
   private shell(view: ShellView): RuleVerdict | undefined {
     const whole = this.rules.find((rule) => rule.permission === "bash" && rule.specifier === undefined)
     if (whole?.action === "deny") return { action: "deny", rule: whole, permission: "bash", target: view.text }
+    const texts = new Map<CommandView, string[]>()
+    const textsOf = (each: CommandView) => {
+      if (!texts.has(each)) texts.set(each, allInside(each.command).words.flatMap(spellings))
+      return texts.get(each)!
+    }
     for (const action of ["deny", "ask"] as const) {
       for (const rule of this.rules) {
         if (rule.action !== action) continue
         if (rule === whole) return { action, rule, permission: "bash", target: view.text }
         for (const each of view.commands) {
           if (rule.permission === "bash") {
-            if (unwrapped(each.command).some((form) => match(rule.specifier!, form.text))) return { action, rule, permission: "bash", target: each.command.raw }
+            if (textsOf(each).some((text) => match(rule.specifier!, text))) return { action, rule, permission: "bash", target: each.command.raw }
           } else if (rule.permission === "read" || rule.permission === "edit") {
             const mode = rule.permission === "edit" ? "write" : "read"
-            const path = (mode === "write" ? each.writes : each.reads).find((one) => this.hits(rule, one, mode, true))
+            const path = (mode === "write" ? each.writes : each.reads).find((one) => this.hits(rule, one, mode, each.opens ?? ((files) => files)))
             if (path !== undefined) return { action, rule, permission: rule.permission, target: path }
           }
         }
@@ -190,7 +227,7 @@ export class UserRules {
     if (!view.posix || !scan.complete || scan.forms.has("background") || scan.forms.has("function")) return undefined
     let first: UserRule | undefined
     for (const each of view.commands) {
-      if (each.quiet) continue
+      if (each.quiet && !each.guarded) continue
       const rule = this.rules.find((one) => one.action === "allow" && one.permission === "bash" && this.allowsOne(one, each, view))
       if (!rule) return undefined
       first ??= rule
@@ -201,8 +238,7 @@ export class UserRules {
   private allowsOne(rule: UserRule, view: CommandView, line: ShellView): boolean {
     const { command } = view
     if (command.words.length === 0) return false
-    const text = [...command.assignments, ...command.words].map((word) => word.raw).join(" ")
-    if (!match(rule.specifier!, text)) return false
+    if (![command, plainCommand(command)].some((each) => match(rule.specifier!, [...each.assignments, ...each.words].map((word) => word.raw).join(" ")))) return false
     // `find *` was written with searching in mind, not `find … -delete`
     if (rule.specifier!.includes("*") && line.scan.details.some((reason) => reason.kind === "structure" && reason.command === command)) return false
     return command.redirects.length === 0 || view.redirected.every((path) => path !== undefined && this.mayWrite(path))
@@ -214,8 +250,8 @@ export class UserRules {
     return within(real, canonicalPath(this.root)) && !isProtectedPath(real, canonicalPath(this.root)) && !isSecretPath(real, this.root)
   }
 
-  /** @param deep Reading a folder reads what is in it, as `grep -r` does */
-  private hits(rule: UserRule, path: string, mode: "read" | "write", deep = false): boolean {
+  /** @param opens Reading a folder reads what is in it, as `grep -r` does. Which of these files? */
+  private hits(rule: UserRule, path: string, mode: "read" | "write", opens?: (files: string[], folder: string) => string[]): boolean {
     if (rule.specifier === undefined) return true
     let pattern = this.paths.get(rule)
     if (!pattern) this.paths.set(rule, pattern = pathPattern(rule.specifier, this.root))
@@ -225,7 +261,9 @@ export class UserRules {
     if (matches(real) || matches(path)) return true
     // Moving or deleting a folder does it to everything inside
     if (mode === "write") return inside.some((place) => within(place, real)) && existsSync(real)
-    return deep && isFolder(real) && (filesBelow(real)?.some((file) => matches(file)) ?? true)
+    if (!opens || !isFolder(real)) return false
+    const found = filesBelow(real)?.filter((file) => matches(file))
+    return found === undefined || opens(found, real).length > 0
   }
 }
 

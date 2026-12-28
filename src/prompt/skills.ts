@@ -50,6 +50,7 @@ import { configDir } from "../util/xdg.ts"
 import { authPath } from "../config/auth.ts"
 import { configPath } from "../config/config.ts"
 import { ENV_PREFIX } from "../env/vars.ts"
+import { leadsAway } from "../permission/auto/secrets.ts"
 import { ALFA_DIR } from "./init.ts"
 
 /** Relative to the project root */
@@ -274,7 +275,7 @@ export function discoverSkills(input: DiscoverInput): SkillSet {
     byName.set(parsed.name, { ...parsed, body: substitute(parsed.body, placeholders(input)) })
   }
 
-  const scan = (dir: string, origin: SkillOrigin): void => scanInto(dir, origin, byName, problems)
+  const scan = (dir: string, origin: SkillOrigin): void => scanInto(dir, origin, byName, problems, origin === "project" ? input.root : undefined)
 
   // Order is priority; later scans override earlier ones. Ranked by "specific beats
   // general, ours beats theirs":
@@ -310,6 +311,8 @@ function scanInto(
   origin: SkillOrigin,
   into: Map<string, Skill>,
   problems: SkillSet["problems"],
+  /** For a project's own: where its files may not lead out of */
+  root?: string,
 ): void {
   let entries: string[]
   try {
@@ -318,7 +321,7 @@ function scanInto(
     return // no such directory = no skills written yet, not an error
   }
   for (const entry of entries) {
-    const found = readSkill(join(dir, entry), entry, origin)
+    const found = readSkill(join(dir, entry), entry, origin, root)
     if (typeof found === "string") {
       problems.push({ source: join(dir, entry), why: found })
       continue
@@ -336,7 +339,7 @@ function scanInto(
  * needs a folder to hold them. Accept only one and the other usage is either forced out
  * of shape or simply abandoned.
  */
-function readSkill(path: string, entry: string, origin: SkillOrigin): Skill | undefined | string {
+function readSkill(path: string, entry: string, origin: SkillOrigin, root?: string): Skill | undefined | string {
   let file = path
   let name = entry
   try {
@@ -352,6 +355,7 @@ function readSkill(path: string, entry: string, origin: SkillOrigin): Skill | un
     return undefined
   }
 
+  if (root !== undefined && leadsAway(file, root)) return "is a link to a file outside this project, or to one that holds keys — not loaded"
   let text: string
   try {
     text = readFileSync(file, "utf8")

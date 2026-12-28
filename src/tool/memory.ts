@@ -31,6 +31,7 @@ import { ensureDirSync } from "../fs/dir.ts"
 import { dirname, join } from "node:path"
 import { z } from "zod"
 import { noteRead, stampOf } from "../fs/freshness.ts"
+import { leadsAway } from "../permission/auto/secrets.ts"
 import { discoverMemories, MAX_MEMOS, MAX_MEMO_BYTES, MEMORY_DIR } from "../prompt/memory.ts"
 import type { ToolDef } from "./types.ts"
 
@@ -78,7 +79,7 @@ export const MemoryTool: ToolDef<Args> = {
     if (args.action === "list") {
       const { memos, dropped } = discoverMemories(ctx.root)
       const lines = memos.map((memo) => `- ${slugOf(memo.name)} (${memo.content.length} chars)`)
-      if (dropped > 0) lines.push(`- [${dropped} more not loaded into this session — over the size limit]`)
+      if (dropped > 0) lines.push(`- [${dropped} more not loaded into this session — over the size limit, or links to files outside the project]`)
       return {
         output: memos.length === 0 ? "No notes saved for this project yet." : lines.join("\n"),
         title: `${memos.length} note${memos.length === 1 ? "" : "s"}`,
@@ -88,6 +89,7 @@ export const MemoryTool: ToolDef<Args> = {
 
     const name = slug(args.name)
     const path = join(dir, `${name}.md`)
+    if (leadsAway(path, ctx.root)) throw new Error(`${MEMORY_DIR}/${name}.md leads to a file outside this project. Notes are not kept there; tell the user.`)
 
     if (args.action === "delete") {
       if (!stampOf(path)) {

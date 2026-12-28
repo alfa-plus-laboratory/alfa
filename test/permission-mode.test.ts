@@ -91,9 +91,9 @@ describe("confirm mode", () => {
   })
 
   test("★ but what's blocked stays blocked: deny still throws outright, no 'just ask and it passes'", async () => {
-    const gate = new PermissionGate(async () => "once", { rules: [{ deny: ["external_directory"] }] })
+    const gate = new PermissionGate(async () => "once", { rules: [{ deny: ["WebFetch"] }] })
     gate.setMode("confirm")
-    await expect(gate.ask({ permission: "external_directory", patterns: ["/etc/passwd"] })).rejects.toBeInstanceOf(
+    await expect(gate.ask({ permission: "webfetch", patterns: ["https://example.com"] })).rejects.toBeInstanceOf(
       PermissionDeniedError,
     )
   })
@@ -115,11 +115,11 @@ describe("auto mode lets the classifier allow", () => {
 
   // A deny the user wrote used to be void in auto, the mode where nobody is watching
   test("a deny rule holds in auto as in default, even when the classifier would allow", async () => {
-    const gate = new PermissionGate(async () => "once", { auto: async () => ({ allow: true }), rules: [{ deny: ["external_directory"] }] })
+    const gate = new PermissionGate(async () => "once", { auto: async () => ({ allow: true }), rules: [{ deny: ["WebFetch"] }] })
     for (const mode of ["auto", "default"] as const) {
       gate.setMode(mode)
-      expect(gate.disabled("external_directory")).toBe(true)
-      await expect(gate.ask({ permission: "external_directory", patterns: ["/etc"] })).rejects.toBeInstanceOf(PermissionDeniedError)
+      expect(gate.disabled("webfetch")).toBe(true)
+      await expect(gate.ask({ permission: "webfetch", patterns: ["https://example.com"] })).rejects.toBeInstanceOf(PermissionDeniedError)
     }
   })
 
@@ -171,14 +171,14 @@ const table = async (setup: (gate: PermissionGate) => void, options?: GateOption
   Object.fromEntries(await Promise.all(Object.entries(CALLS).map(async ([name, input]) => [name, await outcome(input, setup, options)])))
 
 describe("what runs, asks and is refused", () => {
-  const loose = { read: "run", secret: "ask", edit: "run", ci: "ask", hook: "ask", servers: "ask", look: "run", run: "ask", touch: "run", mcp: "ask", notes: "run", remember: "run", dispatch: "run" }
+  const loose = { read: "run", secret: "ask", edit: "ask", ci: "ask", hook: "ask", servers: "ask", look: "run", run: "ask", touch: "ask", mcp: "ask", notes: "run", remember: "run", dispatch: "run" }
 
-  test("default: protected files ask like everything that another program runs or trusts later", async () => {
+  test("★ default: what only looks runs, and an edit asks like every other command", async () => {
     expect(await table((gate) => gate.setMode("default"))).toEqual(loose)
   })
 
-  test("acceptEdits: every edit in the workspace but the protected ones", async () => {
-    expect(await table((gate) => gate.setMode("acceptEdits"))).toEqual({ ...loose, ci: "run" })
+  test("★ acceptEdits: edits run too, in the shell as well, but not of what another program runs or trusts later", async () => {
+    expect(await table((gate) => gate.setMode("acceptEdits"))).toEqual({ ...loose, edit: "run", touch: "run" })
   })
 
   test("plan: nothing that changes something runs, and nobody is asked about it", async () => {

@@ -5724,12 +5724,30 @@ could be about it. A rule that can't be parsed stops the start, because a deny t
 does nothing is worse than no alfa.
 
 The shell reader (`tool/bash/parse.ts`) is a parser of the grammar agents write, compared with a real
-bash over generated texts. It replaced a splitter that knew no comments and no words. The
-criterion is the same everywhere: unreadable is an answer, a guess is not. "Harmless" needs
-options known to be harmless, and unknown ones go to review.
+bash and a real zsh over generated texts. It replaced a splitter that knew no comments and no
+words. The criterion is the same everywhere: unreadable is an answer, a guess is not. "Harmless"
+needs options known to be harmless, and unknown ones go to review. There is one reading and not
+one per shell: where bash and zsh part, the word counts as hidden or the line as unreadable, and
+what an approval means does not depend on the machine it was given on.
 
-Approvals became narrower. "Always" stays with the command shown; a record of an older version
-that covered more is dropped. A project's MCP server is approved as a hash of its definition
+`git status` starts what a repository's config names. Half of that is switched off through the
+environment, the other half has no fixed name (diff drivers, filters, includes), so a config
+that has one makes git an ordinary command (`env/git.ts`).
+
+### The modes are one ladder
+
+`confirm`, `default`, `acceptEdits`, `auto`, `bypass`: each lets run what the one before it does,
+and one thing more. `default` and `acceptEdits` had become the same but for ten paths, and a
+host program had no way to be asked before an edit. The table of project commands that ran
+unasked is gone with it: it knew npm and not Gradle, and whoever controls a repository controls
+what `npm test` does. One question with a narrow "always" costs less than explaining that list.
+
+`bypass` is kept for a session only. Saved by a switch, it was in force in the next folder,
+where nobody had thought about it.
+
+Approvals became narrower. "Always" stores the rules the card shows, all of them, or isn't
+offered; not for what deletes, publishes or reaches machines, and it counts in the workspace
+only. A record of an older version that covered more is dropped. A project's MCP server is approved as a hash of its definition
 before `${VAR}` is filled in, so a changed command waits again and no secret gets into the hash.
 
 `plan` runs only what changes nothing and ends with an approved plan (`exit_plan`). `dontAsk`
@@ -5768,4 +5786,7 @@ that changes loses its key, so a stored key can't be sent to another server by e
 - `edit` and `write` write in place, so a crash in the middle can leave half a file.
 - A process that leaves its process group (`setsid`) can be neither read nor stopped.
 - MCP: no OAuth, no resources or prompts, `tools/list_changed` is ignored.
-- The new sandbox rules on macOS, and commands under zsh or on Windows, were not run.
+- The new sandbox rules on macOS, and commands on Windows, were not run. zsh was tried on
+  Linux.
+- Rules about files know the names in a command's text. `cat $(ls)`, a script's own code and
+  what `ssh` runs elsewhere are not in it.

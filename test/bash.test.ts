@@ -142,9 +142,8 @@ describe("bash tool", () => {
     // would just dump whole files
     expect(seen?.patterns).toEqual(["echo a", "cat"])
     expect(seen?.force).toBe(false)
-    // But "always allow" is still not offered: the narrowed patterns can't stand for the
-    // whole pipeline
-    expect(seen?.forbidAlways).toBe(true)
+    // So "always allow" can be offered: it stores a rule for each of them, and names them all
+    expect(seen?.forbidAlways).toBe(false)
   })
 
   test("★ if one pipe segment needs asking, the whole pipeline does", async () => {

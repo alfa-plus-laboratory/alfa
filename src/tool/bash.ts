@@ -23,7 +23,9 @@ import { z } from "zod"
 import { spawn } from "node:child_process"
 import { relative } from "node:path"
 import { resolveShell } from "../env/shell.ts"
+import { lookingGitEnv } from "../env/git.ts"
 import { buildChildEnv, looksSecret } from "../env/whitelist.ts"
+import { readShell } from "../permission/shell.ts"
 import { uiText } from "../i18n/index.ts"
 import { streamDecoder } from "../util/decode.ts"
 import { adopt, start as startBackgroundJob, type StartInput } from "./bash/jobs.ts"
@@ -203,8 +205,8 @@ export const BashTool: ToolDef<Args> = {
         parseOk: scanned.parseOk,
         shellPosix: shell.posix,
         /**
-         * Absolute path. The gate's routine check resolves the script path in the command
-         * against it (permission/routine.ts), and the approval card shows it
+         * Absolute path. The gate resolves the files a command names against it
+         * (permission/shell.ts), and the approval card shows it
          */
         workdir,
         /**
@@ -224,6 +226,9 @@ export const BashTool: ToolDef<Args> = {
     const cwd = workdir
     if (ctx.access) shell = sandboxShell(shell, ctx.access, [{ path: cwd, mode: "read", directory: true, persistent: false }])
     const { env, dropped } = buildChildEnv(process.env, process.platform, ctx.access?.unrestricted)
+    // ★ Nobody was asked about a line that only looks, so the git in it must not start what the
+    //   repository names. Any other line keeps its environment: `git commit` needs the hooks
+    if (/\bgit\b/.test(args.command) && readShell(args.command, workdir, ctx.root, shell.posix).quiet) Object.assign(env, lookingGitEnv(env))
 
     // Background: authorization went down **the same** path above (same rule table, same
     // prompt); here we just hand the process over to the job table instead of standing

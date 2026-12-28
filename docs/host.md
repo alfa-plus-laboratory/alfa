@@ -13,7 +13,7 @@ git diff | alfa -p "Review this" --output-format json
 - `json`: one line, the `result` line described below.
 - `stream-json`: every step as a line, then the result.
 
-Text that is piped in follows the prompt. The exit code is 0 for a finished turn, 1 for a failed one, 2 for a wrong command line and 130 for an interrupted run. Nobody can approve anything in such a run: what would ask is refused, and the model is told so. Pick the mode with `--permission-mode`.
+Text that is piped in follows the prompt. The exit code is 0 for a finished turn, 1 for a failed one, 2 for a wrong command line and 130 for an interrupted run. Nobody can approve anything in such a run: what would ask is refused, and the model is told so. Pick the mode with `--permission-mode`; to let it edit files, `acceptEdits` is the least.
 
 ## A session over stdin and stdout
 
@@ -28,7 +28,7 @@ Both directions are JSON, one object per line, in the shapes of Claude Code's `s
 | `--session-id <uuid>` | id of the new session |
 | `--resume <id>` | go on with that session; with `--fork-session` in a copy |
 | `--model <provider/model>`, `--effort <level>` | for this session, nothing is saved |
-| `--permission-mode <mode>` | `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`, `dontAsk` |
+| `--permission-mode <mode>` | `default` (edits and commands ask), `acceptEdits` (commands ask), `plan`, `auto`, `bypassPermissions`, `dontAsk` (what would ask is refused) |
 | `--append-system-prompt <text>` | added to the end of the system prompt |
 | `--trust` | use the instruction files of the folder, for this run |
 | `--max-turns <n>` | model requests per message at most |

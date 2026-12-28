@@ -563,9 +563,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     const set = discoverMemories(root, sessionID, profileOf(model.info) === "compact" ? contextLimits(model.info.limit).instructionBytes : undefined)
     return set.memos.length === 0 ? undefined : { text: renderMemories(set), notes: set.memos.length }
   }
-  /** Taken as the session begins (prompt/git.ts). In the smallest windows without the log */
+  /** Taken as the session begins (prompt/git.ts), in a trusted folder. In the smallest windows without the log */
   const repositorySnapshot = (): string | undefined =>
-    gitContextBlock(root, { commits: profileOf(model.info) === "full" || model.info.limit.context >= 64_000 })
+    !mayInstruct(trust) ? undefined : gitContextBlock(root, { commits: profileOf(model.info) === "full" || model.info.limit.context >= 64_000 })
 
   // ── What holds in this session, and telling the model when it changes ──
 
@@ -1829,8 +1829,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
           "タスクを停止中のため、権限モードは変更されませんでした。停止後に再試行してください。",
         ))
       }
-      // A plan is about one task; the next session is a new one
-      if (mode !== "plan") save(() => rememberPermission(mode))
+      // A plan is about one task; the next session is a new one. And one word typed today must
+      // not leave the next session, in another folder, without a single question
+      if (mode !== "plan" && mode !== "bypass") save(() => rememberPermission(mode))
       gate.setMode(mode, options)
     },
     thinking: () => thinking === true,

@@ -14,7 +14,7 @@ import { FLOW_WINDOW, FLOW_WINDOW_MAX, FLOW_WINDOW_MIN, MAX_AGENT_JOBS } from ".
 import { uiText as tr } from "../i18n/index.ts"
 import { choose, type Choice, type Form } from "./form.ts"
 import { addProviderModels, manageProviders } from "./providers.ts"
-import { modeInfo } from "../permission/mode.ts"
+import { ALL_MODES, modeInfo } from "../permission/mode.ts"
 import { InputCancelled } from "./secret-input.ts"
 import type { ThemeName } from "./theme.ts"
 
@@ -56,6 +56,8 @@ export interface SettingsHost {
   setClassifier(spec: string | undefined): string | undefined
   /** Saved, and in force from the next operation */
   setClassifierEnabled(on: boolean): void
+  /** The one way to save bypass; `command` only switches this session */
+  startInBypass(): void
   state(): SettingsState
   setLimit(limit: { context: number; output: number }): void
   models(): string[]
@@ -154,7 +156,7 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
           sandbox: { title: tr("OS sandbox (experimental)", "沙盒（功能不完整）", "OS サンドボックス（実験的機能）"), items: onOff(), current: s.sandbox ? "on" : "off", command: "/sandbox" },
           thinking: { title: tr("Thinking", "扩展思考", "思考"), items: onOff(), current: s.thinking ? "on" : "off", command: "/think" },
           effort: { title: tr("Reasoning effort", "推理强度", "推論の深さ"), items: [entry("default", tr("Provider default", "厂商默认", "プロバイダー既定"), tr("Send nothing; each model uses its provider's default.", "不发送，各模型使用厂商默认值。", "何も送らず、各モデルはプロバイダーの既定値を使います。")), ...["none", "low", "medium", "high", "xhigh", "max"].map(level => entry(level, level))], current: s.effort ?? "default", command: "/effort" },
-          permission: { title: tr("Permissions", "权限模式", "権限"), items: [entry("confirm", "confirm", tr("Ask before each operation", "每次操作都询问", "操作ごとに確認")), entry("default", "default", tr("Follow the permission rules", "遵循权限规则", "権限ルールに従う")), entry("acceptEdits", "acceptEdits", modeInfo("acceptEdits").hint), entry("plan", "plan", modeInfo("plan").hint), entry("auto", "auto", tr("Work automatically; major risks are blocked", "自动工作；重大风险会被拦截", "自動で作業し、重大リスクはブロック")), entry("bypass", "bypass", modeInfo("bypass").hint)], current: s.permission, command: "/permission" },
+          permission: { title: tr("Permissions", "权限模式", "権限"), items: ALL_MODES.map((mode) => entry(mode, mode, modeInfo(mode).hint)), current: s.permission, command: "/permission" },
           trust: { title: tr("Project trust", "项目信任", "プロジェクトの信頼"), items: [...onOff(), entry("check", tr("Review project instructions", "审查项目说明", "プロジェクト指示を確認"))], current: s.trust === "trusted" ? "on" : "off", command: "/trust" },
           check: { title: tr("Checks", "收口检查", "チェック"), items: [...onOff(), entry("run", tr("Run now", "立即运行", "今すぐ実行"))], current: s.check ? "on" : "off", command: "/check" },
           agentflow: { title: tr("Agentflow concurrency", "Agentflow 同时运行数量", "Agentflow 同時実行数"), items: [entry("off", enabled(false), tr(`Use subagents as needed, up to ${MAX_AGENT_JOBS} running at once.`, `按需使用子代理，最多同时运行 ${MAX_AGENT_JOBS} 个。`, `必要に応じて最大 ${MAX_AGENT_JOBS} 件を同時実行します。`)), ...[...new Set([FLOW_WINDOW_MIN, 4, FLOW_WINDOW, 8, FLOW_WINDOW_MAX])].sort((a, b) => a - b).map(n => entry(String(n), n === FLOW_WINDOW ? tr(`${n} (default)`, `${n}（默认）`, `${n}（既定）`) : String(n))), entry("custom", tr("Custom…", "自定义…", "カスタム…"))], current: s.agentflow === false ? "off" : String(s.agentflow), command: "/agentflow" },
@@ -165,6 +167,7 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
         if (item) {
           let value = await menu(form, item.title, [...item.items, back()], item.current)
           if (value === "custom") value = (await form.ask(tr(`Concurrency (${FLOW_WINDOW_MIN}–${FLOW_WINDOW_MAX})`, `并发数（${FLOW_WINDOW_MIN}–${FLOW_WINDOW_MAX}）`, `同時実行数（${FLOW_WINDOW_MIN}–${FLOW_WINDOW_MAX}）`))).trim()
+          if (value === "bypass" && !(await bypassMenu(form, host))) continue
           if (value && value !== "back") await host.command(value === "run" ? item.command : `${item.command} ${value}`)
         }
       }
@@ -217,6 +220,22 @@ async function classifierMenu(form: Form, host: SettingsHost, s: SettingsState):
   if (s.classifierOff) host.setClassifierEnabled(true)
   const on = s.classifierOff ? tr("Auto classifier on. ", "auto 分类器已开启。", "auto 分類器をオンにしました。") : ""
   form.say(on + (spec ? tr(`Auto classifier: ${spec}`, `auto 分类器：${spec}`, `auto 分類器: ${spec}`) : tr("Auto classifier follows the conversation's model.", "auto 分类器跟随主模型。", "auto 分類器は会話のモデルに従います。")))
+}
+
+/** @returns whether to switch to it now */
+async function bypassMenu(form: Form, host: SettingsHost): Promise<boolean> {
+  form.say(tr(
+    "In bypass every operation runs at once: deleting files, git push, installs, sending data over the network, reading secrets. Nothing is asked and nothing is checked, so a mistake by the model, or instructions hidden in a web page or file, goes straight through.\nOnly your own deny and ask rules and the OS sandbox setting still apply. Only do this where the damage stays contained, such as a throwaway container or VM.",
+    "bypass 模式下所有操作都直接执行：删除文件、git push、安装依赖、通过网络发送数据、读取密钥。不询问，也不检查，所以模型犯的错、网页或文件里藏的指令，都会直接生效。\n只有你自己的 deny / ask 规则和 OS 沙盒设置仍然有效。只建议在出了事也能兜住的环境里这样做，比如一次性的容器或虚拟机。",
+    "bypass ではすべての操作がそのまま実行されます：ファイル削除、git push、インストール、ネットワーク経由のデータ送信、シークレットの読み取り。確認も審査もないため、モデルの誤りや、Web ページ・ファイルに隠された指示もそのまま通ります。\n有効なのは自分で書いた deny / ask ルールと OS サンドボックス設定だけです。被害が閉じ込められる環境（使い捨てのコンテナや VM など）でのみ使ってください。",
+  ))
+  const picked = await menu(form, tr("Switch to bypass?", "切换到 bypass？", "bypass に切り替えますか？"), [
+    entry("keep", tr("No", "不切换", "切り替えない")),
+    entry("session", tr("For this session", "仅本次会话", "このセッションのみ")),
+    entry("start", tr("At every start", "每次启动都用", "起動時は常に"), tr("Saved, for every folder. The startup banner and status line show it.", "会保存，对所有目录生效。启动横幅和状态栏会一直提示。", "すべてのフォルダーに対して保存されます。起動バナーとステータス行に表示されます。")),
+  ], "keep")
+  if (picked === "start") host.startInBypass()
+  return picked !== "keep"
 }
 
 async function providers(form: Form, host: SettingsHost, addModels = false): Promise<void> {

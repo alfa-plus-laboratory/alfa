@@ -19,7 +19,10 @@
  * 3. **With forbidAlways, the always option isn't shown.** Not shown-then-refused — when
  *    the sentence splitter is unsure, the user shouldn't even be given the idea of "don't
  *    ask again". SSH can separately allowSession; showing s doesn't mean opening up the
- *    persistent a. Key handling must use the same test as the options line.
+ *    persistent a. What is shown and what the keys do both come from `lasting`.
+ *
+ * 4. **A lasting answer names every rule it stores**, uncut. `cd x && rm -r old` once showed
+ *    "always (cd *)" and stored `rm *` with it. More rules than one reads: none is offered.
  *
  * Approval authorizes the operation, not its filesystem reach. Both card views keep
  * this distinction visible; otherwise an approved command's OS denial looks like a
@@ -34,7 +37,6 @@ import type { LiveCursor } from "./live.ts"
 import { terminalText } from "./terminal-text.ts"
 import { t, uiText } from "../i18n/index.ts"
 import { joinToWidth, wrapToWidth } from "./width.ts"
-import { truncate } from "../util/format.ts"
 import { theme } from "./theme.ts"
 
 /**
@@ -252,22 +254,28 @@ async function confirmCard(request: PromptRequest, deps: ConfirmDeps): Promise<A
   }
 }
 
-/**
- * The card's choices, in order, with the letter each also answers to. Session and always
- * follow the same tests as the scrollback prompt's optionsLine.
- */
+/** Longer than this, the rules can't be taken in before a key is pressed */
+const RULES_WIDTH = 160
+
+/** Which lasting answers there are, and what they store. The keys and both prompts go by this */
+function lasting(request: PromptRequest): { session: boolean; always: boolean; rules: string } {
+  const rules = terminalText(request.alwaysPatterns.join(", "))
+  // The question itself is about exactly these: they have been read already
+  const asked = request.alwaysPatterns.every((pattern) => request.patterns.includes(pattern))
+  const always = !request.forbidAlways && rules.length > 0 && (asked || rules.length <= RULES_WIDTH)
+  return { always, session: always || request.allowSession === true, rules }
+}
+
+/** The card's choices, in order, with the letter each also answers to */
 function approvalChoices(request: PromptRequest): Array<{ decision: AskDecision; label: string; key: string }> {
-  const choices: Array<{ decision: AskDecision; label: string; key: string }> = [{ decision: "once", label: t.promptAllowOnce, key: "y" }]
-  if (!request.forbidAlways || request.allowSession) {
-    choices.push({ decision: "session", label: uiText("allow for this session", "本会话内都放行", "このセッション中は許可"), key: "s" })
-  }
-  if (!request.forbidAlways) {
-    const scope = request.alwaysPatterns[0]
-    const shown = scope ? ` · ${truncate(scope, SCOPE_WIDTH)}` : ""
-    choices.push({ decision: "always", label: uiText(`always allow${shown}`, `以后不再问${shown}`, `以後は聞かない${shown}`), key: "a" })
-  }
-  choices.push({ decision: "reject", label: t.promptReject, key: "n" })
-  return choices
+  const { always, session, rules } = lasting(request)
+  const shown = rules ? ` · ${rules}` : ""
+  return [
+    { decision: "once", label: t.promptAllowOnce, key: "y" },
+    ...(session ? [{ decision: "session" as const, label: uiText("allow for this session", "本会话内都放行", "このセッション中は許可") + shown, key: "s" }] : []),
+    ...(always ? [{ decision: "always" as const, label: uiText("always allow", "以后不再问", "以後は聞かない") + shown, key: "a" }] : []),
+    { decision: "reject", label: t.promptReject, key: "n" },
+  ]
 }
 
 export function approvalReason(request: PromptRequest): string {
@@ -385,14 +393,7 @@ export function requestLines(request: PromptRequest): string[] {
   return lines
 }
 
-/**
- * Max width of the scope shown after the always option. The whole options line is a single
- * line, and a long pattern would blow it apart
- */
-const SCOPE_WIDTH = 28
-
 export function optionsLine(request: PromptRequest): string {
-  if (request.permission?.startsWith("path.")) return `[enter/y] ${t.promptAllowOnce}  [s] ${t.promptSession}  [a] ${t.promptAlways} (${request.alwaysPatterns[0]})  [esc/n] ${t.promptReject}`
   // ★ **Enter and esc are written before the letters**, and spelled out, not hinted at by
   // capitalization.
   //
@@ -408,14 +409,9 @@ export function optionsLine(request: PromptRequest): string {
   //   to press, and translated the user can't press them. Only the words after them are
   //   translated. See the i18n rule "key names are never translated"
   const parts = [theme.green(`[⏎ y] ${t.promptAllowOnce}`)]
-  if (!request.forbidAlways || request.allowSession) parts.push(`[s] ${t.promptSession}`)
-  if (!request.forbidAlways) {
-    // Truncate the scope: it's a pattern that can be long, and when this line overflows,
-    // what gets pushed off is "how to reject" on the right — exactly the half of this line
-    // that can least be lost
-    const scope = request.alwaysPatterns[0]
-    parts.push(theme.cyan(`[a] ${t.promptAlways}${scope ? ` (${truncate(scope, SCOPE_WIDTH)})` : ""}`))
-  }
+  const { always, session, rules } = lasting(request)
+  if (session) parts.push(`[s] ${t.promptSession}`)
+  if (always) parts.push(theme.cyan(`[a] ${t.promptAlways} (${rules})`))
   parts.push(theme.dim(`[esc n] ${t.promptReject}`))
   return parts.join("  ") + theme.dim("  › ")
 }
@@ -454,7 +450,7 @@ function readKey(
   request: PromptRequest,
   signal?: AbortSignal,
 ): Promise<AskDecision> {
-  const { forbidAlways, allowSession = false } = request
+  const { always, session } = lasting(request)
   return new Promise((resolve, reject) => {
     let settled = false
     let hinted = false
@@ -485,14 +481,14 @@ function readKey(
         case "y":
           return finish("once", theme.green("y"))
         case "s":
-          if (forbidAlways && !allowSession) return hint(key)
+          if (!session) return hint(key)
           return finish("session", theme.cyan("s"))
         case "a":
           // When the sentence splitter is unsure, that option isn't drawn at all. Give
           // **exactly the same response as a mistyped key** — a dedicated explanation would
           // tell the user "this key is useful in other situations", which is precisely the
           // idea this rule shouldn't give
-          if (forbidAlways) return hint(key)
+          if (!always) return hint(key)
           return finish("always", theme.cyan("a"))
         case "n":
           return finish("reject", theme.dim("n"))

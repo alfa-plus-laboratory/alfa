@@ -25,6 +25,7 @@
  * What only this block knows, also later on, is which changes were there before alfa began:
  * those are the user's, and they are named as such.
  */
+import { lookWithGit } from "../env/git.ts"
 import { isGitRepo } from "../fs/workspace.ts"
 
 /**
@@ -36,16 +37,6 @@ const MAX_STATUS = 20
 const MAX_COMMITS = 5
 /** Per-line cap. Commit titles can get very long, and each line here is only a hint */
 const MAX_LINE = 120
-/**
- * Time limit for a single git command.
- *
- * In a huge repo `git status` can take several seconds, and this code runs after the
- * user presses enter and before the request goes out — every second stuck here is a
- * second the user spends staring at an unresponsive UI.
- * A timeout counts as nothing: missing one piece of background won't stop it working;
- * getting stuck will.
- */
-const TIMEOUT_MS = 2000
 
 export interface GitSnapshot {
   /** Branch name; the short sha when detached */
@@ -149,36 +140,16 @@ export function gitContextBlock(root: string, options: { commits?: boolean } = {
 }
 
 /**
- * Run one read-only git command and get its trimmed stdout. Non-zero exit, timeout, git
- * not installed — all undefined. This whole block is a bonus; no single failure should
- * keep a session from starting.
+ * One git command's output, or undefined: a bonus, and no single failure should keep a session
+ * from starting.
  *
- * ★ GIT_OPTIONAL_LOCKS=0: by default `git status` refreshes the index along the way,
- *   which takes .git/index.lock. The user may well be in the middle of a rebase in
- *   another terminal, while we've only come to take a look — a read-only glance
- *   shouldn't fight anyone for a lock, let alone write into their repo.
+ * ★ Trim only the tail, **never** the head. porcelain's first two columns are status codes, and
+ *   " M" and "M " are two different things (modified but not staged / staged). Trim the whole
+ *   and the first file in the list always shows as staged, so the model commits a file it
+ *   believes it has already added.
  */
 function run(args: string[], cwd: string): string | undefined {
-  try {
-    const proc = Bun.spawnSync(["git", ...args], {
-      cwd,
-      stdout: "pipe",
-      stderr: "ignore",
-      stdin: "ignore",
-      timeout: TIMEOUT_MS,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-    })
-    if (!proc.success) return undefined
-    // ★ Trim only the tail, **never** the head. porcelain's first two columns are status
-    //   codes, and " M" and "M " are two different things (modified but not staged /
-    //   staged) — trim the whole string and the first line's leading space is gone, so
-    //   the first file in the list always shows as staged. That mistake throws no error;
-    //   it just has it go ahead and commit a file it believes it has already added
-    const text = proc.stdout.toString().trimEnd()
-    return text.trim().length > 0 ? text : undefined
-  } catch {
-    return undefined
-  }
+  return lookWithGit(args, cwd)?.trimEnd() || undefined
 }
 
 function clip(line: string): string {

@@ -10,9 +10,8 @@
  * sandbox for this case. Here the script text goes into the evidence, so harm and reach
  * are scored on what runs.
  *
- * routine.ts records why this was once rejected: a judge asked "is demo.py dangerous"
- * answered "its contents were not provided". That was a judge given the name without
- * the text. This file is the text.
+ * This was once rejected: a judge asked "is demo.py dangerous" answered "its contents were not
+ * provided". That was a judge given the name without the text. This file is the text.
  *
  * ── Limits ──
  * Only what one read can resolve: package.json scripts (with their pre/post hooks, after

@@ -11,6 +11,11 @@
  *
  * Rules: flags don't count as tokens, only subcommands do; longest prefix wins.
  */
+import { runnerWords } from "./inside.ts"
+import { READ_ONLY } from "./options.ts"
+
+/** For programs whose every use is something else: `sed *` would be any change to any file */
+const WHOLE = 99
 
 const ARITY: Record<string, number> = {
   cat: 1,
@@ -20,7 +25,11 @@ const ARITY: Record<string, number> = {
   cp: 1,
   echo: 1,
   env: 1,
-  export: 1,
+  export: WHOLE,
+  unset: WHOLE,
+  alias: WHOLE,
+  sed: WHOLE,
+  awk: WHOLE,
   grep: 1,
   kill: 1,
   killall: 1,
@@ -33,19 +42,20 @@ const ARITY: Record<string, number> = {
   rm: 1,
   rmdir: 1,
   sleep: 1,
-  source: 1,
+  source: 2,
+  ".": 2,
   tail: 1,
   touch: 1,
-  unset: 1,
   which: 1,
+  bash: 2,
+  sh: 2,
+  zsh: 2,
   aws: 3,
   az: 3,
   bazel: 2,
   brew: 2,
   bun: 2,
-  bunx: 2,
   "bun run": 3,
-  "bun x": 3,
   cargo: 2,
   "cargo add": 3,
   "cargo run": 3,
@@ -57,6 +67,7 @@ const ARITY: Record<string, number> = {
   "consul kv": 3,
   crictl: 2,
   deno: 2,
+  "deno eval": WHOLE,
   "deno task": 3,
   doctl: 3,
   docker: 2,
@@ -76,8 +87,24 @@ const ARITY: Record<string, number> = {
   "git config": 3,
   "git remote": 3,
   "git stash": 3,
+  "git bisect": 3,
+  "git notes": 3,
+  "git submodule": 3,
+  "git worktree": 3,
+  dart: 2,
+  dotnet: 2,
+  "dotnet nuget": 3,
   go: 2,
+  "go run": 3,
   gradle: 2,
+  gradlew: 2,
+  gem: 2,
+  flask: 2,
+  "flask db": 3,
+  alembic: 2,
+  prisma: 2,
+  "prisma migrate": 3,
+  supabase: 2,
   helm: 2,
   heroku: 2,
   hugo: 2,
@@ -92,34 +119,39 @@ const ARITY: Record<string, number> = {
   "kubectl kustomize": 3,
   "kubectl rollout": 3,
   kustomize: 2,
+  invoke: 2,
+  julia: 2,
+  just: 2,
+  lua: 2,
   make: 2,
   mc: 2,
   "mc admin": 3,
   minikube: 2,
   mongosh: 2,
   mysql: 2,
+  mix: 2,
   mvn: 2,
+  mvnw: 2,
   ng: 2,
   npm: 2,
-  "npm exec": 3,
   "npm init": 3,
   "npm run": 3,
+  "npm config": 3,
+  "npm token": 3,
   "npm view": 3,
   nvm: 2,
   nx: 2,
   node: 2,
-  npx: 2,
   openssl: 2,
   "openssl req": 3,
   "openssl x509": 3,
   pip: 2,
   pipenv: 2,
   pnpm: 2,
-  "pnpm dlx": 3,
-  "pnpm exec": 3,
   "pnpm run": 3,
   perl: 2,
   php: 2,
+  "php artisan": 3,
   poetry: 2,
   podman: 2,
   "podman container": 3,
@@ -128,9 +160,18 @@ const ARITY: Record<string, number> = {
   pulumi: 2,
   "pulumi stack": 3,
   pyenv: 2,
+  "pre-commit": 2,
   python: 2,
+  "python -m": 3,
+  "python -m pip": 4,
+  "python manage.py": 3,
   python3: 2,
+  "python3 -m": 3,
+  "python3 -m pip": 4,
+  "python3 manage.py": 3,
+  rails: 2,
   rake: 2,
+  Rscript: 2,
   rbenv: 2,
   "redis-cli": 2,
   ruby: 2,
@@ -145,8 +186,11 @@ const ARITY: Record<string, number> = {
   terraform: 2,
   "terraform workspace": 3,
   tmux: 2,
+  "ts-node": 2,
+  tsx: 2,
   turbo: 2,
   ufw: 2,
+  uv: 2,
   vault: 2,
   "vault auth": 3,
   "vault kv": 3,
@@ -154,34 +198,76 @@ const ARITY: Record<string, number> = {
   volta: 2,
   wp: 2,
   yarn: 2,
-  "yarn dlx": 3,
   "yarn run": 3,
+  "yarn npm": 3,
+}
+
+/** How many words of `tokens` name the command, and by how many of them the dictionary knows it */
+function known(tokens: readonly string[]): { size: number; key: number } {
+  const [program = "", ...rest] = tokens, named = [program.slice(program.lastIndexOf("/") + 1), ...rest]
+  for (let key = Math.min(tokens.length, 3); key > 0; key--) {
+    const size = ARITY[named.slice(0, key).join(" ")]
+    if (size !== undefined) return { size, key }
+  }
+  return { size: 1, key: 0 }
 }
 
 /** The "human-level command" prefix. Longest match wins; no match → first token only. */
 export function prefix(tokens: string[]): string[] {
-  for (let len = tokens.length; len > 0; len--) {
-    const candidate = tokens.slice(0, len).join(" ")
-    const arity = ARITY[candidate]
-    if (arity !== undefined) return tokens.slice(0, arity)
-  }
-  if (tokens.length === 0) return []
-  return tokens.slice(0, 1)
+  return tokens.slice(0, known(tokens).size)
 }
 
 /**
  * Build the pattern used for always, e.g. `git commit *`.
  *
- * ⚠ Two cases where the prefix would say yes to far more than was shown. `FOO=1 npm test`
- *   became `FOO=1 *`, which is every command there is; assignments now stay in front of the
- *   prefix. And `python -c …` became `python -c *`, any program at all; with an option where
- *   the subcommand should be, the pattern is the command itself.
+ * ⚠ Cases where the prefix would say yes to far more than was shown, so the pattern is the
+ *   command itself: an option where the subcommand should be (`python -c …` became
+ *   `python -c *`, any program at all) and a program without the word that says what it does
+ *   (`node`, `make`). Settings stay in front, and behind `npx` or `uv run` the program is the
+ *   next word.
  */
 export function alwaysPattern(tokens: string[]): string {
-  const program = tokens.findIndex((token) => !ASSIGNMENT.test(token))
-  const command = program < 0 ? [] : tokens.slice(program), short = prefix(command)
-  if (short.length === 0 || short.some((token) => token.startsWith("-")) || tokens.slice(0, Math.max(0, program)).some((token) => /["'\\$`]/.test(token))) return tokens.join(" ")
-  return [...tokens.slice(0, program), ...short].join(" ") + " *"
+  const start = tokens.findIndex((token) => !ASSIGNMENT.test(token)), whole = tokens.join(" ")
+  if (start < 0 || tokens.slice(0, start).some((token) => /["'\\$`]/.test(token))) return whole
+  const from = start + runnerWords(tokens.slice(start)), { size, key } = known(tokens.slice(from)), end = from + size
+  // Commands that only look run without a question. This one had something about it, like `cat .env`
+  if (Object.hasOwn(READ_ONLY, tokens[from] ?? "") || /^(?:echo|printf|printenv|find|test|\[)$/.test(tokens[from] ?? "")) return whole
+  if (end > tokens.length || tokens.slice(from + key, end).some((token) => token.startsWith("-"))) return whole
+  return tokens.slice(0, end).join(" ") + " *"
 }
 
 const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/
+
+/** Programs that delete, stop or set up something outside the project, or change what others use */
+const NEVER: ReadonlySet<string> = new Set((
+  "rm rmdir unlink shred dd truncate kill killall pkill crontab at systemctl service launchctl iptables ufw mount umount " +
+  "terraform tofu terragrunt pulumi kubectl helm skaffold kustomize aws az gcloud gsutil doctl eksctl flyctl fly heroku vercel netlify firebase wrangler serverless sls sst cdk cf sfdx vault consul ansible ansible-playbook " +
+  "apt apt-get dnf yum pacman brew snap psql mysql mongosh redis-cli sqlite3 twine sudo doas su ssh scp sftp curl wget nc"
+).split(" "))
+/** `npm run deploy:prod`, `./release.sh`, `docker push` */
+const CONSEQUENCES = /(?:^|[:_./-])(?:deploy|flush|fresh|rollback|downgrade|yank|clear|(?:un)?publish|deprecate|release|upload|push|destroy|delete|drop|purge|prune|uninstall|remove|rmi?|kill|reset|wipe|erase)(?:$|[:_./-])/i
+/** Programs with both kinds of subcommands. What isn't here asks every time */
+const HARMLESS_PARTS: Record<string, RegExp> = {
+  git: /^(?!push|reset|clean|checkout|switch|restore|rebase|filter-branch|update-ref|gc|config|branch|tag|submodule foreach|bisect run)/,
+  docker: /^(?:build|ps|images|logs|inspect|pull|compose (?:up|build|logs|ps|pull|config))/, podman: /^(?:build|ps|images|logs|inspect|pull)/,
+  make: /^(?!.*\binstall)/, ninja: /^(?!.*\binstall)/, cmake: /^(?!.*\binstall)/, go: /^(?!install)/,
+  gh: /^\S+ (?:view|list|status|diff|checks)/, glab: /^\S+ (?:view|list|status|diff)/,
+}
+
+/**
+ * May a yes to this command hold for longer than once? Not for what deletes, publishes or
+ * reaches machines: the next `terraform destroy` is another decision, and the button for it is
+ * next to the one for `npm test`.
+ */
+export function mayLast(tokens: string[]): boolean {
+  const pattern = alwaysPattern(tokens).replace(/ \*$/, ""), start = tokens.findIndex((token) => !ASSIGNMENT.test(token))
+  // In a rule these are wildcards
+  if (/[*?]/.test(pattern) || start < 0) return false
+  const command = tokens.slice(start), words = command.slice(runnerWords(command))
+  const program = (words[0] ?? "").split("/").at(-1)!
+  if (NEVER.has(program) || HARMLESS_PARTS[program]?.test(words.slice(1).join(" ")) === false) return false
+  // `npx supabase db reset`: the word that says so may stand behind those of the rule. Not in
+  // `pytest tests/test_delete.py`, where the subcommands are over
+  const end = words.findIndex((word, at) => at > 0 && !/^[a-z][\w:-]*$/i.test(word))
+  return ![...pattern.split(/\s+/), ...words.slice(0, end < 0 ? undefined : end)].some((word) => CONSEQUENCES.test(word))
+}
