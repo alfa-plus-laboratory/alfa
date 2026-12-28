@@ -112,7 +112,7 @@ function number(text: string | undefined): number | undefined {
 
 /** Bun's names next to the ones of the operating system */
 const UNREACHABLE = /\b(econnrefused|connectionrefused|enotfound|ehostunreach|enetunreach|eai_again)\b|unable to connect|dns_/i
-const BROKEN = /\b(econnreset|epipe|connectionclosed)\b|connection was closed|premature close/i
+const BROKEN = /\b(econnreset|epipe|connectionclosed)\b|connection was closed|premature close|ended without a finish reason/i
 const REFUSED = /\b(econnrefused|connectionrefused)\b|unable to connect/i
 const TLS = /\b(self.signed|unable_to_(verify|get)|cert_|certificate|err_tls)/i
 

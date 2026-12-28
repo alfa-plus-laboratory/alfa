@@ -23,7 +23,9 @@
  */
 import { captureOpenAIRequest } from "../request-metrics.ts"
 import { createOpenAI } from "@ai-sdk/openai"
+import { wrapLanguageModel } from "ai"
 import type { ModelConfig, ModelLimit } from "../../config/config.ts"
+import { settledFinish } from "../finish-reason.ts"
 import { chooseProfile, decideLimit, type Provider, type ResolvedModel } from "../registry.ts"
 import { HOSTED_PATIENCE, patientFetch } from "../transport.ts"
 import { DEFAULT_CONTEXT_LIMIT } from "../types.ts"
@@ -75,7 +77,7 @@ export function openAIProvider(options: {
       })
 
       return {
-        model: client.responses(modelID),
+        model: wrapLanguageModel({ model: client.responses(modelID), middleware: settledFinish }),
         replayReasoning: "none",
         replayResponses: true,
         singleSystem: true,

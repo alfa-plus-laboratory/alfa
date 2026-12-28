@@ -2111,7 +2111,7 @@ function recoveryLine(kind: RecoveryKind): string {
     case "thinking": return uiText("thinking didn't come to an end; asking again without it", "思考没有结束，关闭思考后重试", "思考が終わらないため、思考なしで再試行します")
     case "empty": return uiText("the reply was empty; asked again", "回复为空，已重新请求", "空の応答だったため、再度求めました")
     case "truncated": return uiText("the reply hit the output limit; asked for the rest", "回复达到输出上限，已要求继续", "応答が出力上限に達したため、続きを求めました")
-    case "cut-call": return uiText("a tool call hit the output limit and didn't run", "工具调用达到输出上限，未执行", "ツール呼び出しが出力上限に達し、実行されませんでした")
+    case "cut-call": return uiText("a tool call was cut off and didn't run", "工具调用被截断，未执行", "ツール呼び出しが途中で切れ、実行されませんでした")
   }
 }
 

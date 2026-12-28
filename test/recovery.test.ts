@@ -232,8 +232,8 @@ test("limits are counted in a row: a step that got somewhere starts them over", 
 })
 
 test("a provider's refusal isn't asked for again", async () => {
-  const h = setup([{ finish: "content-filter" }])
-  expect((await h.run()).steps).toBe(1)
+  const h = setup([{ finish: "content-filter", late: new Error("The provider refused this request.") }])
+  expect(await h.run()).toMatchObject({ verdict: "error", steps: 1 })
 })
 
 // ─────────────────────────────────────────────── Cut off by the output limit
@@ -263,6 +263,14 @@ test("★ a call cut off says so and why, its neighbour that it only has to be s
   // Half a file sent back would fill the window with what never happened
   expect(JSON.stringify(h.requests[1]!.messages)).not.toContain("xxxxx")
   expect(h.recoveries()).toEqual(["cut-call 1/3", "cut-call 2/3", "cut-call 3/3"])
+})
+
+test("★ calls that never run, for a reason nobody knows yet, end the turn after a few and not after a hundred", async () => {
+  let ran = 0
+  const h = setup([{ ...call("bash", { command: "ls" }), finish: "some_new_word" }], [tool("bash", () => String(ran++))])
+  expect(await h.run()).toMatchObject({ verdict: "truncated", steps: 4 })
+  expect(ran).toBe(0)
+  expect(h.results()[0]).toBe('This call did not run. Nothing changed. The reply had ended with "some_new_word".')
 })
 
 // ─────────────────────────────────────────────── Thinking without an end

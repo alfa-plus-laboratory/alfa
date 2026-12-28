@@ -28,6 +28,7 @@ import { streamText, wrapLanguageModel, type LanguageModelMiddleware, type Model
 import { contextLimits } from "../agent/limits.ts"
 import { adaptTools } from "./adapt-tools.ts"
 import { adjust } from "./adjust.ts"
+import { LLMError } from "./errors.ts"
 import { estimatePrompt } from "./estimate.ts"
 import { learn, serverFacts } from "./probe.ts"
 import type { LLMRegistry } from "./registry.ts"
@@ -465,6 +466,8 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
         }
         options.onRawUsage?.(part.usage.raw, part.usage.inputTokens, observedCacheUsage(part.usage), part.usage.outputTokens)
         yield { type: "step-finish", finishReason: part.finishReason, tokens: toTokens(part.usage) }
+        // Whatever came before it, nobody may take this for an answer
+        if (part.finishReason === "content-filter") yield { type: "error", error: refused(part.providerMetadata) }
         break
 
       case "error":
@@ -477,6 +480,14 @@ export async function* normalize(fullStream: AsyncIterable<TextStreamPart<ToolSe
         break
     }
   }
+}
+
+/** The provider's safety filter ended the reply. Anthropic says which rule it was */
+function refused(metadata: unknown): Error {
+  const details = (metadata as { anthropic?: { stopDetails?: { category?: string; explanation?: string } } } | undefined)?.anthropic?.stopDetails
+  const why = [details?.category && `(${details.category})`, details?.explanation].filter(Boolean).join(" ")
+  // The explanation can hold any words, "try again later" too
+  return Object.assign(new LLMError(uiText(`The provider refused this request. ${why}`, `服务商拒绝了该请求。${why}`, `プロバイダーがこのリクエストを拒否しました。${why}`).trim(), "invalid_request"), { isRetryable: false })
 }
 
 /** llama.cpp, when asked with `return_progress` */

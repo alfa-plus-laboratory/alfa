@@ -628,7 +628,8 @@ export class Loop {
 
 /** What went wrong with a finished reply, if anything did */
 function judge(reply: ProcessorOutcome, request: LLMRequest, info: ModelInfo | undefined): Exclude<RecoveryKind, "repeat" | "thinking"> | undefined {
-  if (reply.tools > 0) return reply.finishReason === "length" ? "cut-call" : undefined
+  // Without a limit on calls that don't run, a word nobody knows yet costs a hundred requests
+  if (reply.tools > 0) return reply.finishReason === "length" || reply.unrun ? "cut-call" : undefined
   // A progress note ends nothing, and the loop goes on by itself (isSettled)
   if (reply.commentary && reply.text.length === 0) return undefined
   // A large model with markup in a code block explains it; a small one tries to call something
@@ -636,8 +637,7 @@ function judge(reply: ProcessorOutcome, request: LLMRequest, info: ModelInfo | u
   const leaked = findLeakedCalls({ text, thinking: reply.reasoning }, request.tools, request.redirectTool)
   if (leaked && (!leaked.inThinking || reply.text.length === 0)) return "leaked-call"
   if (reply.finishReason === "length") return "truncated"
-  // A refusal by the provider isn't a slip: asking again gets it again
-  return reply.text.length === 0 && reply.finishReason !== "content-filter" ? "empty" : undefined
+  return reply.text.length === 0 ? "empty" : undefined
 }
 
 /** Unless code is all there is */

@@ -10,7 +10,9 @@
  */
 import { captureProviderRequest } from "../request-metrics.ts"
 import { createAnthropic } from "@ai-sdk/anthropic"
+import { wrapLanguageModel } from "ai"
 import type { ModelConfig, ModelLimit } from "../../config/config.ts"
+import { settledFinish } from "../finish-reason.ts"
 import { chooseProfile, CLAUDE_NAME, decideLimit, type Provider, type ResolvedModel } from "../registry.ts"
 import { HOSTED_PATIENCE, patientFetch } from "../transport.ts"
 import { clampEffort, DEFAULT_CONTEXT_LIMIT, REASONING_EFFORTS, type EffortLevel } from "../types.ts"
@@ -268,7 +270,7 @@ export function anthropicProvider(
       }
 
       return {
-        model: client(modelID),
+        model: wrapLanguageModel({ model: client(modelID), middleware: settledFinish }),
         // Thinking within one tool loop must be sent back verbatim, and sending it back
         // requires the signature. The entries without one (stream cut off midway; the
         // signature rides on reasoning-end) can only be dropped — sending them back is a
