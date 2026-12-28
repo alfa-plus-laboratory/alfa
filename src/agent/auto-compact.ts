@@ -24,12 +24,13 @@ import { splitTurns } from "../session/turns.ts"
 import { callHint, canCall } from "../tool/hint.ts"
 import type { TodoItem } from "../tool/todo.ts"
 import { applyCompaction, compactionMessage, unseenFrom, type CompactFn, type CompactResult } from "./compact.ts"
-import { estimateTokens, promptSize, resultTokens, sentResult } from "./context.ts"
+import { estimateTokens, promptSize, sentResult } from "./context.ts"
 import type { Emitter, UIEvent } from "./events.ts"
 import { contextLimits, type ContextLimits } from "./limits.ts"
 import type { RelieveInput } from "./loop.ts"
 import { latestPlan } from "./plan.ts"
 import { compactionIndex, liveHistory, loopStartIndex } from "./to-model-messages.ts"
+import { fitLines, resultTokens } from "../tool/fit.ts"
 
 /** These many of the newest results stay, whatever they cost */
 const KEEP_RESULTS = 3
@@ -303,18 +304,10 @@ function fairShare(sizes: readonly number[], room: number): number {
 }
 
 function cutTo(text: string, tokens: number, keep: "start" | "end"): string {
-  const lines = text.split("\n"), taken: string[] = []
-  // For the line that says so
-  let left = tokens - 35
-  for (const line of keep === "start" ? lines : lines.toReversed()) {
-    left -= resultTokens(line) + 0.4
-    if (left < 0) break
-    taken.push(line)
-  }
-  if (taken.length === 0) {
-    const chars = Math.max(0, (tokens - 35) * 2)
-    return keep === "start" ? `${text.slice(0, chars)}\n(Cut to fit. Ask for a smaller part.)` : `(Cut to fit. Ask for a smaller part.)\n${text.slice(-chars)}`
-  }
-  const said = `(Cut to fit: the ${keep === "start" ? "first" : "last"} ${taken.length} of ${lines.length} lines are here. Ask for a smaller part.)`
-  return keep === "start" ? [...taken, said].join("\n") : [said, ...taken.toReversed()].join("\n")
+  // 35 for the line that says so
+  const fitted = fitLines(text, tokens - 35, keep)
+  if (!fitted) return text
+  const lines = fitted.partLine ? "." : `: the ${keep === "start" ? "first" : "last"} ${fitted.kept} of ${fitted.total} lines are here.`
+  const said = `(Cut to fit${lines} Ask for a smaller part.)`
+  return keep === "start" ? `${fitted.text}\n${said}` : `${said}\n${fitted.text}`
 }

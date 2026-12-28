@@ -20,7 +20,6 @@ import {
   sliceHistory,
   SLICE_KEYS,
   promptSize,
-  resultTokens,
   toolTokens,
 } from "../src/agent/context.ts"
 import { applyCompaction, chooseTail, createCompactor, describeSession, withFileLedger } from "../src/agent/compact.ts"
@@ -47,6 +46,7 @@ import type { MessageWithParts, Part } from "../src/session/schema.ts"
 import { Store } from "../src/session/store.ts"
 import { registerBuiltins } from "../src/tool/builtin.ts"
 import { ToolRegistry } from "../src/tool/registry.ts"
+import { resultTokens } from "../src/tool/fit.ts"
 
 setColorEnabled(false)
 setInterfaceLanguage("en")

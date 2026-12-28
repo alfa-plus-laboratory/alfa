@@ -31,6 +31,7 @@ import { isMcpTool } from "../mcp/tools.ts"
 import { contextLimits, usable } from "./limits.ts"
 import { accumulateBilled, contextTokens, emptyTokens, safe } from "./tokens.ts"
 import { compactionPoint, liveHistory, loopStartIndex } from "./to-model-messages.ts"
+import { resultTokens } from "../tool/fit.ts"
 
 /**
  * Structural overhead of one message.
@@ -177,7 +178,6 @@ export const IMAGE_TOKENS = 1_600
 
 /** Characters per token. See the header */
 const PROSE_CHARS = 3.6
-const RESULT_CHARS = 3.1
 
 /**
  * Roughly how many tokens a piece of text is.
@@ -195,11 +195,6 @@ export function estimateTokens(text: string, perToken = PROSE_CHARS): number {
     else rest++
   }
   return Math.ceil(wide + rest / perToken)
-}
-
-/** The same for what a tool returned. See the header */
-export function resultTokens(text: string): number {
-  return estimateTokens(text, RESULT_CHARS)
 }
 
 /**
