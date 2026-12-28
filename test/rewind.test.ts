@@ -16,7 +16,7 @@ import { stubServer, type StubReply, type StubServer } from "./helpers/cli.ts"
 import { hostBench, type HostBench } from "./helpers/host.ts"
 
 setColorEnabled(false)
-let server: StubServer, bench: HostBench, script: StubReply[], fallback: (body: any) => StubReply | undefined
+let server: StubServer, bench: HostBench, script: StubReply[], fallback: (body: any) => StubReply | Promise<StubReply> | undefined
 beforeEach(() => {
   script = []; fallback = () => undefined
   server = stubServer(body => fallback(body) ?? script.shift() ?? { text: "done" })
@@ -97,15 +97,17 @@ describe("the session", () => {
   test("★ a subagent's changes belong to the turn that sent it out, also those it makes later", async () => {
     const host = await bench.open()
     let steps = 0
+    const secondTurn = Promise.withResolvers<void>()
     fallback = body => {
       if (!JSON.stringify(body.messages).includes("Your name in this session is")) return undefined
-      return steps++ === 0 ? { ...write("sub.txt", "S"), delayMs: 700 } : { text: "sub done" }
+      return steps++ === 0 ? secondTurn.promise.then(() => write("sub.txt", "S")) : { text: "sub done" }
     }
     script = [{ tools: [{ name: "task", args: { name: "helper", description: "help", prompt: "write sub.txt" } }] }, { text: "sent out" }, write("main.txt", "M"), { text: "main done" }]
     const queue = new TurnQueue(host)
     queue.submit({ text: "first" }); await queue.idle()
     queue.submit({ text: "second" }); await queue.idle()
     expect(read("sub.txt")).toBeUndefined()
+    secondTurn.resolve()
     await queue.drain()
     expect([read("sub.txt"), read("main.txt")]).toEqual(["S", "M"])
     const [first, second] = rewindPoints(host)
