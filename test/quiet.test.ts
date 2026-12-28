@@ -94,7 +94,8 @@ describe("one line at a time", () => {
       for (const b of some) expect([a + joint + b, quiet(a + joint + b)]).toEqual([a + joint + b, "looks"])
       for (const b of bad) for (const line of [a + joint + b, b + joint + a]) expect([line, quiet(line)]).toEqual([line, undefined])
     }
-  })
+    // Some thousand lines, git asked about a part of them: 2.5 s, and more on a busy machine
+  }, 30_000)
 
   test("a program that the project brings along is not the one of that name", () => {
     const path = process.env["PATH"]
