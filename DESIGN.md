@@ -5729,14 +5729,34 @@ does nothing is worse than no alfa.
 
 The shell reader (`tool/bash/parse.ts`) is a parser of the grammar agents write, compared with a real
 bash and a real zsh over generated texts. It replaced a splitter that knew no comments and no
-words. The criterion is the same everywhere: unreadable is an answer, a guess is not. "Harmless"
-needs options known to be harmless, and unknown ones go to review. There is one reading and not
-one per shell: where bash and zsh part, the word counts as hidden or the line as unreadable, and
-what an approval means does not depend on the machine it was given on.
+words. There is one reading and not one per shell: where bash and zsh part, the word counts as
+hidden or the line as unreadable, and what an approval means does not depend on the machine it
+was given on.
 
-`git status` starts what a repository's config names. Half of that is switched off through the
-environment, the other half has no fixed name (diff drivers, filters, includes), so a config
-that has one makes git an ordinary command (`env/git.ts`).
+### Two questions about a command, two readers
+
+"May this run without a look?" and "is this what a rule or a warning is about?" have opposite
+safe answers. Not knowing means no to the first and maybe to the second. One reader for both
+was taught loops, `case`, sed, awk, `find -exec` and xargs, so that fewer harmless lines would
+ask, and nearly each of them ran a hidden command in `plan`: an empty loop had no body to
+judge, `[[ x -eq 0 ]]` runs what stands in a value, a file name became a sed script.
+
+- `permission/quiet.ts` answers the first. It takes rows of simple commands made of plain
+  words, short enough to compare with both shells word by word, and a table of programs with
+  the options each may have. Any error in there is a no. The asymmetry: a harmless line that
+  asks costs a question, or the model takes a tool; a line wrongly let through runs in `plan`.
+  So a report that something harmless asks is a reason to add an option, never a construct.
+- `permission/shell.ts` and `inside.ts` answer the second. They unwrap as much as they can,
+  because there each thing more they find only adds a question.
+
+A line that passes the first gets an environment with nothing worth showing, in every mode. If it
+is wrong once more, there is no key to print.
+
+Git is asked where it would look and what it would read; a reading of our own differed from
+git's, and each difference ran a program. Settings of the repository have to be ones that start
+nothing. A config that names a program, a `.git` that is a file, a repository inside the
+workspace make git an ordinary command (`env/git.ts`), and the first message goes without its
+snapshot there.
 
 ### The modes are one ladder
 

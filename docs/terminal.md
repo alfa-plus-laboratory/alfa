@@ -266,7 +266,8 @@ The original editor and cursor are restored after approval or cancellation.
 
 "Session" and "always" name every rule they store, for example `npm test *`. There is
 neither for commands that delete, publish or reach machines, for a line whose parts can't
-be told, or for one that leaves the workspace.
+be told, or for one that leaves the workspace. What is stored counts for a command that
+stands by itself or in a row, not inside a loop, a condition or a group.
 
 Shift-Tab goes through confirm, default, acceptEdits, plan and auto. The choice is kept
 for the next start, except `plan` and `bypass`. A switch ends nothing that runs, neither
@@ -283,7 +284,10 @@ what goes on. When the terminal is closed, background commands end with alfa.
 | `bypass` | everything your rules allow | what your rules say asks |
 
 Up to 0.19 `default` let edits through, which is `acceptEdits` now. A mode saved by an
-older version is renamed at the first start, and alfa says so.
+older version is renamed at the first start, and alfa says so. `"permissionModes": 2` in
+`config.json` is the sign that `"permission": "default"` is meant as in this table: write
+both when you write the file by hand. Without the sign `-p` and hosts start in
+`acceptEdits` and print a line about it on stderr.
 
 `bypass` is reached with `--permission bypass`, `/permission bypass` or from a host
 program, never with Shift-Tab, and lasts for that session. `/settings` → Permissions can
@@ -295,6 +299,37 @@ Protected files are those that other programs run or trust: `.git`, CI workflows
 `.alfa`, `.husky`, shell start files and similar. Reading a file that may hold secrets
 asks too.
 
+### Commands that only look
+
+A command line runs by itself in `default`, `acceptEdits`, `plan` and `auto` only when it
+is plain in every part:
+
+- simple commands joined by `|`, `&&`, `||`, `;` or a new line. Of redirects only `2>&1` and
+  those to and from `/dev/null` are plain;
+- words without expansions, except `$?`, `$HOME` and `$PWD`, and `*` or `?` in the name of a
+  file that can't be one with secrets;
+- one of these programs, with options alfa knows: `ls`, `cat`, `head`, `tail`, `wc`, `nl`,
+  `sort`, `uniq`, `cut`, `tr`, `column`, `diff`, `cmp`, `comm`, `grep`, `rg`, `find` with
+  tests of names, sizes and times, `sed -n '10,20p'`, `jq` with a path, `tree`, `file`, `stat`,
+  `du`, `df`, `which`, `date`, `ps aux`, checksums, `echo`, `test -f` and a few alike, the
+  version of node, bun, deno, python, go, rustc and cargo, and `cd` into a folder of the
+  workspace as the first step;
+- `git status`, `log`, `diff`, `show`, `blame`, `ls-files`, `rev-parse` and `branch` with
+  options that only look.
+
+Everything else goes the way of the mode: loops, conditions, variables, `$(…)`, comments,
+`xargs`, `awk`, `find -exec`, an option nobody has listed. That is most often harmless, and
+it is meant this way: a list that tried to tell the harmless ones apart was wrong several
+times. Where nobody can answer, the model reads what stood in the way and which plain
+command or tool does the same.
+
+Such a line gets a small environment without your keys, and git looks without your own git
+settings. Git is not plain in a linked worktree, in a repository inside the workspace, and
+where the repository's config names a program, as `git lfs install --local` does: there it
+asks, and the first message to the model has no list of changed files.
+
+`mkdir`, `touch`, `cp` and `mv` with plain names inside the workspace count as edits.
+
 Your own rules are `permissions` in `config.json`:
 
 ```json
@@ -305,11 +340,16 @@ Your own rules are `permissions` in `config.json`:
 } }
 ```
 
-Deny is stronger than ask, and ask is stronger than allow. `//` starts an absolute path, `~/`
+Deny is stronger than ask, and ask is stronger than allow. An allow counts for a command that
+stands by itself or in a row, not inside a loop, a condition or a group. `//` starts an absolute path, `~/`
 is the home directory, other paths belong to the workspace, with the patterns of .gitignore.
 `Edit` covers every tool that writes, and both `Edit` and `Read` cover what a shell command
-visibly touches, also behind `sudo`, `env` or `sh -c`. What a program does by itself, or a
-file whose name only another command knows, is not in the text. The rules hold in every mode;
+visibly touches. `Bash` rules find their command anywhere in the line: also in a loop or in
+`$(…)`, behind `sudo`, `env`, `timeout`, `xargs`, `find -exec`, `fd -x`, `npx`, `uv run`, `mise
+exec`, `conda run` and similar, in `sh -c`, `git rebase -x` and `git submodule foreach`. A
+variable set in the same line stands for its value. Where a rule could apply and the text
+doesn't show whether it does (`$X file`, `cat {a,b}`), alfa asks. What a program does by itself
+is not in the text: a script, a Makefile, `awk` or `docker exec`. The rules hold in every mode;
 `/permission` lists them. A rule that can't be read, or that names a tool there isn't, stops
 the start.
 

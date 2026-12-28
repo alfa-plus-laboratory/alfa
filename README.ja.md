@@ -112,17 +112,22 @@ Shift-Tab でモードを切り替え、`--permission` でその実行だけの�
 | `auto` | 上記の判断を通ったもの | 明確に頼まれていない操作 |
 | `bypass` | すべて（審査なし） | なし |
 
+「見るだけのコマンド」とは、見るだけだとひと目で分かるものです。`ls`、`cat`、`grep`、`head`、`find -name`、`git log` などのプログラムを普段のオプションで使い、`|`、`&&`、`||`、`;` でつないだものが当てはまります。ループ、変数、`$(…)`、`xargs`、`awk`、または alfa が知らないオプションがあれば、その他のコマンドとして扱います。ワークスペース内の `mkdir`、`touch`、`cp`、`mv` は編集に数えます。
+
 他のプログラムが実行または信頼するファイル（`.git`、CI ワークフロー、シェルの起動ファイル）の編集は、`acceptEdits` でも確認します。`bypass` は Shift-Tab では選べません。`--permission bypass`、`/permission bypass`、ホストプログラムからのみ有効にでき、そのセッションだけで有効です。常に有効にするには設定から選びます。先に警告が出ます。
 
-`--permission dontAsk` は `default` と同じですが、確認が必要なものはすべて拒否します。自分のルールはどのモードでも有効です。
+`--permission dontAsk` は `default` と同じですが、確認が必要なものはすべて拒否します。`config.json` に書いた自分のルールはどのモードでも有効です。
 
 ```json
-{ "permissions": {
+{ "permission": "default", "permissionModes": 2,
+  "permissions": {
     "allow": ["Bash(npm test)"],
     "ask":   ["Bash(git push *)"],
     "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)"]
 } }
 ```
+
+`permission` は起動時のモードです。`"permissionModes": 2` も一緒に書いてください。ない場合、alfa は `"default"` を 0.20 より前の意味、つまり `acceptEdits` として扱い、その旨を表示します。
 
 これは判断であって隔離ではありません。alfa が実行するコマンドはあなたのアカウントの権限で動きます。Shell コマンド用の OS サンドボックスは実験的機能で、`/settings` から有効にできます。有効にすると、コマンドが書き込めるのはワークスペース、一時フォルダ、許可したフォルダだけです。秘密情報のファイルは見えず、git の設定と hooks、`.alfa` は読み取り専用になります。
 

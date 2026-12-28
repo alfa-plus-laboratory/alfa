@@ -114,17 +114,22 @@ Shift-Tab switches between the modes; `--permission` sets one for a run.
 | `auto` | what passes the check described above | what you did not clearly ask for |
 | `bypass` | everything, without a check | nothing |
 
+A command only looks when that is plain to see: programs such as `ls`, `cat`, `grep`, `head`, `find -name` or `git log` with their everyday options, joined by `|`, `&&`, `||` or `;`. With a loop, a variable, `$(…)`, `xargs`, `awk` or an option alfa doesn't know, it counts as any other command. `mkdir`, `touch`, `cp` and `mv` inside the workspace count as edits.
+
 An edit of a file that other programs run or trust (`.git`, CI workflows, shell start files) asks in `acceptEdits` too. `bypass` is not on Shift-Tab: it takes `--permission bypass`, `/permission bypass` or a host program and lasts for that session. Only the settings can make it permanent, after a warning.
 
-`--permission dontAsk` is `default` with a refusal in place of each question. Your own rules hold in every mode:
+`--permission dontAsk` is `default` with a refusal in place of each question. Your own rules in `config.json` hold in every mode:
 
 ```json
-{ "permissions": {
+{ "permission": "default", "permissionModes": 2,
+  "permissions": {
     "allow": ["Bash(npm test)"],
     "ask":   ["Bash(git push *)"],
     "deny":  ["Read(~/.ssh/**)", "Edit(//etc/**)"]
 } }
 ```
+
+`permission` is the mode to start in. Keep `"permissionModes": 2` next to it: without it, alfa reads `"default"` as versions before 0.20 meant it, which is `acceptEdits`, and says so.
 
 This is judgment, not isolation: what alfa runs has your account's access. An experimental OS sandbox for shell commands can be turned on in `/settings`. With it, commands write only to the workspace, a temporary folder and what you granted; files that hold secrets are hidden, and git's configuration and hooks and `.alfa` are read-only.
 

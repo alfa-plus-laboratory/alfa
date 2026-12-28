@@ -20,9 +20,11 @@ Before a tool runs, alfa answers one of three things: allow it, ask the user, or
 | `auto` | reading and edits in the workspace; everything else after a check | see below |
 | `bypass` | everything that no rule forbids | nothing |
 
-`bypass` is not on shift-tab. The command line, `/permission bypass` or a host program switch it on for that session; only `/settings` saves it, after a warning. Up to version 0.19 `default` let edits through; a mode saved by such a version is read as `acceptEdits`.
+`bypass` is not on shift-tab. The command line, `/permission bypass` or a host program switch it on for that session; only `/settings` saves it, after a warning. Up to version 0.19 `default` let edits through; a mode saved by such a version is read as `acceptEdits`. Whoever writes `"permission": "default"` into `{{configFile}}` by hand needs `"permissionModes": 2` next to it, or it is read in the old way.
 
 With `{{program}} -p`, or wherever nobody can answer, a call that would ask is denied. `{{program}} --permission <mode>` sets the mode for one run; `dontAsk` there is `default` with a refusal in place of each question.
+
+A command only looks when that is plain to see: simple commands joined by `|`, `&&`, `||` or `;`, with literal words and known options. These are `ls`, `cat`, `head`, `tail`, `wc`, `sort`, `grep`, `rg`, `find` without actions, `sed -n '10,20p'`, `diff`, `jq` with a path, `git status`, `log`, `diff`, `show`, `blame` and similar. A loop, a condition, a variable other than `$HOME`, `$PWD` and `$?`, `$(…)`, a comment, `xargs`, `awk` or an unknown option makes it one of the other commands, however harmless it is. So does git in a linked worktree or in a repository whose config names a program. `mkdir`, `touch`, `cp` and `mv` inside the workspace count as edits.
 
 ## Rules of the user
 
@@ -42,7 +44,7 @@ Without a rule of the user:
 
 - Reading asks for files that may hold secrets, such as `.env`, private keys and cloud credentials.
 - Editing files that other programs run or trust asks in `acceptEdits` too: `.git`, CI workflows, `.alfa`, `.husky`, shell start files and similar.
-- A shell command is judged by its structure too: a redirect into a file, `$(...)`, sudo and network access ask, whatever the command is called. Each part of a pipe is judged on its own.
+- A shell command is judged by its structure too: a redirect into a file, `$(...)`, sudo and network access ask, whatever the command is called. Each part of a pipe is judged on its own. A saved approval doesn't count inside a loop, a condition or a group.
 - Tests, builds and the project's scripts ask, because the project decides what they run. One "always" for `npm test` ends that.
 - webfetch, websearch and MCP tools ask, because the address or the request can come from a page and not from the user.
 

@@ -65,6 +65,13 @@ Permissions
   What it was before is the new mode `acceptEdits`: edits in the workspace run, commands ask.
   If `default` was your saved mode, alfa switches you to `acceptEdits` at the first start and
   says so.
+- What "only looks" is short and strict: commands such as `ls`, `grep`, `head`, `git log` with
+  everyday options, joined by `|`, `&&`, `||` or `;`. Loops, variables, `$(…)`, `xargs`, `awk`
+  and options alfa doesn't know ask like other commands. `mkdir`, `touch`, `cp` and `mv` inside
+  the workspace count as edits. Where nobody can answer, the model is told what stood in the
+  way and what works instead. `docs/terminal.md` has the list.
+- `"permission": "default"` written by hand needs `"permissionModes": 2` next to it. Without
+  it `-p` and hosts say on stderr that they start in `acceptEdits`.
 - Tests and builds ask once, whatever they are written in, and "always" remembers them.
   Before, `npm test` ran without a question and `./gradlew test` asked every time.
 - New modes: `acceptEdits`, `plan` and `bypass`. In `plan` nothing changes until you approve
@@ -81,7 +88,8 @@ Permissions
 - An approval card says in one line, in your language, why it asks.
 - Your own rules: `permissions` with `allow`, `ask` and `deny` in `config.json`, for commands,
   files, web sites and MCP tools. They hold in every mode, also for a command behind `sudo`,
-  `env` or `sh -c`. `/permission` lists them, and a misspelt tool name is an error.
+  `env` or `sh -c` and for a file whose name is in a variable of the same line. Where the line
+  doesn't show whether a rule applies, alfa asks. `/permission` lists them, and a misspelt tool name is an error.
 - grep never stops to ask. It skips files that may hold secrets and names them.
 - In auto, throwing away uncommitted work, a forced push and publishing a package need your
   own words. After two failed checks in a row you are asked.
@@ -140,12 +148,14 @@ For scripts and other programs
 
 Security
 
-- Shell commands are read by a real parser, so what asks, what is refused and what counts as
-  harmless follows what the shell will run.
+- Shell commands are read by a real parser, so what asks and what is refused follows what the
+  shell will run. What runs without a question goes through a second, much stricter reader, and
+  gets an environment without your keys in every mode.
 - "Always" for a command covers what the card showed and no more. Saved approvals that
   reached further are dropped, so alfa may ask again once.
-- git that only looks starts no program a repository's configuration names, and alfa runs git
-  in a folder only after you trusted it. Project instructions, skills and notes that are links
+- git that only looks starts no program a repository's configuration names, nor one of its
+  submodules', and alfa runs git in a folder only after you trusted it. Where the configuration
+  names one, and in a linked worktree, `git status` asks. Project instructions, skills and notes that are links
   to files elsewhere are not loaded.
 - What zsh reads differently from bash is taken into account.
 - The approval of a project's MCP server belongs to its exact definition, and `/mcp` shows
