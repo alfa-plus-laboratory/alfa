@@ -29,7 +29,8 @@ import type { UIEvent } from "../agent/events.ts"
 import { programName } from "../env/program.ts"
 import { t, uiText } from "../i18n/index.ts"
 import { errorKind } from "../llm/errors.ts"
-import { padToWidth, splitAtWidth, stripAnsi, wrapHanging, wrapToWidth } from "./width.ts"
+import { refusal } from "./reasons.ts"
+import { padToWidth, splitAtWidth, stripAnsi, truncateToWidth, wrapHanging, wrapToWidth } from "./width.ts"
 import { terminalText } from "./terminal-text.ts"
 import type { ReasoningPart, ToolPart } from "../session/schema.ts"
 import type { Tokens } from "../llm/types.ts"
@@ -161,14 +162,14 @@ export class Renderer {
         break
 
       case "retry":
-        this.line(
+        this.notice(
           theme.yellow(`  ↻ ${t.retrying(event.message, `${(event.delayMs / 1000).toFixed(1)}s`, event.attempt, event.maxAttempts)}`),
         )
         break
 
       case "error":
-        this.line(theme.red(`  ✗ ${event.error.message}`))
-        if (errorKind(event.error) === "authentication_failed") this.line(theme.dim(`    ${this.speakers
+        this.notice(theme.red(`  ✗ ${event.error.message}`))
+        if (errorKind(event.error) === "authentication_failed") this.notice(theme.dim(`    ${this.speakers
           ? uiText("The provider refused the key. Change it in /settings → Providers & keys.", "厂商拒绝了这个密钥，可在 /settings → 厂商与密钥 中修改。", "プロバイダーがキーを拒否しました。/settings → 接続とキー で変更できます。")
           : uiText(`The provider refused the key. Change it with ${programName()} auth login.`, `厂商拒绝了这个密钥，可用 ${programName()} auth login 修改。`, `プロバイダーがキーを拒否しました。${programName()} auth login で変更できます。`)}`))
         break
@@ -203,7 +204,10 @@ export class Renderer {
         this.newlineIfNeeded()
         if (!this.glued) this.line("")
         this.glued = false
-        this.line(theme.accent(`  ● ${shownName(part.tool)}`) + ` ${summarize(part, this.root)}`)
+        {
+          const head = theme.accent(`  ● ${shownName(part.tool)}`) + ` ${summarize(part, this.root)}`
+          this.line(this.speakers ? truncateToWidth(head, this.width()) : head)
+        }
         this.lastAnnounced = part.id
         this.planText(part)
         return
@@ -251,7 +255,7 @@ export class Renderer {
           if (!live) this.line(theme.error(`    ✗ ${this.owner(part)}${interrupted ? t.interrupted : t.promptRejected}`))
           return
         }
-        this.line(theme.error(`    ✗ ${this.owner(part)}${firstLine(part.state.error)}`))
+        this.notice(theme.error(`    ✗ ${this.owner(part)}${refusal(part.state.error) ?? firstLine(part.state.error)}`))
         return
       }
     }
@@ -338,6 +342,11 @@ export class Renderer {
   line(text: string): void {
     this.newlineIfNeeded()
     this.sink.write(redact(text) + "\n")
+  }
+
+  /** A sentence of ours. In a terminal it breaks between words and hangs under itself; code and paths stay whole lines */
+  notice(text: string): void {
+    this.line(this.speakers ? wrapHanging(text, this.width(), "    ").join("\n") : text)
   }
 
   write(text: string): void {
@@ -642,7 +651,7 @@ export function outcomeLine(part: ToolPart, root = ""): string {
   //   whole line that must not be dropped — everything else is just "did it work".
   //   See tool/untrusted.ts
   const flagged = numberOf(meta["flagged"])
-  if (flagged !== undefined && flagged > 0) bits.push(`⚠ ${flagged} flagged`)
+  if (flagged !== undefined && flagged > 0) bits.push(uiText(`⚠ ${flagged} flagged`, `⚠ ${flagged} 处可疑内容`, `⚠ 不審な記述 ${flagged} 件`))
 
   const additions = numberOf(meta["additions"])
   const deletions = numberOf(meta["deletions"])
@@ -652,7 +661,7 @@ export function outcomeLine(part: ToolPart, root = ""): string {
 
   const exit = meta["exit"]
   if (typeof exit === "number") bits.push(exit === 0 ? "exit 0" : `exit ${exit}`)
-  else if (exit === null) bits.push("killed")
+  else if (exit === null) bits.push(uiText("killed", "已终止", "強制終了"))
 
   const decision = meta["decision"]
   if (decision === "approved") bits.push(uiText("approved", "已批准", "承認済み"))
@@ -660,17 +669,17 @@ export function outcomeLine(part: ToolPart, root = ""): string {
   if (decision === "off") bits.push(uiText("plan mode is off", "不在 plan 模式", "plan モードではありません"))
 
   const count = numberOf(meta["matches"]) ?? numberOf(meta["count"])
-  if (count !== undefined) bits.push(`${count} match${count === 1 ? "" : "es"}`)
+  if (count !== undefined) bits.push(uiText(`${count} match${count === 1 ? "" : "es"}`, `${count} 处匹配`, `${count} 件一致`))
 
   const lines = numberOf(meta["lines"])
-  if (lines !== undefined) bits.push(`${lines} line${lines === 1 ? "" : "s"}`)
+  if (lines !== undefined) bits.push(uiText(`${lines} line${lines === 1 ? "" : "s"}`, `${lines} 行`, `${lines} 行`))
 
   // The two network ones. HTTP status is judged separately from exit — 200 and exit 0
   // aren't the same thing, and a 404 page was still "successfully" fetched
   const status = numberOf(meta["status"])
   if (status !== undefined) bits.push(String(status))
   const hits = numberOf(meta["hits"])
-  if (hits !== undefined) bits.push(`${hits} result${hits === 1 ? "" : "s"}`)
+  if (hits !== undefined) bits.push(uiText(`${hits} result${hits === 1 ? "" : "s"}`, `${hits} 条结果`, `${hits} 件`))
 
   // What the user picked (ask), or what the dispatched thing is called (task / job).
   // This line is the only thing visible when looking back through the record — without
@@ -680,7 +689,7 @@ export function outcomeLine(part: ToolPart, root = ""): string {
   const job = meta["job"]
   if (typeof job === "string" && job.length > 0) bits.push(job)
 
-  if (meta["truncated"] === true) bits.push("truncated")
+  if (meta["truncated"] === true) bits.push(uiText("truncated", "已截断", "一部省略"))
 
   if (bits.length > 0) return bits.join(" · ")
   // When falling back to the first output line, shorten workspace paths — an absolute

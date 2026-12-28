@@ -948,7 +948,7 @@ export function restore(
  * that only reports the total keeps people guessing wrong.
  */
 function contextCommand(deps: InteractiveDeps): void {
-  deps.reply(renderContextReport(deps.measure(), deps.spec()))
+  deps.reply(renderContextReport(deps.measure(), deps.spec(), process.stdout.columns ?? 80))
 }
 
 /**

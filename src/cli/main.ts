@@ -578,7 +578,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    * Receipts for user actions go into the transcript; auto's silent allows don't get a
    * receipt of their own.
    */
-  const receipt = (line: string): void => renderer.line(line)
+  const receipt = (line: string): void => renderer.notice(line)
   /**
    * Replies go into the same timeline as the model's text. While an interactive slash
    * command runs (asCommand), they hang under its echo instead of as bare lines — see
@@ -947,8 +947,8 @@ function banner(deps: InteractiveDeps): void {
   const { renderer } = deps
   const column = Math.max(...[t.bannerModel, t.bannerWindow, t.bannerCwd, t.bannerRoot, t.bannerRules].map(displayWidth))
   const label = (text: string) => theme.dim(`  ${padToWidth(text, column)} `)
-  const warn = (line: string) => renderer.line(theme.yellow(`  ${line}`))
-  const danger = (line: string) => renderer.line(theme.red(`  ${line}`))
+  const warn = (line: string) => renderer.notice(theme.yellow(`  ${line}`))
+  const danger = (line: string) => renderer.notice(theme.red(`  ${line}`))
   renderer.line(theme.bold(`alfa ${VERSION}`))
   renderer.line(label(t.bannerModel) + theme.dim(deps.spec()))
   // How big the window is should be known before starting work: it decides how long this

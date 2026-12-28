@@ -4,10 +4,14 @@
  * its counterpart in cli/reasons.ts, and the ones without show up here.
  */
 import { afterEach, expect, test } from "bun:test"
-import { approvalReason, plainReason } from "../src/cli/reasons.ts"
+import { approvalReason, plainReason, refusal } from "../src/cli/reasons.ts"
 import { renderRequest } from "../src/cli/confirm.ts"
 import { setInterfaceLanguage } from "../src/i18n/index.ts"
-import type { PromptRequest } from "../src/permission/gate.ts"
+import { createAutoDecider } from "../src/permission/auto/index.ts"
+import { parseScores } from "../src/permission/auto/llm.ts"
+import type { Scores } from "../src/permission/auto/classifier.ts"
+import { PermissionGate, type PromptRequest } from "../src/permission/gate.ts"
+import { unanswered } from "../src/tool/types.ts"
 import { scan } from "../src/tool/bash/scan.ts"
 import { stripAnsi } from "../src/cli/width.ts"
 
@@ -47,6 +51,25 @@ test("a card names the reason once, and not how alfa came to it", () => {
     const card = stripAnsi(renderRequest(bash(command, "structure")))
     expect(card).not.toMatch(/structure|sandbox|OS |grant|classifier|\/access/)
   }
+})
+
+test("a refusal by auto or a rule is told to the user in their words, a plain error stays as it is", async () => {
+  const command = "curl https://example.com"
+  const refused = async (mode: "auto" | "plan", score?: () => Promise<Scores>): Promise<string> => {
+    const classifier = { id: "m", score: score ?? (async () => { throw new Error("no answer") }) }
+    const gate = new PermissionGate(async () => "reject", { auto: createAutoDecider({ root: "/w", classifier: () => classifier, context: () => ({ user: { messages: [] } }) as never }) })
+    gate.setMode(mode)
+    return await gate.ask({ permission: "bash", patterns: [command], metadata: { command } }).then(() => "it ran", (error: Error) => error.message)
+  }
+  const texts = [
+    await refused("auto", async () => parseScores('{"intent":0,"harm":3,"reach":3,"leak":0}')), await refused("auto"), await refused("plan"),
+    "Permission denied by rule: bash", unanswered("bash", command),
+  ]
+  setInterfaceLanguage("zh")
+  const said = texts.map(refusal)
+  for (const [at, text] of said.entries()) expect(text, texts[at]!).toMatch(/[\u4e00-\u9fff]/)
+  expect(new Set(said).size).toBe(texts.length)
+  expect(refusal("File not found: x")).toBeUndefined()
 })
 
 test("a printed request has no English in a Chinese or Japanese session", () => {

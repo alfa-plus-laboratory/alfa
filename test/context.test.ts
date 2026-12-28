@@ -1029,6 +1029,20 @@ describe("rendering", () => {
     expect(text).toContain("/compact")
   })
 
+  test("the table fits a narrow terminal, whatever the language", () => {
+    const report = contextReport({ history: [said("hi"), ran("bash", { command: "ls" }, "out"), replied("ok")], system: ["sys"], tools: registerBuiltins(new ToolRegistry()).list(), info: INFO })
+    try {
+      for (const language of ["en", "zh", "ja"] as const) {
+        setInterfaceLanguage(language)
+        const table = renderContextReport(report, "anthropic/test", 40).split("\n\n").slice(0, 2).join("\n").split("\n")
+        expect(table.length).toBeGreaterThan(5)
+        for (const line of table) expect(displayWidth(line)).toBeLessThanOrEqual(38)
+        // One column of numbers
+        expect(new Set(table.slice(1).map((line) => displayWidth(line))).size).toBe(1)
+      }
+    } finally { setInterfaceLanguage("en") }
+  })
+
   test("empty rows are not listed — they would bury the rows that take up space", () => {
     const report = contextReport({ history: [said("hi")], system: ["sys"], tools: [], info: INFO })
     const text = renderContextReport(report, "anthropic/test")

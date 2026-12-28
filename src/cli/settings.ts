@@ -11,7 +11,7 @@
  * instead, and providers through cli/providers.ts.
  */
 import { FLOW_WINDOW, FLOW_WINDOW_MAX, FLOW_WINDOW_MIN, MAX_AGENT_JOBS } from "../agent/flow.ts"
-import { t, uiText as tr } from "../i18n/index.ts"
+import { uiText as tr } from "../i18n/index.ts"
 import { choose, type Choice, type Form } from "./form.ts"
 import { addProviderModels, manageProviders } from "./providers.ts"
 import { modeInfo } from "../permission/mode.ts"
@@ -70,8 +70,9 @@ const entry = (value: string, label: string, description?: string): Choice => ({
 const back = () => entry("back", tr("Back", "返回", "戻る"))
 const onOff = () => [entry("on", tr("On", "开启", "オン")), entry("off", tr("Off", "关闭", "オフ"))]
 const enabled = (value: boolean) => value ? tr("On", "开启", "オン") : tr("Off", "关闭", "オフ")
+const modelsDefault = () => tr("Model's default", "模型默认", "モデルの既定")
 const languages = () => [entry("auto", tr("Automatic", "自动", "自動")), entry("en", "English"), entry("zh", "中文"), entry("ja", "日本語")]
-const trustName = (state: string) => ({ trusted: tr("trusted", "已信任", "信頼済み"), checking: tr("being checked", "检查中", "確認中"), concerns: tr("suspicious", "有可疑内容", "要注意") })[state] ?? tr("not trusted", "未信任", "未信頼")
+const trustName = (state: string) => ({ trusted: tr("Trusted", "已信任", "信頼済み"), checking: tr("Being checked", "检查中", "確認中"), concerns: tr("Suspicious", "有可疑内容", "要注意") })[state] ?? tr("Not trusted", "未信任", "未信頼")
 const menu = (form: Form, title: string, items: Choice[], initial?: string) => choose(form, title, items, initial, { receipt: false })
 
 export async function settings(form: Form, host: SettingsHost, page?: string): Promise<void> {
@@ -100,11 +101,11 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
         look("toolOutput", tr("Compact shows a preview; expanded prints full output.", "精简显示输出摘要；展开显示完整输出。", "要約または完全な出力を表示。")),
         look("animation", tr("The moving mark and the clock while alfa works.", "运行时的动态标志和计时。", "実行中に動くマークと経過時間。")),
         look("reasoning", tr("Preview shows the last lines while it thinks; full keeps all of it in the transcript.", "预览只显示最新几行；全文会写进对话记录。", "プレビューは最新の数行のみ、全文は会話記録に残します。")),
-        { value: "thinking", label: tr("Thinking", "扩展思考", "思考"), current: s.thinking === undefined ? tr("Model's default", "模型默认", "モデルの既定") : enabled(s.thinking) },
-        { value: "effort", label: tr("Reasoning effort", "推理强度", "推論の深さ"), current: s.effort ?? t.effortProviderDefault, description: tr("How hard the model thinks. Subagents follow it unless their task says otherwise.", "模型思考的深度。子代理默认跟随，除非任务另行指定。", "モデルが考える深さ。サブエージェントもタスクで指定がなければこれに従います。") },
+        { value: "thinking", label: tr("Thinking", "扩展思考", "思考"), current: s.thinking === undefined ? modelsDefault() : enabled(s.thinking) },
+        { value: "effort", label: tr("Reasoning effort", "推理强度", "推論の深さ"), current: s.effort ?? modelsDefault(), description: tr("How hard the model thinks. Subagents follow it unless their task says otherwise.", "模型思考的深度。子代理默认跟随，除非任务另行指定。", "モデルが考える深さ。サブエージェントもタスクで指定がなければこれに従います。") },
         { value: "permission", label: tr("Permissions", "权限模式", "権限モード"), current: s.permission },
         { value: "classifier", label: tr("Auto classifier", "auto 分类器", "auto 分類器"), current: s.classifierOff ? tr("Off", "关闭", "オフ") : s.classifier ?? tr("Same as model", "同主模型", "モデルと同じ"), description: tr("The model that checks risky operations in auto mode, or off.", "auto 模式下检查高风险操作的模型，也可以关闭。", "auto モードで危険な操作を確認するモデル。オフにもできます。") },
-        { value: "access", label: tr("External paths", "外部目录访问", "外部パス"), current: String(host.access.list().length || tr("none", "无", "なし")) },
+        { value: "access", label: tr("External paths", "外部目录访问", "外部パス"), current: String(host.access.list().length || tr("None", "无", "なし")) },
         { value: "trust", label: tr("Project trust", "项目信任", "プロジェクトの信頼"), current: trustName(s.trust) },
         look("interface"),
         look("reply"),
@@ -162,7 +163,7 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
         const menus: Record<string, { title: string; items: Choice[]; current?: string; command: string }> = {
           sandbox: { title: tr("OS sandbox (experimental)", "沙盒（功能不完整）", "OS サンドボックス（実験的機能）"), items: onOff(), current: s.sandbox ? "on" : "off", command: "/sandbox" },
           thinking: { title: tr("Thinking", "扩展思考", "思考"), items: onOff(), current: s.thinking === false ? "off" : "on", command: "/think" },
-          effort: { title: tr("Reasoning effort", "推理强度", "推論の深さ"), items: [entry("default", t.effortProviderDefault), ...["none", "low", "medium", "high", "xhigh", "max"].map(level => entry(level, level))], current: s.effort ?? "default", command: "/effort" },
+          effort: { title: tr("Reasoning effort", "推理强度", "推論の深さ"), items: [entry("default", modelsDefault()), ...["none", "low", "medium", "high", "xhigh", "max"].map(level => entry(level, level))], current: s.effort ?? "default", command: "/effort" },
           permission: { title: tr("Permissions", "权限模式", "権限"), items: [entry("confirm", "confirm", tr("Ask before each operation", "每次操作都询问", "操作ごとに確認")), entry("default", "default", tr("Follow the permission rules", "遵循权限规则", "権限ルールに従う")), entry("acceptEdits", "acceptEdits", modeInfo("acceptEdits").hint), entry("plan", "plan", modeInfo("plan").hint), entry("auto", "auto", tr("Work automatically; major risks are blocked", "自动工作；重大风险会被拦截", "自動で作業し、重大リスクはブロック")), entry("bypass", "bypass", modeInfo("bypass").hint)], current: s.permission, command: "/permission" },
           trust: { title: tr("Project trust", "项目信任", "プロジェクトの信頼"), items: [...onOff(), entry("check", tr("Review project instructions", "审查项目说明", "プロジェクト指示を確認"))], current: s.trust === "trusted" ? "on" : "off", command: "/trust" },
           check: { title: tr("Automatic check", "自动检查", "自動チェック"), items: [...onOff(), entry("run", tr("Run now", "立即运行", "今すぐ実行"))], current: s.check ? "on" : "off", command: "/check" },

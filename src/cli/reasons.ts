@@ -44,6 +44,20 @@ export function plainReason(reason: string): string {
   return entry ? entry[1](reason.slice(reason.indexOf(": ") + 2)) : reason
 }
 
+/** A refusal by a mode or a rule, whose text tells the model what to do next */
+const REFUSED: ReadonlyArray<[RegExp, () => string]> = [
+  [/^Blocked by the auto-mode classifier/, () => uiText("auto held this back: it has a risk that your request does not cover", "auto 拦下了这一步：有风险，且不在你的要求之内", "auto が止めました：依頼の範囲を超えるリスクがあります")],
+  [/^Blocked for now: the auto-mode classifier/, () => uiText("auto held this back: its risk check gave no usable answer", "auto 拦下了这一步：风险检查没有给出可用的结果", "auto が止めました：リスク判定の結果が得られませんでした")],
+  [/^Permission denied by rule/, () => uiText("your rules deny this", "你的规则禁止此操作", "あなたのルールで禁止されています")],
+  [/^Permission denied: plan mode is on/, () => uiText("not run: plan mode changes nothing", "未执行：plan 模式不做任何改动", "未実行：plan モードでは変更しません")],
+  [/ needs approval, and nobody can give it in this run/, () => uiText("not run: this needs your approval, and nobody can be asked here", "未执行：需要你确认，而这里无法询问", "未実行：承認が必要ですが、ここでは確認できません")],
+]
+
+/** A failed call's error for the person at the screen; undefined = it is a plain error */
+export function refusal(error: string): string | undefined {
+  return REFUSED.find(([known]) => known.test(error))?.[1]()
+}
+
 /** What was found about this operation, each thing once */
 export function findings(request: PromptRequest): string[] {
   return [...new Set((request.reasons ?? []).map(plainReason))]

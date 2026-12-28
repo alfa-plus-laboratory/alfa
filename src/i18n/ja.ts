@@ -136,7 +136,7 @@ export const ja: Catalog = {
   ctxCompactHint: "/compact で履歴を引き継ぎ要約にまとめ、大半を空けられます",
   ctxSpentShort: (input: string, output: string) => `入 ${input} · 出 ${output}`,
   ctxSpent: (total: string, input: string, output: string) =>
-    `このセッションでの消費は合計 ${total} —— 入力 ${input}、出力 ${output}`,
+    `このセッションでの消費は合計 ${total} tokens —— 入力 ${input}、出力 ${output}`,
   ctxSpentCached: (cached: string) => `うち ${cached} はキャッシュから`,
   ctxSpentScope: "すべてのモデル・サブエージェント・チェックの累計です。再開後は一部欠ける場合があり、請求額ではありません",
   ctxSpentWhy: "毎ターン履歴全体を送り直すため、この数字はウィンドウをはるかに超えて増えます",

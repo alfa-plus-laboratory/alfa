@@ -104,18 +104,16 @@ export function gradientGauge(ratio: number, width: number): string {
   return out
 }
 
-const LABEL_WIDTH = 20
 const BAR_WIDTH = 14
 
 /**
  * The body of `/context`.
  *
- * The width isn't supplied by the caller: a slash command's reply is a block of text
- * printed into the scrollback, at whatever width the terminal happens to be. So it's
- * drawn in a fixed layout that fits even a narrow terminal, so it never wraps — a table
- * mangled by wrapping is harder to read than a plain column of numbers.
+ * A table mangled by wrapping is harder to read than a plain column of numbers, so a
+ * narrow terminal gets the numbers without their bars.
  */
-export function renderContextReport(report: ContextReport, model: string): string {
+export function renderContextReport(report: ContextReport, model: string, columns = 80): string {
+  const narrow = columns < 66
   const paint = paintFor(report.ratio)
   const percent = Math.round(report.ratio * 100)
   const lines: string[] = []
@@ -124,15 +122,22 @@ export function renderContextReport(report: ContextReport, model: string): strin
     "  " +
       theme.bold(t.ctxTitle) +
       "  " +
-      gradientGauge(report.ratio, 24) +
-      "  " +
+      (narrow ? "" : gradientGauge(report.ratio, 24) + "  ") +
       // The percentage is **the same color as the end of the bar**: both say the same
       // thing, and mismatched colors read as saying two different things
       theme.bold(rampPaint(report.ratio)(`${report.estimated ? "~" : ""}${percent}%`)) +
-      theme.dim(`   ${compact(report.used)} / ${compact(report.budget)}`),
+      theme.dim(`  ${compact(report.used)} / ${compact(report.budget)}`),
   )
   lines.push("")
 
+  const labels = Math.max(18, ...report.slices.filter((slice) => slice.tokens > 0).map((slice) => displayWidth(sliceLabel(slice.key)))) + 1
+  const row = (label: string, tokens: number, share: number, paint: (text: string) => string): string => {
+    const percent = Math.round(share * 100)
+    // Taking up space yet showing 0% reads as "this item costs nothing". It does cost, just
+    // under one percent
+    const shown = percent === 0 && tokens > 0 ? "<1%" : `${percent}%`
+    return "  " + theme.dim(padToWidth(label, labels)) + padRight(compact(tokens), 6) + theme.dim(padRight(shown, 6)) + (narrow ? "" : "  " + paint(gauge(share, BAR_WIDTH)))
+  }
   for (const slice of report.slices) {
     // Items taking up nothing aren't listed. Leaving them out makes the items that really
     // take space stand out better than an extra 0 would
@@ -169,21 +174,6 @@ export function renderContextReport(report: ContextReport, model: string): strin
   else lines.push(theme.dim(`  ${t.ctxCompactHint}`))
 
   return lines.join("\n")
-}
-
-function row(label: string, tokens: number, share: number, paint: (text: string) => string): string {
-  const percent = Math.round(share * 100)
-  // Taking up space yet showing 0% reads as "this item costs nothing". It does cost, just
-  // under one percent
-  const shown = percent === 0 && tokens > 0 ? "<1%" : `${percent}%`
-  return (
-    "  " +
-    theme.dim(padToWidth(label, LABEL_WIDTH)) +
-    padRight(compact(tokens), 8) +
-    theme.dim(padRight(shown, 6)) +
-    "  " +
-    paint(gauge(share, BAR_WIDTH))
-  )
 }
 
 /**
