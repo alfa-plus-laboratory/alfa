@@ -98,14 +98,15 @@ export function ruleSuggestion(request: PromptRequest, tool: string): Array<{ to
 export function permissionSuggestions(request: PromptRequest, tool: string): Json[] {
   if (request.permission.startsWith("path.")) {
     if (request.forbidAlways) return []
-    return ["session", "localSettings"].map((destination) => ({ type: "addDirectories", directories: request.patterns, destination }))
+    return ["session", "localSettings"].map((destination) => ({ type: "addDirectories", directories: request.alwaysPatterns, destination }))
   }
   const out: Json[] = []
   if (request.permission === "edit" || request.permission === "exit_plan") out.push({ type: "setMode", mode: "acceptEdits", destination: "session" })
   const rules = ruleSuggestion(request, tool)
   if (rules.length === 0) return out
-  if (!request.forbidAlways) out.push({ type: "addRules", rules, behavior: "allow", destination: "localSettings" })
+  // The shorter one first: the first button is the one tapped on a phone
   if (!request.forbidAlways || request.allowSession) out.push({ type: "addRules", rules, behavior: "allow", destination: "session" })
+  if (!request.forbidAlways) out.push({ type: "addRules", rules, behavior: "allow", destination: "localSettings" })
   return out
 }
 

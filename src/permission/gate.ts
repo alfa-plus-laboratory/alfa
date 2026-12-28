@@ -26,16 +26,18 @@ import { uiText } from "../i18n/index.ts"
 import { callHint } from "../tool/hint.ts"
 import type { Answerer, AskDecision, AskInput, PlanDecision } from "../tool/types.ts"
 import { brief, PermissionDeniedError, unanswered } from "../tool/types.ts"
-import { alwaysPattern } from "./arity.ts"
+import { alwaysPattern, mayLast } from "./arity.ts"
 import { INTERNAL, SEARCH } from "./auto/fastpath.ts"
 import type { AutoDecider, AutoVerdict } from "./auto/index.ts"
 import type { Assessment } from "./auto/policy.ts"
 import { isProtectedPath } from "./auto/protected.ts"
 import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
 import { DEFAULT_MODE, runsFreely, type PermissionMode } from "./mode.ts"
-import { runsProjectScript } from "./routine.ts"
 import { DEFAULTS, evaluate, type Action, type Ruleset } from "./rules.ts"
-import { shellView, type ShellView } from "./shell.ts"
+import { canonicalPath, within } from "../fs/guard.ts"
+import { plainCommand } from "../tool/bash/scan.ts"
+import type { ShellCommand } from "../tool/bash/parse.ts"
+import { shellView, type CommandView, type ShellView } from "./shell.ts"
 import { parseRules, UserRules, type PermissionRules, type RuleVerdict, type UserRule } from "./user-rules.ts"
 
 export interface PromptRequest {
@@ -299,16 +301,16 @@ export class PermissionGate {
     if (input.permission === "ssh") return
     if (!everything && (allowed || this.byDefault(input))) return
 
-    const always = input.patterns.map((pattern) => narrowAlways(input.permission, pattern))
+    const always = this.lasting(input)
     const decision = await this.askUser(input, {
-      alwaysPatterns: always,
+      alwaysPatterns: always ?? [],
       // ⚠ A line that asks for its structure asks again next time, whatever was remembered.
       //   Offering "always" there promised something that didn't happen
-      forbidAlways: everything || (input.forbidAlways ?? false) || input.force === true || this.writesProtected(input),
+      forbidAlways: everything || (input.forbidAlways ?? false) || input.force === true || always === undefined,
       cause: everything ? "mode" : input.force ? "structure" : "rule",
       reasons: this.reasons(input),
     }, queued)
-    if (decision !== "always" && decision !== "session") return
+    if ((decision !== "always" && decision !== "session") || !always) return
     const added: Ruleset = always.map((pattern) => ({ permission: input.permission, pattern, action: "allow" as Action }))
     if (decision === "session") { this.sessionApproved.push(...added); return }
     this.approved.push(...added)
@@ -317,43 +319,55 @@ export class PermissionGate {
     this.options.remember?.(added)
   }
 
-  /** What default and acceptEdits let run: the rule table, and one definition each of "only looks" and "protected" */
+  /** What default and acceptEdits let run. ★ The one difference between them is who approves an edit */
   private byDefault(input: AskInput): boolean {
     const { permission } = input
     if (permission === "bash") return this.shellByDefault(input)
     if (input.force) return false
     return input.patterns.every((pattern) => {
+      if (permission === "edit") {
+        // A yes to `src/*` was given for other files than `src/.env`
+        if (isProtectedPath(pattern, this.root) || isSecretPath(pattern, this.root)) return this.listApproved().some((rule) => rule.permission === "edit" && rule.pattern === pattern)
+        return this.mode === "acceptEdits" || this.isApproved(permission, pattern)
+      }
       if (this.isApproved(permission, pattern)) return true
-      if (permission === "read") return !isSecretPath(pattern, this.root)
-      if (permission !== "edit") return evaluate(permission, pattern, DEFAULTS) === "allow"
-      if (isProtectedPath(pattern, this.root)) return false
-      return this.mode === "acceptEdits" || (evaluate(permission, pattern, DEFAULTS) === "allow" && !isSecretPath(pattern, this.root))
+      return permission === "read" ? !isSecretPath(pattern, this.root) : evaluate(permission, pattern, DEFAULTS) === "allow"
     })
   }
 
   private shellByDefault(input: AskInput): boolean {
     const view = shellView(input, this.root)
-    if (view?.quiet && !this.opensOutside(view)) return true
+    if (!view || this.opensOutside(view)) return false
+    // Making a file is an edit
+    if (view.quiet && (!view.creates || this.mode === "acceptEdits")) return true
     // The danger isn't in a command's name then, it's in the structure around it
-    if (input.force || this.writesProtected(input)) return false
-    const workdir = input.metadata?.["workdir"]
-    return input.patterns.every((pattern) =>
-      this.isApproved("bash", pattern) ||
-      evaluate("bash", pattern, DEFAULTS) === "allow" ||
-      (view?.commands.some((each) => each.quiet && each.command.raw === pattern) && !this.opensOutside(view)) ||
-      // "Is the file this command runs inside the project" is a question one statSync
-      // answers, whereas "read a script and predict whether it's dangerous" is not
-      (typeof workdir === "string" && this.options.root !== undefined && runsProjectScript({ command: pattern, workdir, root: this.root })))
+    return !input.force && !view.scan.forceAsk && !this.writesElsewhere(view) && this.undecided(view).length === 0
   }
 
-  /** `cp x .git/hooks/pre-commit`: a yes to `cp *` was given for other files */
-  private writesProtected(input: AskInput): boolean {
-    if (input.permission !== "bash") return false
-    return shellView(input, this.root)?.commands.some((each) => each.writes.some((path) => isProtectedPath(path, this.root))) ?? false
+  /** The commands of a line that neither are harmless nor were approved */
+  private undecided(view: ShellView): CommandView[] {
+    return view.commands.filter((each) => !(each.quiet && !each.guarded && (!each.creates || this.mode === "acceptEdits")) &&
+      // `npm test` was approved for this project, and elsewhere it is another program
+      (each.away || !this.isApproved("bash", approvalText(each.command))))
+  }
+
+  /** `cp x .git/hooks/pre-commit`, `cp x ~/.bashrc`: a yes to `cp *` was given for other files */
+  private writesElsewhere(view: ShellView): boolean {
+    const home = canonicalPath(this.root)
+    return view.commands.some((each) => each.writes.some((path) => isProtectedPath(path, this.root) || isSecretPath(path, this.root) || !within(canonicalPath(path), home)))
+  }
+
+  /** The rules an "always" would store, every one of them. undefined = there is none to offer */
+  private lasting(input: AskInput): string[] | undefined {
+    if (input.permission !== "bash") return [...new Set(input.patterns.map((pattern) => narrowAlways(input.permission, pattern)))]
+    const view = shellView(input, this.root), left = view ? this.undecided(view) : []
+    if (!view || view.scan.forceAsk || left.length === 0 || this.writesElsewhere(view)) return undefined
+    if (left.some((each) => each.away || !mayLast(approvalWords(each.command)))) return undefined
+    return [...new Set(left.map((each) => alwaysPattern(approvalWords(each.command))))]
   }
 
   private isApproved(permission: string, pattern: string): boolean {
-    const known = [...this.approved, ...this.sessionApproved]
+    const known = this.listApproved()
     return known.length > 0 && evaluate(permission, pattern, [{ permission: "*", pattern: "*", action: "ask" }], known) === "allow"
   }
 
@@ -482,6 +496,13 @@ export class PermissionGate {
   }
 }
 
+/** A command as approvals know it: `CI=1 timeout 60 npm test 2>&1` is the `npm test` that was approved */
+function approvalWords(command: ShellCommand): string[] {
+  const { assignments, words } = plainCommand(command)
+  return [...assignments, ...words].map((word) => word.raw)
+}
+const approvalText = (command: ShellCommand): string => approvalWords(command).join(" ")
+
 /** Claude Code's thresholds; not configurable there either */
 const MAX_CONSECUTIVE_BLOCKS = 3
 const MAX_TOTAL_BLOCKS = 20
@@ -546,8 +567,6 @@ export function narrowAlways(permission: string, pattern: string): string {
       if (hasSecretName(pattern) || isProtectedPath(pattern, "/") || dirname(pattern) === ".") return pattern
       return dirname(pattern) + "/*"
     case "bash":
-      // Reduce to a command prefix via the arity dictionary:
-      // git commit -m "..." → git commit *
       return alwaysPattern(pattern.trim().split(/\s+/))
     case "webfetch":
       // Narrow to one origin. Storing the whole URL is as good as storing nothing (the

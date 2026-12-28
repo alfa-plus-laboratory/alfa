@@ -715,9 +715,30 @@ describe("when the IME swallows the y", () => {
     expect(line).not.toContain("[Y]")
   })
 
-  test("★ scope truncation — what gets squeezed out must not be the 'how to reject' half on the right", () => {
-    const long = { ...request, alwaysPatterns: ["bash:" + "x".repeat(200)] } as unknown as PromptRequest
-    expect(stripAnsi(optionsLine(long))).toContain("[esc n]")
+  // "always (cd *)" once stood there for a line that stored `rm *` as well
+  test("★ every rule an always stores is on screen, or it isn't offered and its key does nothing", async () => {
+    const several = { ...request, alwaysPatterns: ["git add *", "git commit *", "docker compose up *"] } as PromptRequest
+    for (const pattern of several.alwaysPatterns) expect(stripAnsi(optionsLine(several))).toContain(pattern)
+    const card = async (one: PromptRequest, keys: string[]) => {
+      const kb = fakeKeyboard()
+      let lines: string[] = []
+      const region = { suspend() {}, resume() {}, active: true, write() {}, refresh() {}, overlay: (render: (width: number, height: number) => { lines: string[] }) => { lines = render(120, 40).lines.map(stripAnsi); return () => {} } }
+      const answer = confirm(one, { keyboard: kb.keyboard, region })
+      await Bun.sleep(5)
+      for (const key of keys) kb.press(key)
+      return { text: lines.join("\n"), answer: await answer }
+    }
+    const shown = await card(several, ["a"])
+    expect(shown.answer).toBe("always")
+    for (const pattern of several.alwaysPatterns) expect(shown.text.split(pattern)).toHaveLength(3)
+
+    const many = { ...several, alwaysPatterns: Array.from({ length: 20 }, (_, at) => `program-${at} build *`) } as PromptRequest
+    expect(stripAnsi(optionsLine(many))).not.toContain("[a]")
+    expect(await card(many, ["a", "s", "n"])).toMatchObject({ answer: "reject", text: expect.not.stringContaining("program-0") })
+    expect(stripAnsi(optionsLine(many))).toContain("[esc n]")
+    // A path is the question itself, however long
+    const path = `/srv/${"x".repeat(300)}`
+    expect(stripAnsi(optionsLine({ ...request, permission: "path.read", patterns: [path], alwaysPatterns: [path] } as PromptRequest))).toContain(`(${path})`)
   })
 
   test("★ the criterion is non-ASCII: kanji/kana can only come from an IME commit, a stray z is just a typo", () => {

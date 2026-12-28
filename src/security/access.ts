@@ -119,7 +119,7 @@ export class AccessManager {
     if (this.outsideAllowed || this.outside?.allowed()) return
     const asking = (async () => {
       const decision = await this.prompt({
-        permission: "path.read", patterns: [path], alwaysPatterns: [path], forbidAlways: false, signal,
+        permission: "path.read", patterns: [path], alwaysPatterns: ["/"], forbidAlways: false, signal,
         reasons: [uiText(
           "auto mode wants to read outside the workspace for the first time. Session or always lets auto keep reading outside it; once allows only this file.",
           "auto 模式第一次要读取工作区外的文件。选「本会话」或「始终」后，auto 可以继续读取工作区外的文件；「仅此一次」只允许这个文件。",

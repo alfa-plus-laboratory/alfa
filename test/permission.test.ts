@@ -6,7 +6,6 @@ import { PermissionGate, narrowAlways, type PromptRequest } from "../src/permiss
 import { scan } from "../src/tool/bash/scan.ts"
 import { buildChildEnv } from "../src/env/whitelist.ts"
 import { PermissionDeniedError } from "../src/tool/types.ts"
-import { runsProjectScript } from "../src/permission/routine.ts"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -115,13 +114,9 @@ describe("rule layering", () => {
 })
 
 describe("DEFAULTS evaluation", () => {
-  test("edit is allowed by default", () => {
-    expect(evaluate("edit", "src/a.ts", DEFAULTS)).toBe("allow")
-  })
-
-  test("but CI config and secret files ask", () => {
-    expect(evaluate("edit", ".github/workflows/ci.yml", DEFAULTS)).toBe("ask")
-    expect(evaluate("edit", ".env", DEFAULTS)).toBe("ask")
+  // Which mode lets an edit through is the gate's decision, not the table's
+  test("an edit asks", () => {
+    for (const path of ["src/a.ts", ".github/workflows/ci.yml", ".env"]) expect(evaluate("edit", path, DEFAULTS)).toBe("ask")
   })
 
   test("read is allowed by default; secret files ask; templates are allowed", () => {
@@ -139,26 +134,7 @@ describe("DEFAULTS evaluation", () => {
   // The table had names like `cat *` and `git branch *`, which let `cat .env` and
   // `git branch -D` run. What only reads is decided by the command's options and files now
   test("a command by its name alone asks", () => {
-    for (const command of ["docker run -it ubuntu", "git status", "cat .env"]) expect(evaluate("bash", command, DEFAULTS)).toBe("ask")
-  })
-
-  test("★ the project's own routine work is allowed — a wide grey zone would all land on the judge", () => {
-    for (const command of [
-      "npm test", "npm run typecheck", "bun test test/chat.test.ts", "pytest -q",
-      "make build", "cargo clippy", "go test ./...", "tsc --noEmit", "ruff check src",
-    ]) {
-      expect(evaluate("bash", command, DEFAULTS)).toBe("allow")
-    }
-  })
-
-  test("★ but the ones that reach outside the project ask again — last-wins", () => {
-    // "run the tests" and "publish" share the npm run prefix, yet are nothing alike
-    for (const command of [
-      "npm run deploy", "npm run publish:npm", "npm run release", "make install",
-      "make deploy-prod", "cargo publish", "go install ./cmd/x",
-    ]) {
-      expect(evaluate("bash", command, DEFAULTS)).toBe("ask")
-    }
+    for (const command of ["docker run -it ubuntu", "git status", "cat .env", "npm test", "npm run deploy", "make install"]) expect(evaluate("bash", command, DEFAULTS)).toBe("ask")
   })
 
   test("unknown tools fall back to allow (otherwise every new tool would prompt)", () => {
@@ -332,100 +308,6 @@ describe("Child-process env allowlist", () => {
     const { env } = buildChildEnv({ Path: "/nope", PATH: "/usr/bin" }, "linux")
     expect(env["PATH"]).toBe("/usr/bin")
     expect(env["Path"]).toBeUndefined()
-  })
-})
-
-// ───────────────────────────────────────────── running the project's own scripts inside it
-
-describe("★ deterministic tier: running project scripts", () => {
-  const root = mkdtempSync(join(tmpdir(), "apc-routine-"))
-  mkdirSync(join(root, "test"), { recursive: true })
-  writeFileSync(join(root, "test", "demo.py"), "print('hi')\n")
-  writeFileSync(join(root, "build.js"), "console.log(1)\n")
-
-  const ok = (command: string, workdir = root) => runsProjectScript({ command, workdir, root })
-
-  test("★ interpreter + existing file in the workspace = allowed", () => {
-    expect(ok("python3 test/demo.py")).toBe(true)
-    expect(ok("node build.js")).toBe(true)
-    expect(ok("python3 demo.py", join(root, "test"))).toBe(true)
-  })
-
-  test("★ any flag disqualifies — -c code isn't in a file, -m runs a system module", () => {
-    expect(ok("python3 -c \"import os; os.system('rm -rf /')\"")).toBe(false)
-    expect(ok("python3 -m http.server")).toBe(false)
-    expect(ok("node --eval \"require('fs')\"")).toBe(false)
-  })
-
-  test("★ files outside the project are out", () => {
-    expect(ok("python3 /etc/evil.py")).toBe(false)
-    expect(ok("python3 ../../outside.py")).toBe(false)
-  })
-
-  test("a missing file isn't allowed — the command couldn't run anyway", () => {
-    expect(ok("python3 nope.py")).toBe(false)
-  })
-
-  test("more than one argument is out: we don't know what the second one is", () => {
-    expect(ok("python3 test/demo.py extra")).toBe(false)
-  })
-
-  test("unknown commands are always false — this tier is an accelerator, not a fallback", () => {
-    expect(ok("bash test/demo.py")).toBe(false)
-    expect(ok("curl example.com")).toBe(false)
-  })
-
-  test("★ the gate really stops asking because of it", async () => {
-    let asked = 0
-    const gate = new PermissionGate(
-      async () => {
-        asked++
-        return "reject"
-      },
-      { root },
-    )
-    await gate.ask({
-      permission: "bash",
-      patterns: ["python3 test/demo.py"],
-      metadata: { workdir: root },
-    })
-    expect(asked).toBe(0)
-  })
-
-  test("★ but force overrides it — the danger isn't in the command name but in the structure around it", async () => {
-    let asked = 0
-    const gate = new PermissionGate(
-      async () => {
-        asked++
-        return "reject"
-      },
-      { root },
-    )
-    await gate
-      .ask({
-        permission: "bash",
-        patterns: ["python3 test/demo.py"],
-        force: true,
-        metadata: { workdir: root },
-      })
-      .catch(() => {})
-    expect(asked).toBe(1)
-  })
-
-  test("★ confirm mode still asks", async () => {
-    let asked = 0
-    const gate = new PermissionGate(
-      async () => {
-        asked++
-        return "reject"
-      },
-      { root },
-    )
-    gate.setMode("confirm")
-    await gate
-      .ask({ permission: "bash", patterns: ["python3 test/demo.py"], metadata: { workdir: root } })
-      .catch(() => {})
-    expect(asked).toBe(1)
   })
 })
 

@@ -882,7 +882,7 @@ export class Driver {
         else this.rules.push(...toRules(update["rules"], "allow"))
       } else if (update["type"] === "addDirectories" && request.permission.startsWith("path.")) {
         const paths = Array.isArray(update["directories"]) ? update["directories"] : []
-        if (JSON.stringify(paths) === JSON.stringify(request.patterns)) widen(update["destination"])
+        if (JSON.stringify(paths) === JSON.stringify(request.alwaysPatterns)) widen(update["destination"])
       }
     }
     return decision

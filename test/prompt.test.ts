@@ -629,7 +629,7 @@ describe("buildSystem", () => {
      */
     expect(fixed).not.toContain("stays out of your way")
     const note = sessionNote({ mode: "default", classifier: true, sandbox: false, grants: [], untrusted: false }, "full")!
-    expect(note).toContain("Shell commands, the network and paths outside the workspace may ask the user first")
+    expect(note).toContain("Edits and other commands, the network and paths outside the workspace may ask the user first")
     expect(note).toContain("alfa asks for you, and the wait is normal")
   })
 

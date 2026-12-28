@@ -171,14 +171,14 @@ const table = async (setup: (gate: PermissionGate) => void, options?: GateOption
   Object.fromEntries(await Promise.all(Object.entries(CALLS).map(async ([name, input]) => [name, await outcome(input, setup, options)])))
 
 describe("what runs, asks and is refused", () => {
-  const loose = { read: "run", secret: "ask", edit: "run", ci: "ask", hook: "ask", servers: "ask", look: "run", run: "ask", touch: "run", mcp: "ask", notes: "run", remember: "run", dispatch: "run" }
+  const loose = { read: "run", secret: "ask", edit: "ask", ci: "ask", hook: "ask", servers: "ask", look: "run", run: "ask", touch: "ask", mcp: "ask", notes: "run", remember: "run", dispatch: "run" }
 
-  test("default: protected files ask like everything that another program runs or trusts later", async () => {
+  test("★ default: what only looks runs, and an edit asks like every other command", async () => {
     expect(await table((gate) => gate.setMode("default"))).toEqual(loose)
   })
 
-  test("acceptEdits: every edit in the workspace but the protected ones", async () => {
-    expect(await table((gate) => gate.setMode("acceptEdits"))).toEqual(loose)
+  test("★ acceptEdits: edits run too, in the shell as well, but not of what another program runs or trusts later", async () => {
+    expect(await table((gate) => gate.setMode("acceptEdits"))).toEqual({ ...loose, edit: "run", touch: "run" })
   })
 
   test("plan: nothing that changes something runs, and nobody is asked about it", async () => {

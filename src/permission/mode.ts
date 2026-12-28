@@ -2,8 +2,8 @@
  * The permission modes, from strict to loose.
  *
  *   confirm      the user approves every call, reads included
- *   default      reads, searches and ordinary edits in the workspace run; the rest asks
- *   acceptEdits  default, and an edit in the workspace asks only for protected paths
+ *   default      reads, searches and commands that only look run; the rest asks
+ *   acceptEdits  default, and edits in the workspace run too, except of protected paths
  *   plan         only what changes nothing runs, until the user approves a plan
  *   auto         no questions; what isn't plainly harmless is scored by a classifier, and a
  *                major risk goes back to the agent
