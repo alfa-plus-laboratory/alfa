@@ -156,12 +156,6 @@ export function commands(): SlashCommand[] {
       ],
     },
     {
-      name: "/view",
-      hint: t.cmdView,
-      bareHint: t.bareCurrent,
-      args: [],
-    },
-    {
       name: "/language",
       hint: t.cmdLanguage,
       bareHint: t.bareCurrent,

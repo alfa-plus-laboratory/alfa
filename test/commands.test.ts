@@ -36,7 +36,6 @@ describe("completing command names", () => {
       "/jobs",
       "/ssh",
       "/permission",
-      "/view",
       "/language",
       "/think",
       "/effort",

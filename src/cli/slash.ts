@@ -144,11 +144,11 @@ export type SlashOutcome = boolean | string | Pick<TurnInput, "text" | "context"
  * Running other slash commands mid-turn pulls the ground out from under it: `/clear`
  * swaps the session, `/compact` folds history, `/resume` switches to another session —
  * while the running turn rereads history from the store on every step. So they still
- * queue (see submitWhileBusy).
+ * queue (see onSubmitBusy in cli/main.ts).
  *
- * ★ But these **only change a let**, and every one of those lets is read live: the system
- *   prompt is rebuilt every step, the permission mode is asked on every call, the
- *   interface language only affects the next frame (`/view` only replies). The only
+ * ★ But these **only change a let**, and every one of those lets is read live: the
+ *   permission mode is asked on every call, the interface language only affects the next
+ *   frame, and what the model has to know goes to it as a note before its next step. The only
  *   consequence of queueing them is "I flipped the switch, and it won't listen until
  *   it's done with this" — and `/agentflow` is exactly the one users want to press while
  *   **watching it grind away on its own**.
@@ -160,7 +160,7 @@ export type SlashOutcome = boolean | string | Pick<TurnInput, "text" | "context"
  *   (see input.model in runner.start), and swapping it midway would have the rest of the
  *   turn's steps carry on with thinking blocks half of which belong to another provider.
  */
-const LIVE_COMMANDS = ["/ssh", "/jobs", "/agents", "/access", "/detail",  "/agentflow", "/think", "/effort", "/permission", "/view", "/language"]
+const LIVE_COMMANDS = ["/ssh", "/jobs", "/agents", "/access", "/detail",  "/agentflow", "/think", "/effort", "/permission", "/language"]
 
 export function isLiveCommand(text: string): boolean {
   const name = text.trim().split(/\s+/)[0] ?? ""
@@ -281,10 +281,6 @@ export async function slashCommand(
   }
   if (text === "/setting" || text === "/settings" || text === "/config") {
     await settingCommand(deps)
-    return true
-  }
-  if (text === "/view" || text.startsWith("/view ")) {
-    viewCommand(arg("/view"), deps)
     return true
   }
   if (text === "/think" || text.startsWith("/think ")) {
@@ -1036,7 +1032,6 @@ async function upgradeCommand(arg: string, deps: InteractiveDeps): Promise<void>
   }
 
   // ── Actually downloading and installing ──
-  const controller = new AbortController()
   const progress = quarters()
   deps.reply(theme.dim(`  ${t.upgradeChecking}`))
 
@@ -1045,7 +1040,6 @@ async function upgradeCommand(arg: string, deps: InteractiveDeps): Promise<void>
   try {
     outcome = await upgrade({
       force,
-      signal: controller.signal,
       onProgress: (event) => {
         const line = upgradeLine(event) ?? progress(event)
         if (line) deps.reply(theme.dim(`  ${line}`))
@@ -1067,9 +1061,6 @@ async function upgradeCommand(arg: string, deps: InteractiveDeps): Promise<void>
       deps.reply(theme.dim(`    ${outcome.path}`))
       return
     }
-    case "cancelled":
-      deps.reply(theme.yellow(`  ${t.upgradeCancelled}`))
-      return
     case "blocked": {
       // "Couldn't even ask" and "something broke" are two different messages: the former
       // isn't a failure, it's "this can't be answered right now". Report it as a failure
@@ -1299,8 +1290,8 @@ async function mcpCommand(arg: string, deps: InteractiveDeps): Promise<void> {
  * today they're starting to commit to it. Without this command, the only way to change
  * one's mind is to hand-edit a key in config.json they most likely don't know exists.
  *
- * ★ `off` takes effect on the spot: the very next step's system prompt no longer carries
- *   those files (see the trustProject star in buildSystemParts). Not "next start" — a
+ * ★ `off` takes effect on the spot: the very next request has a system prompt without
+ *   those files (see holds() in host/session.ts). Not "next start" — a
  *   safety switch that needs a restart to take effect isn't protecting you yet at the
  *   moment you press it.
  */
@@ -1355,20 +1346,6 @@ function autoCompactCommand(arg: string, deps: InteractiveDeps): void {
   const { budget, compactAt } = deps.meter.snapshot
   const line = theme.dim("  ") + theme.bold(next ? t.autoCompactOn : t.autoCompactOff)
   deps.reply(`${line}\n${theme.dim(`  ${next ? t.autoCompactOnHint(budget > 0 ? Math.round((compactAt / budget) * 100) : 100) : t.autoCompactOffHint}`)}`)
-}
-
-/**
- * `/view`: the single-column transcript is the only view, so this just says so and
- * points at the scrollback and `/detail`. Kept rather than deleted for anyone who still
- * types `/view stream` — "unknown command" would leave them guessing where the other view
- * went.
- */
-function viewCommand(_arg: string, deps: InteractiveDeps): void {
-  deps.reply(uiText(
-    "The single-column transcript is the only view. Use terminal scrollback or /detail.",
-    "目前仅提供单栏会话视图。可使用终端回滚记录或 /detail 查看详情。",
-    "現在は 1 列の会話表示のみです。端末のスクロールバックまたは /detail を利用してください。",
-  ))
 }
 
 /**

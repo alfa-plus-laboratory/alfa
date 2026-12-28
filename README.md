@@ -96,7 +96,7 @@ While it works, the line above the input shows what it's doing (thinking, writin
 - `/settings` also covers themes (terminal / dark / light), compact or expanded tool output, permissions, path grants, project trust, language, checks, subagent concurrency, thinking, reasoning effort and compaction. Changes return to the settings list.
 - `/context`, `/compact`, `/check`, `/trust`, `/language`, `/think`, `/effort`, `/agentflow`, `/resume`, `/clear`, `/skills`, `/mcp`, `/init`, `/history-clean` and `/reset` remain available.
 
-`--plain` and `--no-mouse` are compatibility aliases. `/view` explains the migration. The old full-screen panes, mascot, mouse interface and layout settings are retired. Existing `view` / `panels` keys are ignored and removed on the next configuration save. `-p` and piped input do not acquire the interactive terminal.
+`view` / `panels` keys from the old full-screen interface are ignored and removed on the next configuration save. `-p` and piped input do not acquire the interactive terminal.
 
 ## Permissions
 

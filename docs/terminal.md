@@ -130,7 +130,7 @@ n fallback
 › 次のテストも確認してください
 ```
 
-These are interaction wireframes, not exact localized output snapshots. Actual wording depends on language and terminal width. Replies and diffs are committed as whole lines and left to the terminal's own wrapping, so a terminal that reflows on resize reflows them too. No alternate screen, mouse capture or permanent columns is used, and nothing animates while idle. `--plain` and `--no-mouse` remain compatibility aliases; `/view` explains the migration.
+These are interaction wireframes, not exact localized output snapshots. Actual wording depends on language and terminal width. Replies and diffs are committed as whole lines and left to the terminal's own wrapping, so a terminal that reflows on resize reflows them too. No alternate screen, mouse capture or permanent columns is used, and nothing animates while idle.
 
 Resizing automatically clears and rebuilds the current viewport at the new dimensions.
 Native scrollback is not cleared; the current streamed tail and input draft are retained.
@@ -181,6 +181,15 @@ The input uses horizontal separators, with working directory, model and context
 usage underneath. Menus, completion and session selection use a consistent
 selection highlight. This interaction design draws on
 [Pi](https://github.com/badlogic/pi-mono); alfa keeps its own terminal implementation.
+
+Three keys are easier to miss, because they belong to one situation each. They can be written
+into `config.json` by hand:
+
+| Key | |
+| --- | --- |
+| `providers.<id>.keyHeader` | the header that carries the key, for a gateway that expects neither the protocol's own nor `Authorization` |
+| `autoOutsideReads` | `true`: auto reads files outside the workspace without asking the first time. Answering "always" to that question sets it |
+| `autoCompact` | `false`: nothing is compacted until you run `/compact`; you are told when the window fills up. Same as `/compact auto off` |
 
 ## Runtime and SSH
 

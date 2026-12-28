@@ -96,7 +96,7 @@ alfa --resume
 - `/setting` 同时覆盖权限、外部路径、项目信任、语言、检查、子代理并发、思考、推理强度和压缩。
 - 保留 `/context`、`/compact`、`/check`、`/trust`、`/language`、`/think`、`/effort`、`/agentflow`、`/resume`、`/clear`、`/skills`、`/mcp`、`/init`、`/history-clean`、`/reset`。
 
-`--plain`、`--no-mouse` 是兼容别名；`/view` 解释迁移。全屏面板、机器人、鼠标接管及布局设置已退役。旧 `view` / `panels` 配置被忽略，下次保存时移除。`-p` 和管道模式不会接管交互终端。
+旧全屏界面留下的 `view` / `panels` 配置会被忽略，下次保存时移除。`-p` 和管道模式不会接管交互终端。
 
 ## 权限
 

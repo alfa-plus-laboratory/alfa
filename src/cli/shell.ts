@@ -72,7 +72,7 @@ export interface ShellDeps {
   onSubmit(text: string): void
   /**
    * The line submitted while a turn is running. Three outcomes: true = the host has
-   * already passed it into the running turn (see injectUser in cli/main.ts), no need to
+   * already passed it into the running turn (see steer in host/session.ts), no need to
    * queue; false = it still has to wait for this turn to finish, so it's queued;
    * "handled" = done on the spot (the settings-only commands, see isLiveCommand) — the
    * receipt is already written, nothing to echo or queue.
@@ -172,7 +172,7 @@ export class Shell {
     this.armed = false
     this.note = ""
     if (!busy) this.clearPreview()
-    // A turn's host ends the activity itself to get its receipt first (pump in main.ts);
+    // A turn's host ends the activity itself to get its receipt first (TurnQueue in main.ts);
     // other busy spells (compaction) are begun and ended here
     if (busy && this.deps.activity && !this.deps.activity.running) this.deps.activity.begin()
     if (!busy) this.deps.activity?.end()

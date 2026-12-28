@@ -46,7 +46,7 @@ import { redact } from "../util/redact.ts"
 export const CAPABILITIES = ["ask_user_question_unanswered_v1", "msg_lifecycle_v1", "alfa_partial_v1", "rewind_files_v1", "interrupt_send_now_v1"]
 
 /** Terminal commands that make no sense here, or would change the session under the host */
-const TERMINAL_ONLY = new Set(["access", "agents", "jobs", "detail", "ssh", "permission", "view", "language", "think", "effort", "agentflow", "model", "setting", "settings", "resume", "cache-hit", "debugger", "mcp", "trust", "upgrade", "history-clean", "rewind", "reset", "clear", "exit", "quit", "help"])
+const TERMINAL_ONLY = new Set(["access", "agents", "jobs", "detail", "ssh", "permission", "language", "think", "effort", "agentflow", "model", "setting", "settings", "resume", "cache-hit", "debugger", "mcp", "trust", "upgrade", "history-clean", "rewind", "reset", "clear", "exit", "quit", "help"])
 
 export interface DriveOptions {
   /** What the command line and the configuration say. The host's first lines may add to it */

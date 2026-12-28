@@ -94,7 +94,7 @@ Chat Completions API を持つサーバーなら使えます：llama.cpp、vLLM�
 - `/setting` から権限、外部パス、プロジェクトの信頼、言語、チェック、子エージェント並列数、思考、推論の深さ、圧縮も設定できます。
 - `/context`、`/compact`、`/check`、`/trust`、`/language`、`/think`、`/effort`、`/agentflow`、`/resume`、`/clear`、`/skills`、`/mcp`、`/init`、`/history-clean`、`/reset` を維持します。
 
-`--plain` と `--no-mouse` は互換用の別名です。`/view` は移行を案内します。全画面パネル、ロボット、マウス取得、レイアウト設定は廃止しました。旧 `view` / `panels` は無視し、次回の設定保存時に除去します。`-p` とパイプ入力は対話端末を取得しません。
+旧全画面 UI の `view` / `panels` は無視し、次回の設定保存時に除去します。`-p` とパイプ入力は対話端末を取得しません。
 
 ## 権限
 

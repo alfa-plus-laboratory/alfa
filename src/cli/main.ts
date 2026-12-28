@@ -139,8 +139,6 @@ Options:
       --reasoning       show the model's reasoning as it streams
       --no-color        disable ANSI colors
       --no-markdown     print the model's replies as raw text
-      --plain           compatibility alias (scrollback is now the default)
-      --no-mouse        compatibility alias; native selection is always enabled
       --permission <m>  confirm | default | acceptEdits | plan | auto (shift-tab
                         switches between these), or bypass | dontAsk
       --permission-mode <m>
@@ -216,9 +214,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         //   typing it as shown gets an error — this project has been bitten once already.
         "no-color": { type: "boolean", default: false },
         // Same as above: every --no-xxx must be declared explicitly
+        // Without effect since the full-screen view went. Accepted, because old aliases have them
         "no-mouse": { type: "boolean", default: false },
-        "no-markdown": { type: "boolean", default: false },
         plain: { type: "boolean", default: false },
+        "no-markdown": { type: "boolean", default: false },
         // Both are long options only: -c is already --cwd, and making a -c mean --continue
         // would trade one letter for a whole class of "I thought it changed directory"
         // accidents
@@ -820,12 +819,6 @@ async function upgradeSubcommand(argv: string[]): Promise<number> {
       return 0
     case "blocked":
       process.stderr.write(theme.red(`  ✗ ${outcome.why}\n`))
-      return 1
-    // Nobody can cancel on the command-line path (no overlay, no signal passed). It's
-    // written here so the compiler keeps an eye on this switch — add a status later and
-    // this errors immediately
-    case "cancelled":
-      process.stderr.write(theme.yellow(`  ${t.upgradeCancelled}\n`))
       return 1
   }
 }

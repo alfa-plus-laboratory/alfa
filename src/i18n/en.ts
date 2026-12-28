@@ -235,7 +235,7 @@ export const en = {
   jobExitKilled: (signal: string) => `killed by ${signal}`,
   jobExitCode: (code: string) => `exit ${code}`,
   /**
-   * The subagent receipts (observer in cli/main.ts). They must show at a glance that this
+   * The subagent receipts (observer in host/session.ts). They must show at a glance that this
    * one isn't a process — it burns tokens, not CPU
    */
   agentStarted: (id: string, task: string) => `${id} — subagent working on ${task}`,
@@ -243,10 +243,10 @@ export const en = {
   agentDone: (steps: number) => (steps === 1 ? "done in 1 step" : `done in ${steps} steps`),
   agentFailed: (why: string) => `stopped: ${why}`,
   agentStopped: "stopped by you",
-  /** Stopping them when switching to a new session. See clearCommand in cli/main.ts */
+  /** Stopping them when switching to a new session. See clearCommand in cli/slash.ts */
   agentsStopped: (n: number) => (n === 1 ? "stopped 1 subagent from the previous session" : `stopped ${n} subagents from the previous session`),
 
-  // ─────────────────────────────────────────── agentflow (see agentflowCommand in cli/main.ts)
+  // ─────────────────────────────────────────── agentflow (see agentflowCommand in cli/slash.ts)
   // ★ Two numbers, not one. "At most 6 at once" used to be the only number written here,
   //   and what the user read was "this mode sends out at most 6 people" — exactly the
   //   impression it's meant to break. 6 is how many **work at the same time**; up to 100
@@ -370,7 +370,7 @@ export const en = {
     `${dir} is left alone — other tools live there. If you added it to PATH just for alfa, remove that line yourself.`,
 
   // ─────────────────────────────────────────── /history-clean
-  /** ── Two steps: without confirm, only list. See cleanHistoryCommand in cli/main.ts ── */
+  /** ── Two steps: without confirm, only list. See cleanHistoryCommand in cli/slash.ts ── */
   cmdCleanHistory: "delete old sessions from the local history (a week and older by default)",
   cleanDaysWeek: "a week",
   cleanDaysMonth: "a month",
@@ -403,7 +403,6 @@ export const en = {
   cmdAgentflow: "let it run many subagents at once, in a pipeline (remembered)",
   cmdResume: "pick an earlier session and keep going",
   cmdSetting: "every setting on one screen — model, providers, permissions, trust, language, …",
-  cmdView: "kept for old habits — the transcript is the only view now",
   cmdLanguage: "set the interface language, or the language the model replies in",
   cmdContext: "show what is filling the context window",
   cmdCompact: "fold the history into a summary and free up context — add what must survive in full",
@@ -500,7 +499,6 @@ export const en = {
   upgradeChecking: "checking for a newer release…",
   upgradeVerifying: "verifying the download…",
   upgradeInstalling: "installing…",
-  upgradeCancelled: "cancelled — nothing was replaced",
   upgradeDownloading: (tag: string, asset: string) => `downloading ${tag} (${asset})…`,
   upgradeCurrent: (version: string) => `already on the latest release (${version})`,
   /** ★ If we can't find out, say so. Reporting "already the latest" is confidently wrong */
@@ -576,7 +574,7 @@ export const en = {
 
   // ─────────────────────────────────────────── First time in a folder
   /**
-   * See cli/folder-setup.ts. The point of the wording: this is a preference of **this
+   * See cli/trust.ts. The point of the wording: this is a preference of **this
    * machine**, not a property of the repo
    */
   folderSetupTitle: (path: string) => `First time here — ${path}`,

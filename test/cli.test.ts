@@ -764,7 +764,7 @@ describe("the agentflow toggle takes effect immediately", () => {
    *   own**.
    */
   test("★ settings-only commands run at once, ones touching history / the model still queue", () => {
-    for (const live of ["/agentflow", "/agentflow on", "/think", "/permission auto", "/view stream", "  /language reply ja  "]) {
+    for (const live of ["/agentflow", "/agentflow on", "/think", "/permission auto", "  /language reply ja  "]) {
       expect(isLiveCommand(live)).toBe(true)
     }
     for (const queued of ["/setting", "/clear", "/compact", "/resume", "/model anthropic/x", "/reset", "/init", "/check", "hello"]) {
