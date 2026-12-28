@@ -341,7 +341,7 @@ export class PermissionGate {
     if (!view || this.opensOutside(view)) return false
     if (this.runs(view.harmless)) return true
     // The danger isn't in a command's name then, it's in the structure around it
-    return !input.force && !view.scan.forceAsk && !this.writesElsewhere(view) && this.undecided(view).length === 0
+    return !input.force && !view.scan.forceAsk && !this.otherFiles(view) && this.undecided(view).length === 0
   }
 
   /** Making, copying and moving files in the workspace is an edit */
@@ -352,21 +352,25 @@ export class PermissionGate {
   /** The commands of a line that neither are harmless nor were approved */
   private undecided(view: ShellView): CommandView[] {
     return view.commands.filter((each) => !this.runs(each.harmless) &&
-      // `npm test` was approved for this project, and elsewhere it is another program
-      (each.away || !this.isApproved("bash", approvalText(each.command))))
+      // `npm test` was approved for this project, and elsewhere it is another program. Of what
+      // `task *` or `make build *` covers, `task deploy` and `make build install` still ask
+      (each.away || !mayLast(approvalWords(each.command)) || !this.isApproved("bash", approvalText(each.command))))
   }
 
-  /** `cp x .git/hooks/pre-commit`, `cp x ~/.bashrc`: a yes to `cp *` was given for other files */
-  private writesElsewhere(view: ShellView): boolean {
+  /** `cp x .git/hooks/pre-commit`, also through a link, `cp x ~/.bashrc`, `tar cf - .env`: a yes to `cp *` was given for other files */
+  private otherFiles(view: ShellView): boolean {
     const home = canonicalPath(this.root)
-    return view.commands.some((each) => each.writes.some((path) => isProtectedPath(path, this.root) || isSecretPath(path, this.root) || !within(canonicalPath(path), home)))
+    return view.commands.some((each) => (each.files && each.reads.some((path) => isSecretPath(path, this.root))) || each.writes.some((path) => {
+      const real = canonicalPath(path)
+      return !within(real, home) || isProtectedPath(path, this.root) || isProtectedPath(real, home) || isSecretPath(path, this.root, real)
+    }))
   }
 
   /** The rules an "always" would store, every one of them. undefined = there is none to offer */
   private lasting(input: AskInput): string[] | undefined {
     if (input.permission !== "bash") return [...new Set(input.patterns.map((pattern) => narrowAlways(input.permission, pattern)))]
     const view = shellView(input, this.root), left = view ? this.undecided(view) : []
-    if (!view || view.scan.forceAsk || left.length === 0 || this.writesElsewhere(view)) return undefined
+    if (!view || view.scan.forceAsk || left.length === 0 || this.otherFiles(view)) return undefined
     if (left.some((each) => each.away || !mayLast(approvalWords(each.command)))) return undefined
     return [...new Set(left.map((each) => alwaysPattern(approvalWords(each.command))))]
   }

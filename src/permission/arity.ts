@@ -122,6 +122,9 @@ const ARITY: Record<string, number> = {
   invoke: 2,
   julia: 2,
   just: 2,
+  task: 2,
+  lerna: 2,
+  "lerna run": 3,
   lua: 2,
   make: 2,
   mc: 2,
@@ -141,6 +144,7 @@ const ARITY: Record<string, number> = {
   "npm view": 3,
   nvm: 2,
   nx: 2,
+  "nx run": 3,
   node: 2,
   openssl: 2,
   "openssl req": 3,
@@ -200,6 +204,7 @@ const ARITY: Record<string, number> = {
   yarn: 2,
   "yarn run": 3,
   "yarn npm": 3,
+  "yarn workspace": 4,
 }
 
 /** How many words in front only say which environment the program behind them runs in */

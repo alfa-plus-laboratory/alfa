@@ -5,7 +5,7 @@
  * another ecosystem or behind `CI=1` is asked about in the same way.
  */
 import { afterAll, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { PermissionGate, type PromptRequest } from "../src/permission/gate.ts"
@@ -105,6 +105,20 @@ describe("a day of commands", () => {
     for (const command of ["mkdir -p src/x", "mkdir -p src/x && touch src/x/a.ts", "cp src/a.ts src/c.ts", "mv src/a.ts src/c.ts", "cp -r src lib && ls lib", "cd src && cp a.ts b.ts"]) expect([command, await inModes(command)]).toEqual([command, [false, true, false]])
     // Where an edit would ask, or where the text doesn't tell what is copied where
     for (const command of ["cp src/a.ts .husky/pre-commit", "mv .env env.txt", "cp .env env.txt", "cp src/a.ts ../x.ts", "cp -r . ../copy", "cp src/*.ts lib", "cp $X lib", "mv src/a.ts \"$HOME/a.ts\"", "touch .env", "mkdir .git/x", "rm src/a.ts", "ln -s src lib"]) expect([command, await inModes(command)]).toEqual([command, [false, false, false]])
+  })
+
+  test("★ an always covers no other file and no other kind of work than what was asked about", async () => {
+    symlinkSync(".git/hooks", join(ROOT, "hooks"))
+    for (const [approved, later] of [
+      ["cp src/a.ts src/b.ts", "cp src/a.ts hooks/pre-commit"], ["cp src/a.ts src/b.ts", "cp src/a.ts .git/hooks/pre-commit"], ["cp src/a.ts src/b.ts", "cp .env notes.txt"], ["tar cf a.tar src", "tar cf - .env"], ["git log --output=a.txt", "git log --output=hooks/pre-commit"],
+      ["task build", "task deploy"], ["nx run x:build", "nx run x:deploy"], ["lerna run build", "lerna publish"], ["yarn workspace a build", "yarn workspace a publish"], ["make build", "make build install"], ["make build", "make build deploy"], ["npm test", "for PATH in .; do npm test; done"], ["npm test", "PATH=.; npm test"],
+    ] as const) {
+      const { runs, asked, stored } = gateIn("default", "always")
+      await runs(approved)
+      expect([approved, stored.length]).toEqual([approved, 1])
+      await runs(later)
+      expect([later, asked.length]).toEqual([later, 2])
+    }
   })
 
   test("★ next to a command that was approved, git needs an approval too: there it runs with the settings of the user", async () => {
