@@ -291,7 +291,8 @@ export class PermissionGate {
     if (permission === "read" || permission === "webfetch" || permission === "websearch") return allowed || this.byDefault(input) ? "run" : "ask"
     // Looking up the configuration of a host. The connection itself asks elsewhere
     if (permission === "ssh") return metadata?.["action"] === "inspect" ? "run" : "refuse"
-    return allowed ? "run" : "refuse"
+    // What a server or an extension does nobody here can tell, so an allow for daily work doesn't count while planning
+    return "refuse"
   }
 
   /** confirm, default and acceptEdits */
@@ -452,7 +453,9 @@ export class PermissionGate {
    */
   readonly put: PromptFn = async (request) => {
     if (!this.canAsk) throw new PermissionDeniedError(request.permission, request.patterns[0] ?? "", undefined, { who: "nobody" })
-    return this.prompt(request)
+    if (this.mode !== "confirm" || request.permission === "ssh.host") return this.prompt(request)
+    // It asks again whatever was said, and offers nothing that promises otherwise
+    return (await this.prompt({ ...request, alwaysPatterns: [], forbidAlways: true })) === "reject" ? "reject" : "once"
   }
 
   /**

@@ -90,6 +90,16 @@ describe("confirm mode", () => {
     await expect(gate.ask({ permission: "ask", patterns: ["*"] })).rejects.toBeInstanceOf(PermissionDeniedError)
   })
 
+  test("a file outside the workspace is no exception: nothing is offered for longer than this time, but for an SSH host", async () => {
+    const asked: PromptRequest[] = [], gate = new PermissionGate(async (request) => { asked.push(request); return "always" })
+    const put = (permission: string) => gate.put({ permission, patterns: ["/x"], alwaysPatterns: ["/x"], forbidAlways: false })
+    gate.setMode("confirm")
+    expect([await put("path.read"), await put("path.write"), await put("ssh.host")]).toEqual(["once", "once", "always"])
+    gate.setMode("default")
+    expect(await put("path.read")).toBe("always")
+    expect(asked.map((request) => [request.permission, request.forbidAlways])).toEqual([["path.read", true], ["path.write", true], ["ssh.host", false], ["path.read", false]])
+  })
+
   test("★ but what's blocked stays blocked: deny still throws outright, no 'just ask and it passes'", async () => {
     const gate = new PermissionGate(async () => "once", { rules: [{ deny: ["WebFetch"] }] })
     gate.setMode("confirm")
@@ -214,6 +224,10 @@ describe("what runs, asks and is refused", () => {
     // Nor does an allow rule, for what changes something
     await expect(gate.ask(bash("docker run x"))).rejects.toThrow("plan mode is on")
     await expect(gate.ask(edit("src/a.ts"))).rejects.toThrow("plan mode is on")
+    // What a server's or an extension's tool changes nobody here can tell
+    gate.setHostRules({ allow: ["mcp__db", "mcp__db__*", "x_deploy", "WebFetch"] })
+    for (const input of [CALLS["mcp"]!, { permission: "extension", patterns: ["x_deploy"] }]) await expect(gate.ask(input)).rejects.toThrow("plan mode is on")
+    await gate.ask({ permission: "webfetch", patterns: ["https://example.com/"] })
     expect(() => gate.checkFile("/repo/src/a.ts", "write")).toThrow("plan mode is on")
   })
 })

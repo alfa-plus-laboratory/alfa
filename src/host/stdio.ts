@@ -833,7 +833,7 @@ export class Driver {
     if (part && this.allowed.delete(callKey(part.tool, input))) return "once"
     if (this.ruled(request)) return "once"
     const suggestions = permissionSuggestions(request, call.name)
-    const reason = [...new Set(request.reasons ?? [])].join(" ")
+    const reason = [...new Set(request.reasons ?? [])].join("; ")
     let response: Json
     try {
       response = await this.requests.ask({

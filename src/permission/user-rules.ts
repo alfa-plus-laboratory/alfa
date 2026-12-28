@@ -286,10 +286,10 @@ export class UserRules {
   }
 
   private allowsOne(specifier: string, { command, runs }: CommandView, line: ShellView, editing: boolean): boolean {
-    const pattern = specifier.replace(/:\*$/, " *")
-    if (command.words.length === 0 || ![command, plainCommand(command)].some((each) => match(pattern, [...each.assignments, ...each.words].map((word) => word.raw).join(" ")))) return false
+    const lines = [command, plainCommand(command)].map((each) => [...each.assignments, ...each.words].map((word) => word.raw).join(" "))
+    if (command.words.length === 0 || !prefixForms(specifier).some((pattern) => lines.some((each) => match(pattern, each)))) return false
     // `find *` was written with searching in mind, not `find … -delete`
-    if (pattern.includes("*") && line.scan.details.some((reason) => reason.kind === "structure" && reason.command === command)) return false
+    if (specifier.includes("*") && line.scan.details.some((reason) => reason.kind === "structure" && reason.command === command)) return false
     // Writing is the work of `cp` and `tar`, but `cp *` was no yes to a git hook
     return runs.every((run) => run.redirects.every((path) => path !== undefined && this.mayWrite(path, editing)) && run.writes.every((path) => !isGuarded(path, this.root) || this.mayWrite(path, editing)))
   }
@@ -307,13 +307,16 @@ export class UserRules {
   }
 }
 
+/** `npm run test:*` is `npm run test` with anything behind it, and `npm run test:unit` */
+const prefixForms = (rule: string): string[] => (rule.endsWith(":*") ? [`${rule.slice(0, -2)} *`, rule] : [rule])
+
 /** Quotes, extra blanks and the folder of the program make no difference, in the line and in the rule */
 function names(specifier: string, words: readonly Word[]): boolean {
   const rule = specifier.replaceAll(/\s+/g, " "), [head = ""] = rule.split(" "), texts = words.map((word) => word.text), lines = [texts, words.map((word) => word.raw), [baseName(texts[0]!), ...texts.slice(1)]].map((each) => each.join(" "))
   const own = baseName(head)
   // `./scripts/*` without its folder would be every program
   return [rule, ...(own === head || own === "" || /[*?]/.test(own) ? [] : [own + rule.slice(head.length)])]
-    .flatMap((each) => (each.endsWith(":*") ? [`${each.slice(0, -2)} *`, each] : [each])).some((each) => lines.some((line) => match(each, line)))
+    .flatMap(prefixForms).some((each) => lines.some((line) => match(each, line)))
 }
 
 function strongest(verdicts: Array<RuleVerdict | undefined>): RuleVerdict | undefined {

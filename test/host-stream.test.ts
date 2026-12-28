@@ -179,7 +179,7 @@ describe("permission", () => {
   const bash = (command: string): StubReply => ({ tools: [{ name: "bash", args: { command }, id: "call_0" }] })
 
   test("asked after the call's line; allowed once, for the session, and with a change", async () => {
-    const { bench } = scripted((_body, turn) => [bash("install -d one"), bash("install -d two"), bash("install -d two"), { text: "done" }, bash("truncate -s 0 old"), bash("truncate -s 0 new"), { text: "ok" }][turn]!)
+    const { bench } = scripted((_body, turn) => [bash("install -d one"), bash("install -d two"), bash("install -d two"), { text: "done" }, bash("truncate -s 0 old > $(echo log)"), bash("truncate -s 0 new"), { text: "ok" }][turn]!)
     const d = drive(bench)
     d.user("go")
     const first = await d.wait(asks)
@@ -199,6 +199,7 @@ describe("permission", () => {
 
     d.user("again")
     const third = await d.wait(asks, { from: d.lines.indexOf(second) + 1 })
+    expect(third["request"].decision_reason).toBe("contains command substitution ($(...) or backticks); redirects a file (< / > / >>)")
     d.send(allow(third, { updatedInput: { command: "truncate -s 0 new" } }))
     await d.result(2)
     // Not what the model asked for, but what the user made of it, and asked about once

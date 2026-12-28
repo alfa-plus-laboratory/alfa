@@ -210,6 +210,11 @@ describe("an allow", () => {
     expect(await outcomes(rules, guarded, { mode: "acceptEdits" })).toEqual(all(guarded, "ask"))
   })
 
+  test("★ `:*` is what begins like that, behind a blank or a colon", async () => {
+    const lines = ["npm run test", "npm run test -- x", "npm run test:unit"], other = ["npm run tests", "npm run build:test"]
+    expect(await outcomes({ allow: ["Bash(npm run test:*)"] }, [...lines, ...other], { mode: "default" })).toEqual([...all(lines, "run"), ...all(other, "ask")])
+  })
+
   test("★ is for the command as it stands there: nothing in front of it, no program that it starts, no hook that it writes", async () => {
     const rules = { allow: ["Bash(npm test *)", "Bash(find *)", "Bash(cp *)", "Bash(git log:*)"] }
     const asks = ["sudo npm test", "sh -c 'npm test'", "./npm test", "npm test && curl x.example", "npm test $(curl x.example)", "npm test & ls", "for i in 1 2; do npm test; done", "find . -name x -delete", "find . -exec rm {} +", "cp README.md .git/hooks/pre-commit", "cp README.md .env"]
