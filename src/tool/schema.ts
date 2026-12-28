@@ -34,5 +34,31 @@ function clean(value: unknown, bounds: boolean, isPropertyMap = false): unknown 
   return out
 }
 
+/**
+ * The schema with every `$ref` replaced by what it points to. Servers written in Python put
+ * each nested type and each list of allowed values behind one, so without this a parameter
+ * has neither a type nor fields. Below a few levels, or in a type that contains itself, only
+ * its kind is kept.
+ */
+export function inlineRefs(schema: Node): Node {
+  const follow = (ref: string): unknown =>
+    ref.startsWith("#/")
+      ? ref.slice(2).split("/").reduce<unknown>((node, key) => (isObject(node) ? node[key.replaceAll("~1", "/").replaceAll("~0", "~")] : undefined), schema)
+      : undefined
+  const walk = (value: unknown, inside: readonly string[]): unknown => {
+    if (Array.isArray(value)) return value.map((one) => walk(one, inside))
+    if (!isObject(value)) return value
+    const { $ref: ref, ...beside } = value
+    const out = Object.fromEntries(Object.entries(typeof ref === "string" ? beside : value).map(([key, one]) => [key, walk(one, inside)]))
+    const target = typeof ref === "string" ? follow(ref) : undefined
+    if (!isObject(target)) return out
+    if (inside.includes(ref as string) || inside.length >= MAX_REFS) return { ...(target.type ? { type: target.type } : {}), ...out }
+    return { ...(walk(target, [...inside, ref as string]) as Node), ...out }
+  }
+  const { $defs: _defs, definitions: _definitions, ...rest } = schema
+  return walk(rest, []) as Node
+}
+
+const MAX_REFS = 4
 const LIMITS = new Set(["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"])
 const isObject = (value: unknown): value is Node => value !== null && typeof value === "object"

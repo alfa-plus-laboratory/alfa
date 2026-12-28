@@ -50,10 +50,7 @@ describe("Argument validation", () => {
   test("★ no arguments at all: names each missing one and says nothing ran", async () => {
     ran = 0
     const failure = await call({}).catch((error: Error) => error.message)
-    expect(failure).toContain("write:")
-    expect(failure).toContain("filePath is required")
-    expect(failure).toContain("content is required")
-    expect(failure).toContain("Nothing ran")
+    expect(failure).toBe("write did not run: filePath is missing; content is missing. Send the call again with that corrected.")
     // the one that matters most: it was **not** executed
     expect(ran).toBe(0)
   })

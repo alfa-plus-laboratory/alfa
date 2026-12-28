@@ -116,7 +116,9 @@ describe("both together, on the real tools", () => {
     expect(cut).toContain("smaller parts")
     expect(cut).not.toContain("xxx")
     expect(cutOffCall("bash", 10)).not.toContain("Write the file")
-    expect(explainBadCall({ tool: "read", text: '{"offset": 1}' }, builtins)).toBe("read: invalid arguments — filePath is required. Nothing ran; call it again with all required arguments.")
+    expect(explainBadCall({ tool: "read", text: '{"offset": 1}' }, builtins)).toBe("read did not run: filePath is missing. Send the call again with that corrected.")
+    // "Missing" about something that was sent has the same call sent again
+    expect(explainBadCall({ tool: "bash", text: '{"command": ["ls", "-la"]}' }, builtins)).toBe("bash did not run: command must be a string, not a list. Send the call again with that corrected.")
     expect(explainBadCall({ tool: "read", text: '{"filePath": "a" "b"}' }, builtins)).toContain("not valid JSON")
     const unknown = explainBadCall({ tool: "launch", text: "{}" }, builtins.filter((one) => ["bash", "read"].includes(one.id)))
     expect(unknown).toBe('There is no tool "launch". The tools are: bash, read. Nothing ran.')

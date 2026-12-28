@@ -219,6 +219,50 @@ describe("more_tools", () => {
     expect(seen).toEqual([])
   })
 
+  test("★ arguments get the same repairs as those of a declared tool", async () => {
+    const got: unknown[] = []
+    const job = tool("job", {
+      parameters: z.object({ action: z.enum(["output", "kill"]), wait: z.number().optional(), items: z.array(z.object({ text: z.string() })).optional() }),
+      execute: async (input) => { got.push(input); return { output: "", metadata: { truncated: false } } },
+    })
+    const call = async (input: unknown) => (await more(select(32_768, { builtin: [tool("read"), job], external: [] })).execute({ name: "job", arguments: input }, ctx)).output
+    await call({ action: "output", wait: "1", items: '[{"text":"a"}]' })
+    expect(got).toEqual([{ action: "output", wait: 1, items: [{ text: "a" }] }])
+    await expect(call({ action: "output", wait: "soon" })).rejects.toThrow('job did not run: wait must be a number, not "soon". Send')
+    await expect(call({ action: "stop", items: 5 })).rejects.toThrow('job did not run: action must be one of output, kill, not "stop"; items.0 must be an object, not 5. Send')
+    await expect(call({ act: "kill" })).rejects.toThrow("job did not run: action is missing (you sent act). Send")
+    expect(got).toHaveLength(1)
+  })
+
+  test("★ the types a Python server writes: references, 'or null' and defaults", async () => {
+    const pyd = tool("mcp__s__pyd", { rawSchema: {
+      type: "object",
+      $defs: {
+        Op: { enum: ["eq", "lt"], type: "string" },
+        Filter: { type: "object", required: ["field"], properties: { field: { type: "string" }, op: { $ref: "#/$defs/Op", default: "eq" }, not: { anyOf: [{ $ref: "#/$defs/Filter" }, { type: "null" }] } } },
+      },
+      required: ["filter"],
+      properties: {
+        filter: { $ref: "#/$defs/Filter", description: "What to keep" },
+        limit: { anyOf: [{ type: "integer" }, { type: "null" }], default: 10 },
+        mode: { anyOf: [{ enum: ["fast", "slow"], type: "string" }, { type: "null" }], default: null },
+        filters: { type: "array", items: { $ref: "#/$defs/Filter" } },
+        old: { allOf: [{ $ref: "#/$defs/Op" }] },
+      },
+    } })
+    const large = Array.from({ length: 40 }, (_, at) => tool(`mcp__s__x${at}`, { description: "x".repeat(500) }))
+    const answer = (await more(select(32_768, { external: [pyd, ...large] })).execute({ name: "mcp__s__pyd" }, ctx)).output
+    expect(answer.slice(answer.indexOf("Arguments:"))).toStartWith([
+      "Arguments:",
+      "filter (object, needed): What to keep",
+      "  field (string, needed)",
+      '  op (eq | lt, optional, default "eq")',
+      "  not (object, optional)",
+    ].join("\n"))
+    expect(answer).toContain("\nlimit (integer, optional, default 10)\nmode (fast | slow, optional)\nfilters (list of object, optional)\n  field (string, needed)")
+    expect(answer).toEndWith("\nold (eq | lt, optional)")
+  })
+
   test("query lists what fits, by its first sentence", async () => {
     const external = Array.from({ length: 40 }, (_, at) => tool(`mcp__shop__${at % 2 ? "order" : "stock"}_${at}`, { description: `Reads ${at % 2 ? "orders" : "stock"}. ${"x".repeat(500)}` }))
     const large = more(select(32_768, { external }))

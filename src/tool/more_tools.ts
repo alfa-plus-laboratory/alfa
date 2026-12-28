@@ -12,8 +12,9 @@
  * redirected here instead of failing (redirectDeferred).
  */
 import { z } from "zod"
+import { coerceArguments, invalidArguments, schemaOf } from "../llm/tool-call.ts"
 import type { ModelProfile } from "../llm/types.ts"
-import { toolSchema } from "./schema.ts"
+import { isRecord } from "../util/record.ts"
 import type { ToolDef } from "./types.ts"
 
 export const MORE_TOOLS = "more_tools"
@@ -81,8 +82,9 @@ export function moreTools(input: MoreToolsInput): ToolDef<Args> {
       if (!tool) throw new Error(`There is no tool "${call.name}" here. You can reach: ${deferred.map((one) => one.id).join(", ")}.`)
       if (call.arguments === undefined) return text(describeTool(tool))
 
-      const parsed = tool.parameters.safeParse(call.arguments)
-      if (!parsed.success) throw new Error(complaint(tool.id, parsed.error))
+      const given = isRecord(call.arguments) ? coerceArguments(call.arguments, schemaOf(tool)) : call.arguments
+      const parsed = tool.parameters.safeParse(given)
+      if (!parsed.success) throw new Error(invalidArguments(tool, parsed.error, given))
       const result = await tool.execute(parsed.data, ctx)
       // The caller only knows that more_tools ran. See PlanNudge in todo.ts
       const extra = ctx.nudge?.(tool.id)
@@ -140,7 +142,7 @@ function firstSentence(text: string): string {
 }
 
 function describeTool(tool: ToolDef<any>): string {
-  const schema = (tool.rawSchema ?? toolSchema(tool.parameters)) as { properties?: Record<string, SchemaNode>; required?: unknown }
+  const schema: SchemaNode = schemaOf(tool)
   const required = new Set(Array.isArray(schema.required) ? schema.required : [])
   const parameters = Object.entries(schema.properties ?? {})
   return [
@@ -155,35 +157,47 @@ function describeTool(tool: ToolDef<any>): string {
 interface SchemaNode {
   type?: unknown
   enum?: unknown[]
+  const?: unknown
+  default?: unknown
   description?: unknown
   items?: SchemaNode
   properties?: Record<string, SchemaNode>
   required?: unknown
+  anyOf?: SchemaNode[]
+  oneOf?: SchemaNode[]
+  allOf?: SchemaNode[]
 }
 
 /** One line, and the fields of an object below it: without them a list of objects can't be written */
 function argument(name: string, node: SchemaNode, needed: boolean, indent = ""): string[] {
-  const inner = node.type === "array" && node.items ? node.items : node
-  const kind = node.type === "array" ? `list of ${typeName(inner)}` : typeName(node)
   const text = typeof node.description === "string" ? `: ${node.description}` : ""
-  const required = new Set(Array.isArray(inner.required) ? inner.required : [])
+  const usual = node.default === undefined || node.default === null ? "" : `, default ${JSON.stringify(node.default)}`
+  const objects = indent.length > 6 ? [] : forms(node).flatMap((one) => (one.type === "array" && one.items ? forms(one.items) : [one])).filter((one) => one.properties)
   return [
-    `${indent}${name} (${kind}, ${needed ? "needed" : "optional"})${text}`,
-    ...Object.entries(indent.length > 6 ? {} : inner.properties ?? {}).flatMap(([key, one]) => argument(key, one, required.has(key), `${indent}  `)),
+    `${indent}${name} (${typeName(node)}, ${needed ? "needed" : "optional"}${usual})${text}`,
+    ...objects.flatMap((one, at) => [
+      ...(at > 0 ? [`${indent}  or`] : []),
+      ...Object.entries(one.properties!).flatMap(([key, field]) => argument(key, field, Array.isArray(one.required) && one.required.includes(key), `${indent}  `)),
+    ]),
   ]
 }
 
-function typeName(node: SchemaNode): string {
-  if (Array.isArray(node.enum)) return node.enum.map(String).join(" | ")
-  return typeof node.type === "string" ? node.type : Array.isArray(node.type) ? node.type.join(" | ") : "any"
+/** What a value may look like. That it may also be null is what "optional" says */
+function forms(node: SchemaNode): SchemaNode[] {
+  if (node.allOf) return forms({ ...Object.assign({}, ...node.allOf), ...node, allOf: undefined })
+  const branches = node.anyOf ?? node.oneOf
+  return branches ? branches.flatMap(forms).filter((one) => one.type !== "null") : [node]
 }
 
-function complaint(id: string, error: z.ZodError): string {
-  const parts = error.issues.slice(0, 4).map((issue) => {
-    const where = issue.path.length > 0 ? issue.path.join(".") : "arguments"
-    return issue.code === "invalid_type" && issue.input === undefined ? `${where} is missing` : `${where}: ${issue.message}`
+function typeName(node: SchemaNode): string {
+  const names = forms(node).flatMap((one) => {
+    if (one.const !== undefined) return [String(one.const)]
+    if (Array.isArray(one.enum)) return one.enum.filter((value) => value !== null).map(String)
+    if (one.type === "array") return [`list of ${one.items ? typeName(one.items) : "any"}`]
+    const types = [one.type].flat().filter((type) => typeof type === "string" && type !== "null")
+    return types.length > 0 ? types : [one.properties ? "object" : "any"]
   })
-  return `${id} did not run: ${parts.join("; ")}. Send the call again with that corrected.`
+  return [...new Set(names)].join(" | ") || "any"
 }
 
 // ─────────────────────────────────────────────── The call, whatever shape it came in
@@ -247,5 +261,3 @@ function parseObject(text: string): Record<string, unknown> | undefined {
     return undefined
   }
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
