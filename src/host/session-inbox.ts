@@ -36,10 +36,17 @@ export function createInbox({ store, emitter, session, cwd, busy, writing = () =
    *   true, and pump would then start a turn out of nowhere — the user flips a switch and
    *   gets a model call nobody asked for, plus a bill.
    */
-  const pendingNotes: Array<{ text: string; sessionID?: string }> = []
-  /** Without those about a session that is no longer the current one */
-  const takeNotes = (): string[] =>
-    pendingNotes.splice(0).flatMap((one) => one.sessionID === undefined || one.sessionID === session.id ? [one.text] : [])
+  const pendingNotes: Array<{ text: string; sessionID?: string; forUser?: boolean }> = []
+  /**
+   * Without those about a session that is no longer the current one
+   * @param userSpoke The request carries something that the user has just written
+   */
+  const takeNotes = (userSpoke: boolean): string[] => pendingNotes.splice(0).flatMap((one) => {
+    if (one.sessionID !== undefined && one.sessionID !== session.id) return []
+    if (!one.forUser || userSpoke) return [one.text]
+    pendingNotes.push(one)
+    return []
+  })
 
   /**
    * Insert a piece of text into the current session as a **synthetic user message**.
@@ -99,8 +106,11 @@ export function createInbox({ store, emitter, session, cwd, busy, writing = () =
 
   return {
     now: injectSynthetic,
-    /** With a session: only if it is still the current one by then */
-    later: (text: string, sessionID?: string): void => { pendingNotes.push({ text, ...(sessionID ? { sessionID } : {}) }) },
+    /**
+     * With a session: only if it is still the current one by then. ★ `forUser` = only next to
+     * words of the user: other requests go out by themselves, after a tool call or a report
+     */
+    later: (text: string, sessionID?: string, forUser = false): void => { pendingNotes.push({ text, forUser, ...(sessionID ? { sessionID } : {}) }) },
     soon,
     take: takeNotes,
     wake,

@@ -245,7 +245,7 @@ export function createPrompt({ options, settings, models, tools, builtinTools, m
     const { flow, trusted } = settled(), state = sessionState()
     told = { session: session.id, facts: new Map(sessionFacts(state)), flow }
     if (trusted) loadedIn = session.id
-    return [sessionNote(state, profileOf(models.current.info)) ?? [], inbox.take()].flat()
+    return [sessionNote(state, profileOf(models.current.info)) ?? [], inbox.take(true)].flat()
   }
 
   /** For a compaction: it folds the notes that said these things. One entry may have several lines */
@@ -267,8 +267,10 @@ export function createPrompt({ options, settings, models, tools, builtinTools, m
    * its way to the fourth, and only the last one matters. It lands at the start of a turn or
    * right after a tool call, when another request follows anyway. Put in while the final
    * answer is being written, it cost a whole extra round that answered a note.
+   *
+   * @param userSpoke See Inbox.take
    */
-  const tellChanges = (): void => {
+  const tellChanges = (userSpoke = false): void => {
     if (closing()) return
     settleMessages()
     // The first message brings it all along
@@ -301,7 +303,7 @@ export function createPrompt({ options, settings, models, tools, builtinTools, m
       else settled().told.set("agentflow", text)
       inbox.now(note(text))
     }
-    for (const one of inbox.take()) inbox.now(one)
+    for (const one of inbox.take(userSpoke)) inbox.now(one)
   }
 
   /** The end of the conversation is gone, and maybe the notes that told what holds now */

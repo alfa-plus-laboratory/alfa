@@ -97,7 +97,7 @@ export function createTurns({ options, settings, models, view, store, emitter, s
     }
     // ★ **Before** the user's message — reading down, it's "the switch was flipped, then they
     //   said this"; the other order would read as an extra demand attached to their message
-    prompt.tellChanges()
+    prompt.tellChanges(text !== undefined)
     view.turnStart?.()
     const attachments = [...(input?.attachments ?? []), ...(text !== undefined ? await attachImages(text) : [])]
     if (closing()) return { interrupted: true }
@@ -193,6 +193,7 @@ export function createTurns({ options, settings, models, view, store, emitter, s
     // (maybe shrinking) them isn't, and a message the running turn sees at its next step
     // without its images would be answered as if there were none
     if (imageReferences(text).length > 0 || hasDataImage(text)) return false
+    prompt.tellChanges(true)
     appendUserMessage(store, { sessionID: session.id, text, ...(id ? { clientID: id } : {}), ...(attachments ? { attachments } : {}), ...(context ? { background: [{ type: "text", text: context }] } : {}) }, emitter)
     return true
   }
