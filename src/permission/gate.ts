@@ -36,7 +36,7 @@ import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
 import { DEFAULT_MODE, runsFreely, type PermissionMode } from "./mode.ts"
 import { holdsSecret, isTrusted, type Harmless, type MayRead } from "./quiet.ts"
 import { DEFAULTS, evaluate, type Action, type Ruleset } from "./rules.ts"
-import { shellView, type CommandView, type ShellView } from "./shell.ts"
+import { readShell, shellView, type CommandView, type ShellView } from "./shell.ts"
 import { parseRules, UserRules, type PermissionRules, type RuleVerdict, type UserRule } from "./user-rules.ts"
 
 export interface PromptRequest {
@@ -250,7 +250,7 @@ export class PermissionGate {
     if (verdict?.action === "deny") throw deniedByRule(verdict, this.root)
     const allowed = verdict?.action === "allow"
     const inPlan = this.mode === "plan" ? this.inPlan(input, allowed) : undefined
-    if (inPlan === "refuse") throw deniedByPlan(input.permission, this.target(input), this.answerer(input), this.plainly(input))
+    if (inPlan === "refuse" && !(verdict?.action === "ask" && this.changesNothing(input))) throw deniedByPlan(input.permission, this.target(input), this.answerer(input), this.plainly(input))
     if (verdict?.action === "ask") {
       await this.askUser(input, verdict.unknown ? { cause: "structure", reasons: this.reasons(input) } : { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict)] }, queued,
         verdict.unknown ? `Which program "${brief(verdict.target)}" starts shows only when it runs, so the user's rules for commands could not be checked. Write the program's name.` : undefined)
@@ -260,20 +260,20 @@ export class PermissionGate {
       case "bypass":
         return
       case "auto":
-        if (!allowed) await this.auto(input, queued)
+        await (allowed ? this.askOutside(input) : this.auto(input, queued))
         return
       case "plan":
         if (inPlan === "ask") await this.askUser(input, { cause: "rule", reasons: this.reasons(input) }, queued)
-        else if (!allowed) await this.askOutside(input)
+        else await this.askOutside(input)
         return
       default:
         await this.ordinary(input, allowed, queued)
     }
   }
 
-  /** For bash: the line as it was read, once per request */
+  /** For bash: the line as it was read, once per request. In bypass only its environment depends on that, and looking up whose files it shows can take half a second */
   private view(input: AskInput): ShellView | undefined {
-    return input.permission === "bash" ? shellView(input, this.root, this.mayRead) : undefined
+    return input.permission === "bash" ? shellView(input, this.root, this.mode === "bypass" ? null : this.mayRead) : undefined
   }
 
   /** What a text is about: of a shell line all of it, since its first command is often not the one in the way */
@@ -295,6 +295,12 @@ export class PermissionGate {
     return "refuse"
   }
 
+  /** Is a line that isn't quiet only kept from it by whose files it shows? An ask of the user about them is a question in plan mode too */
+  private changesNothing(input: AskInput): boolean {
+    const view = this.view(input), workdir = input.metadata?.["workdir"]
+    return view?.posix === true && readShell(view.text, typeof workdir === "string" ? workdir : this.root, this.root, { mayRead: null }).harmless === "looks"
+  }
+
   /** confirm, default and acceptEdits */
   private async ordinary(input: AskInput, allowed: boolean, queued: boolean): Promise<void> {
     // ★ Except the ask tool. Its only effect is a question to the user, so confirming it
@@ -302,8 +308,7 @@ export class PermissionGate {
     const everything = this.mode === "confirm" && input.permission !== "ask"
     // Asks for the host by itself, once per session (security/ssh-access.ts)
     if (input.permission === "ssh") return
-    if (!everything && allowed) return
-    if (!everything && this.byDefault(input)) return this.askOutside(input)
+    if (!everything && (allowed || this.byDefault(input))) return this.askOutside(input)
 
     const always = this.lasting(input), view = this.view(input)
     const decision = await this.askUser(input, {
@@ -353,11 +358,11 @@ export class PermissionGate {
     return harmless === "looks" || (harmless === "edits" && this.mode === "acceptEdits")
   }
 
-  /** The commands of a line that neither are harmless nor were approved */
+  /** The commands of a line that neither are harmless nor were approved nor have an allow */
   private undecided(view: ShellView): CommandView[] {
     const approved = new Set(this.listApproved().flatMap((rule) => (rule.permission === "bash" ? [rule.pattern] : [])))
     // `npm test` was approved for this project, and elsewhere it is another program
-    const isKnown = (each: CommandView) => !each.away && (approved.has(view.text.trim()) || isCovered(each.command, approved, this.root))
+    const isKnown = (each: CommandView) => !each.away && (approved.has(view.text.trim()) || isCovered(each.command, approved, this.root)) || this.rules.allowing(each, view, this.mode === "acceptEdits") !== undefined
     return view.commands.filter((each) => !this.runs(each.harmless) && !isKnown(each))
   }
 
@@ -390,7 +395,10 @@ export class PermissionGate {
    * with an answer that holds for the next line too. As a question about the line it came every time
    */
   private async askOutside(input: AskInput): Promise<void> {
-    for (const path of this.view(input)?.outside ?? []) if (this.options.outsideReads?.open(path) === false) await this.options.outsideReads.ask(path, input)
+    const view = this.view(input), { outsideReads } = this.options
+    // An allow is for its own command
+    const shown = view?.commands.flatMap((each) => (each.outside.length > 0 && !this.rules.allowing(each, view, false) ? each.outside : []))
+    for (const path of new Set(shown)) if (outsideReads?.open(path) === false) await outsideReads.ask(path, input)
   }
 
   // ─────────────────────────────────────────── auto
@@ -510,7 +518,8 @@ export class PermissionGate {
   private plainly(input: AskInput): string | undefined {
     const view = this.view(input)
     if (!view) return undefined
-    const why = view.harmless === "edits" ? "it changes files" : view.why
+    // Not the command that was approved or has an allow. In plan mode neither counts
+    const [first] = this.mode === "plan" ? view.commands.filter((each) => each.harmless !== "looks") : this.undecided(view), why = first?.harmless ? "it changes files" : first?.why ?? view.why
     return `Without approval only a plain command runs, one that just looks at things${why ? `, and here ${why}` : ""}. Use ${callHint("read")}, ${callHint("grep")} or ${callHint("glob")}, or simple commands such as \`git log --oneline -20\` or \`ls src | head\`, without loops, variables or $(…).`
   }
 

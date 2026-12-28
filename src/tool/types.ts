@@ -33,8 +33,9 @@ export interface AskInput {
    * The bash tool reads its command. Called once, when the gate decides, and the tool runs the
    * line by the same reading. ★ Not before: a line may wait minutes behind another question,
    * and `cat notes.txt` was let through by what notes.txt had been by then.
+   * @param mayRead The gate's rules about files; null where whose files they are doesn't matter
    */
-  shell?: () => import("../permission/shell.ts").ShellView
+  shell?: (mayRead?: import("../permission/quiet.ts").MayRead | null) => import("../permission/shell.ts").ShellView
   /**
    * Which tool call this prompt belongs to.
    *

@@ -13,7 +13,7 @@ const nested = () => uiText("runs one command inside another", "命令里嵌套�
 
 /** `what` is the command, option or file in question: the group, or the part after the colon */
 const PLAIN: ReadonlyArray<[RegExp, (what: string) => string]> = [
-  [/^contains a here-doc/, () => uiText("has a block of text in it (<<) that alfa did not check", "含有一段内嵌文本（<<），alfa 没有检查其中的内容", "埋め込みテキスト（<<）を含み、alfa はその中身を確認していません")],
+  [/^contains a block of text/, () => uiText("has a block of text in it (<<) that alfa did not check", "含有一段内嵌文本（<<），alfa 没有检查其中的内容", "埋め込みテキスト（<<）を含み、alfa はその中身を確認していません")],
   [/^contains (?:process|command) substitution/, nested],
   [/could not split into sub-commands/, () => unclear()],
   [/^runs in the background/, () => uiText("keeps running in the background", "会在后台继续运行", "バックグラウンドで動き続けます")],
@@ -34,6 +34,11 @@ const PLAIN: ReadonlyArray<[RegExp, (what: string) => string]> = [
   [/^package manager write/, (what) => uiText(`installs packages, and their scripts run too: ${what}`, `安装软件包，其中的脚本也会运行：${what}`, `パッケージを導入し、そのスクリプトも実行されます：${what}`)],
   [/is on this machine or this private network$|^this address is on the local machine/, () => uiText("an address on this machine or in your own network", "地址在本机或内网", "このマシンまたは内部ネットワークのアドレスです")],
   [/^unreadable answer/, () => uiText("the check answered in a way alfa can't read", "检查的回答无法识别", "判定の回答を読み取れませんでした")],
+  // The reasons of env/git.ts
+  [/^alfa doesn't know the setting (\S+) /, (what) => uiText(`the repository has a git setting that alfa doesn't know: ${what}`, `仓库里有 alfa 不认识的 git 设置：${what}`, `リポジトリに alfa の知らない git 設定があります：${what}`)],
+  [/^next to another command git runs with your settings/, (what) => uiText(`git may start a program of this repository next to another command: ${what}`, `与其他命令同行时，git 可能启动这个仓库指定的程序：${what}`, `他のコマンドと並ぶと、git がこのリポジトリのプログラムを起動する可能性があります：${what}`)],
+  [/^(?:the repository is not an ordinary one|git finds no repository|alfa can't read the repository)/, () => uiText("this isn't an ordinary repository, so git may look elsewhere", "这不是普通的 git 仓库，git 可能读取别处的内容", "通常のリポジトリではないため、git が別の場所を参照する可能性があります")],
+  [/^git (?:takes too long|doesn't say|would show|shows more)|^a file was renamed in a merge|^it names a commit by/, () => uiText("alfa can't tell which files git would show", "alfa 无法确定 git 会显示哪些文件", "git がどのファイルを表示するか alfa には分かりません")],
   // The reasons of permission/quiet.ts that are about a file
   [/^(?:it would also search files, and )?(.+) may hold a secret$/, (what) => uiText(`may hold passwords or keys: ${what}`, `可能含有密码或密钥：${what}`, `パスワードや鍵を含む可能性があります：${what}`)],
   [/^(?:it would also search files, and )?a rule of the user is about (.+)$/, (what) => uiText(`one of your rules is about this file: ${what}`, `你的规则涉及这个文件：${what}`, `あなたのルールの対象です：${what}`)],

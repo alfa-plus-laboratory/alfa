@@ -196,6 +196,12 @@ describe("a line that would run without a question", () => {
   })
 })
 
+test("★ a question about a file comes in plan mode as well, as long as the line changes nothing", async () => {
+  const asks = ["cat secrets/key.txt", "ls && head -1 secrets/key.txt | wc -c", "cat .env"], refused = ["rm secrets/key.txt", "cat secrets/key.txt && npm test", "cat secrets/key.txt > out", "cat .env.local"]
+  expect(await outcomes({ ask: ["Read(secrets/**)", "Read(.env)", "Edit(secrets/**)"] }, [...asks, ...refused], { mode: "plan" })).toEqual([...all(asks, "ask"), ...all(refused, "refused")])
+  expect(await outcomes({ deny: ["Read(secrets/**)"] }, asks.slice(0, 2), { mode: "plan" })).toEqual(all(asks.slice(0, 2), "deny"))
+})
+
 describe("an allow", () => {
   test("★ with a redirect overwrites nothing in a mode where edits are asked about", async () => {
     const rules = { allow: ["Bash(npm test *)", "Bash(echo *)"] }, writes = ["npm test > src/a.ts", "echo x > README.md", "echo x >> README.md", "echo x &> new.log"]

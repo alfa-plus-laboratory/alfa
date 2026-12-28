@@ -170,7 +170,7 @@ export function scan(command: string): ScanResult {
   if (stop === "escape") structure(`ends in an unfinished escape — ${whole}`)
   if (stop === "parenthesis") structure(`unbalanced parentheses — ${whole}`)
   if (stop === "syntax") structure(`shell syntax that alfa does not follow — ${whole}`)
-  if (forms.has("heredoc")) structure(`contains a here-doc (<<) — ${whole}; its body is in the text above`)
+  if (forms.has("heredoc")) structure("contains a block of text (<<) that was not checked")
   if (forms.has("process-substitution")) structure(`contains process substitution (<(...) / >(...)) — ${whole}`)
   if (forms.has("substitution")) structure("contains command substitution ($(...) or backticks)")
   if (forms.has("arithmetic")) structure("contains arithmetic ($((...)))")

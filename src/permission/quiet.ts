@@ -30,17 +30,25 @@ import { FIND_WITH_VALUE, FIND_WORDS, GIT_LOOKING, LOOKING, PINS_VERSION, prints
 /** `edits` = nothing but looking, and making, copying or moving files in the workspace */
 export type Harmless = "looks" | "edits"
 
-export interface Judgement {
-  /** undefined = somebody has to look at it */
-  line?: Harmless
-  /** One by one, in order: a line with an approved command in it needs only the others to be harmless */
-  commands: Array<Harmless | undefined>
+/** One command. A line with an approved one in it needs only the others to be harmless */
+export interface Judged {
+  /** Without it somebody has to look at the command */
+  harmless?: Harmless
   /** For the model: what stands in the way */
   why?: string
-  /** What of that is about a file, for the card */
-  about: string[]
   /** Files outside the workspace whose contents it shows; those of the system left out */
   outside: string[]
+}
+
+export interface Judgement {
+  /** If all of them are harmless */
+  line?: Harmless
+  /** In order. None, if the line can't be read */
+  commands: Judged[]
+  /** The first of the reasons */
+  why?: string
+  /** Those that tell the user more than that the program isn't in the list, for the card */
+  about: string[]
   /** Secret files that a search would come across */
   secrets: string[]
 }
@@ -53,32 +61,46 @@ export type MayRead = (path: string, real?: string, below?: boolean) => boolean
 
 /** Thrown wherever the answer is no. ★ Any other error means the same, see judge() */
 class NotQuiet extends Error {
-  constructor(why: string, readonly aboutFile: boolean) { super(why) }
+  constructor(why: string, readonly tells: boolean) { super(why) }
 }
-function no(why: string, aboutFile = false): never { throw new NotQuiet(why, aboutFile) }
+function no(why: string, tells = false): never { throw new NotQuiet(why, tells) }
 
 export const holdsSecret = (path: string): string => `${path} may hold a secret`
 export const isTrusted = (path: string): string => `${path} is a file that other programs run or trust`
 const isRuled = (path: string): string => `a rule of the user is about ${path}`
 
-export function judge(line: string, workdir: string, root: string, mayRead: MayRead = () => true): Judgement {
-  const judged: Judgement = { commands: [], about: [], outside: [], secrets: [] }
-  const whyNot = (error: unknown) => (error instanceof NotQuiet ? error.message : "alfa can't read it")
+/** @param mayRead null = whose files they are doesn't matter: could the line change anything? */
+export function judge(line: string, workdir: string, root: string, mayRead: MayRead | null = () => true): Judgement {
+  const judged: Judgement = { commands: [], about: [], secrets: [] }
+  const because = (error: unknown): string => {
+    const { message, tells } = error instanceof NotQuiet ? error : new NotQuiet("alfa can't read it", false)
+    judged.why ??= message
+    if (tells) judged.about.push(message)
+    return message
+  }
   let commands: Simple[]
-  try { commands = split(line, workdir) } catch (error) { return { ...judged, why: whyNot(error) } }
+  try { commands = split(line, workdir) } catch (error) { because(error); return judged }
   const reader = new Judge(workdir, root, mayRead)
   let lost = false
   for (const [at, command] of commands.entries()) {
-    try { judged.commands.push(lost ? undefined : reader.command(command, at)) } catch (error) {
-      judged.commands.push(undefined)
-      judged.why ??= whyNot(error)
-      if (error instanceof NotQuiet && error.aboutFile) judged.about.push(error.message)
+    const found: Judged = { outside: [] }
+    judged.commands.push(found)
+    if (lost) continue
+    try { found.harmless = reader.command(command, at, found.outside) } catch (error) {
+      found.why = because(error)
+      // It may have changed any file: `git add -A && git diff --cached` printed the `.env` that had just been added
+      reader.changed.push(reader.home)
       // Names behind a `cd` to somewhere unknown are those of other files
       lost = /^(?:cd|pushd|popd)$/.test(command.words[0]!.text)
     }
   }
-  const quiet = judged.commands.every((each) => each !== undefined)
-  return { ...judged, ...(quiet ? { line: judged.commands.includes("edits") ? "edits" : "looks" } : {}), outside: [...reader.outside], secrets: [...reader.secrets] }
+  const quiet = () => judged.commands.every((each) => each.harmless)
+  // A line has one environment. Next to a command that needs the user's git lacks the settings that keep it from starting something
+  if (!quiet()) for (const [at, dir] of reader.gits) {
+    const why = reader.repo.starts(dir)
+    if (why) judged.commands[at] = { why: because(new NotQuiet(why, true)), outside: [] }
+  }
+  return { ...judged, ...(quiet() ? { line: judged.commands.some((each) => each.harmless === "edits") ? "edits" : "looks" } : {}), secrets: [...reader.secrets] }
 }
 
 // ─────────────────────────────────────────── the grammar
@@ -170,7 +192,7 @@ export function split(line: string, workdir: string): Simple[] {
 const MEANING: Record<string, string> = {
   $: "it has a variable or $(…) in it", "`": "it runs a command inside another", "(": "it has parentheses in it", ")": "it has parentheses in it", "{": "it has braces in it", "}": "it has braces in it",
   "[": "it has a [ outside quotes", "]": "it has a ] outside quotes", "<": "it reads from a file with <", ">": "it writes to a file with >", "&": "it runs in the background", "\\": "it has a backslash outside quotes",
-  "#": "it has a comment in it", "!": "it has a ! outside quotes", "'": "a quote is not closed", '"': "a quote is not closed, or has a variable or $(…) in it",
+  "#": "it has a # outside quotes", "!": "it has a ! outside quotes", "'": "a quote is not closed", '"': "a quote is not closed, or has a variable or $(…) in it",
 }
 const means = (line: string, at: number): string => MEANING[line[at] ?? ""] ?? "it is not made of plain words"
 
@@ -184,25 +206,31 @@ const PROCESSES = /^(?:a?u?x|-?aux(?:f|w{1,2})?|-e|-A|-ef|-eF)$/
 const JQ_PATH = /^(?:\s|\||,|\.[\w-]*|\."[\w@\/. -]*"|\[\d*\]|\?|\b(?:keys|length|type|to_entries)\b)+$/
 
 class Judge {
-  readonly outside = new Set<string>()
+  private outside: string[] = []
   readonly secrets = new Set<string>()
-  private readonly home: string
-  private readonly repo: GitOfLine
+  readonly home: string
+  readonly repo: GitOfLine
+  /** Which commands are a quiet git, and where it looks */
+  readonly gits = new Map<number, string>()
   private dir: string
   private moved = false
   /** ★ What was found out about files holds until the first change in the line. Behind one only plain names count */
-  private readonly changed: string[] = []
+  readonly changed: string[] = []
   /** ★ For one line only: kept any longer, a search printed the `.env` that the command before it had made */
   private readonly walked = new Map<string, Below | undefined>()
 
-  constructor(workdir: string, private readonly root: string, private readonly mayRead: MayRead) {
+  constructor(workdir: string, private readonly root: string, private readonly mayRead: MayRead | null) {
     this.home = canonicalPath(root)
     this.repo = new GitOfLine(root)
     this.dir = workdir
   }
 
-  /** @throws NotQuiet, or whatever a strange name makes the disk say */
-  command({ words, then }: Simple, at: number): Harmless {
+  /**
+   * @param outside Gets the files outside that it shows
+   * @throws NotQuiet, or whatever a strange name makes the disk say
+   */
+  command({ words, then }: Simple, at: number, outside: string[]): Harmless {
+    this.outside = outside
     const [first, ...args] = words as [Word, ...Word[]], name = first.text
     if (first.glob || first.uses) no("which program it runs shows only when it runs")
     if (!BUILT_IN.has(name)) this.installed(name)
@@ -215,7 +243,7 @@ class Judge {
       case "echo": return "looks"
       case "cd": return this.enter(args, then, at)
       case "mkdir": case "touch": case "cp": case "mv": return this.edit(name, args)
-      case "git": this.git(args); return "looks"
+      case "git": this.git(args, at); return "looks"
       case "find": this.find(texts); return "looks"
       case "sed":
         if (texts[0] !== "-n" || !/^(?:\d+|\$)(?:,(?:\d+|\$))?p$/.test(texts[1] ?? "") || texts.slice(2).some((text) => text.startsWith("-"))) no("of sed only `sed -n '10,20p' file` just prints")
@@ -301,13 +329,18 @@ class Judge {
     return typeof read === "string" ? no(`${name} has the option ${read}`) : read
   }
 
-  /** Where the files of a word are. A name with a dash in front would be an option */
-  private names(word: Word): string[] {
-    if (!word.glob) return word.text === "-" ? [] : [follow(this.dir, word.text)]
+  /** The word, and behind it the names that the shell puts there for a wildcard. One with a dash in front would be an option */
+  private found(word: Word): Word[] {
+    if (!word.glob) return [word]
     if (this.changed.length > 0) no("a wildcard stands behind a change in the same line")
     const names = expand(word.text, this.dir) ?? no(`${word.text} is too many files, or some whose names are no text`)
     if ([word.text, ...names].some((each) => /^[-(!),+]/.test(each))) no(`${word.text} finds a name that looks like an option`)
-    return [word.text, ...names].map((each) => follow(this.dir, each))
+    return [word, ...names.map((text) => ({ ...word, text }))]
+  }
+
+  /** Where the files of a word are */
+  private names(word: Word): string[] {
+    return word.text === "-" ? [] : this.found(word).map((each) => follow(this.dir, each.text))
   }
 
   private show(word: Word): void {
@@ -315,11 +348,12 @@ class Judge {
       const real = canonicalPath(path)
       this.allowed(path, real)
       this.opens(path, real)
-      if (!within(real, this.home) && !ofTheSystem(real)) this.outside.add(real)
+      if (!within(real, this.home) && !ofTheSystem(real)) this.outside.push(real)
     }
   }
 
   private allowed(path: string, real?: string): void {
+    if (!this.mayRead) return
     if (isSecretPath(path, this.root, real)) no(holdsSecret(relative(this.home, path)), true)
     if (!this.mayRead(path, real)) no(isRuled(relative(this.home, path)), true)
   }
@@ -342,6 +376,7 @@ class Judge {
       this.allowed(path, at)
       if (!within(at, this.home)) no("it searches outside the workspace")
       this.opens(path, at)
+      if (!this.mayRead) continue
       const below = this.below(path) ?? no("it searches too many files, or some whose names are no text")
       // Only links are followed: that costs a look at the disk each, and there can be thousands of files. The folder itself may be one
       for (const file of below.files) {
@@ -377,7 +412,7 @@ class Judge {
   }
 
   /** ★ Git that looks is quiet only in a repository whose config starts nothing, see env/git.ts */
-  private git(args: Word[]): void {
+  private git(args: Word[], at: number): void {
     let dir = this.dir, rest = args
     if (rest.length === 1 && rest[0]!.text === "--version") return
     for (;;) {
@@ -385,13 +420,13 @@ class Judge {
       else if (rest[0]?.text === "-C" && rest[1]) { dir = this.folder(rest[1].text); rest = rest.slice(2) } else break
     }
     const sub = rest[0]?.text ?? "", known = Object.hasOwn(GIT_LOOKING, sub) ? GIT_LOOKING[sub]! : no(`git ${sub} is not one of the git commands that only look`)
-    const words = rest.slice(1), read = this.options(`git ${sub}`, known, words), operands = read.operands.map((at) => words[at]!)
+    // ★ Judged is what git gets: the names in place of a wildcard. The pattern itself looks as harmless as `git blame .en*`
+    const words = rest.slice(1).flatMap((word) => { const [itself, ...names] = this.found(word); return names.length > 0 ? names : [itself!] }), read = this.options(`git ${sub}`, known, words), operands = read.operands.map((at) => words[at]!)
     if (known.operands === "none" && operands.length > 0 && !read.options.has("list")) no(`git ${sub} may change something`)
     if (words.some((word) => word.glob && !operands.includes(word))) no("a wildcard stands where no file is expected")
-    for (const word of operands) this.names(word)
     if (known.operands === "files") for (const { text } of operands) {
       // Git looks for files by itself, and compares two files outside of the repository
-      // ★ A wildcard is fine: which files it finds is asked of git below, with the same words
+      // ★ A quoted wildcard is fine: which files it finds is asked of git below, with the same words
       if (/\\|^[:!]|^\/|(?:^|[/:])\.\.(?:\/|$)/.test(text)) no(`${text} is not a plain name for git`)
       // ★ With a colon it is one file only in `git show HEAD:src/a.ts` by itself. In a range or a comparison git prints files without their names
       const inCommit = /^[\w.\/~^@-]+(?:\{[\w-]+\})?:([^:{}]+)$/.exec(text)?.[1]
@@ -399,13 +434,14 @@ class Judge {
       this.allowed(follow(inCommit === undefined || inCommit.startsWith("./") ? dir : findWorkspaceRoot(dir), inCommit ?? text))
     }
     const obstacle = within(canonicalPath(dir), this.home) ? this.repo.obstacle(dir) : "it looks at a folder outside the workspace"
-    if (obstacle) no(obstacle)
+    if (obstacle) no(obstacle, true)
     const texts = words.map((word) => word.text), prints = printsPatch(sub, texts.filter((_, at) => !read.operands.includes(at)))
-    if (prints && sub === "diff" && this.changed.length > 0) no("it shows what the same line changes")
+    if (prints && this.changed.length > 0) no("git shows what the same line changes")
     // ★ `git show` and `git log -p` name no file, and show every one that the commits have. `cat .env` asks, so this does
-    const files = this.repo.patch(dir, sub, texts, read.operands, prints)
-    if (typeof files === "string") no(files)
-    for (const file of files) if (hasSecretName(file) || !this.mayRead(file, file)) this.allowed(file, file)
+    const files = this.mayRead ? this.repo.patch(dir, sub, texts, read.operands, prints) : []
+    if (typeof files === "string") no(files, true)
+    for (const file of files) this.allowed(file, file)
+    this.gits.set(at, dir)
   }
 
   // ─────────────────────────────────────────── changes, which count as edits

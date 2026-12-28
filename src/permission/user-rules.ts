@@ -277,12 +277,16 @@ export class UserRules {
     if (!view.posix || !scan.complete || (["background", "function", "control", "group"] as const).some((form) => scan.forms.has(form))) return undefined
     let first: UserRule | undefined
     for (const each of view.commands) {
-      // One that only looks may have an allow too, for the file outside that it shows
-      const rule = this.rules.find((one) => one.action === "allow" && one.permission === "bash" && this.allowsOne(one.specifier!, each, view, editing))
+      const rule = this.allowing(each, view, editing)
       if (!rule && each.harmless !== "looks" && !(editing && each.harmless)) return undefined
       first ??= rule
     }
     return first
+  }
+
+  /** The allow that speaks for this command of the line. One that only looks may have one too, for the file outside that it shows */
+  allowing(each: CommandView, view: ShellView, editing: boolean): UserRule | undefined {
+    return this.rules.find((one) => one.action === "allow" && one.permission === "bash" && (one.specifier === undefined || this.allowsOne(one.specifier, each, view, editing)))
   }
 
   private allowsOne(specifier: string, { command, runs }: CommandView, line: ShellView, editing: boolean): boolean {

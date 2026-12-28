@@ -14,6 +14,7 @@ import type { AccessManager } from "../security/access.ts"
 import { firstLine } from "../util/format.ts"
 import type { SessionSettings } from "./session-settings.ts"
 import type { HostSession, HostView } from "./types.ts"
+import type { AskInput } from "../tool/types.ts"
 
 export function createCheck({ root, settings, gate, access, notice }: {
   root: string
@@ -58,8 +59,8 @@ export function createCheck({ root, settings, gate, access, notice }: {
     const { posix } = resolveShell()
     // One reading for the gate and for the run, as in tool/bash.ts
     let harmless = false
-    const shell = () => {
-      const read = readShell(current.command, root, root, { posix, mayRead: gate.mayRead })
+    const shell: AskInput["shell"] = (mayRead) => {
+      const read = readShell(current.command, root, root, { posix, mayRead })
       harmless = read.harmless !== undefined
       return read
     }

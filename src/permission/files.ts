@@ -68,14 +68,14 @@ export function expand(pattern: string, dir: string, limit = MANY): string[] | u
     if (!/[*?[]/.test(part)) {
       found = found.map((front) => `${front}${part}/`)
       // `packages/*/package.json` with a README.md in packages
-      if (wild) found = found.filter((each) => existsSync(resolve(dir, each.slice(0, -1))))
+      if (wild) found = found.filter((each) => existsSync(follow(dir, each)))
       continue
     }
     wild = true
     const matches = nameMatcher(part), hidden = /^[.[]/.test(part)
     // `**` is any number of folders for zsh and, if it is told so, for bash
-    if (part === "**") found = found.flatMap((front) => [front, ...(filesBelow(resolve(dir, front))?.folders ?? []).map((path) => `${front}${relative(resolve(dir, front), path)}/`)])
-    const names = found.flatMap((front) => entries(resolve(dir, front)).map((each) => each.name).filter((each) => matches(each) && (hidden || !each.startsWith("."))).map((each) => `${front}${each}/`))
+    if (part === "**") found = found.flatMap((front) => [front, ...(filesBelow(follow(dir, front))?.folders ?? []).map((path) => `${front}${relative(follow(dir, front), path)}/`)])
+    const names = found.flatMap((front) => entries(follow(dir, front)).map((each) => each.name).filter((each) => matches(each) && (hidden || !each.startsWith("."))).map((each) => `${front}${each}/`))
     found = part === "**" ? [...new Set([...found, ...names])] : names
     if (found.length > limit || found.some((each) => each.includes(NO_TEXT))) return undefined
   }
@@ -123,16 +123,21 @@ const TYPES: Record<string, string[]> = {
 }
 
 /**
- * Which files a search through a folder leaves out for certain. Only two cases, because a
+ * Which files a search through a folder leaves out for certain. Only three cases, because a
  * finer model of what grep and rg combine was wrong where it mattered: names given as `*.ts`
- * and nothing that adds others, and names with a dot in front, which rg passes over.
+ * and nothing that adds others, names with a dot in front, which rg passes over, and what grep
+ * is told to exclude by its plain name.
  */
 export function leavesOut(name: string, { options }: Pick<ReadOptions, "options">): (file: string, folder: string) => boolean {
   const types = ["t", "type"].flatMap((each) => options.get(each) ?? []).flatMap((type) => (Object.hasOwn(TYPES, type) ? TYPES[type]! : ["?"]))
   const wanted = [...["include", "g", "glob"].flatMap((each) => options.get(each) ?? []).filter((glob) => !glob.startsWith("!")), ...types]
+  const plain = (option: string) => (options.get(option) ?? []).filter((each) => !/[*?[\\]/.test(each)), folders = plain("exclude-dir")
+  const inFolder = (file: string, folder: string) => relative(folder, file).split("/").some((part, at, { length }) => folders.includes(part) && (at < length - 1 || isFolder(file)))
   // With an --exclude in front of it, grep also searches what neither of the two names
-  if (wanted.length > 0 && wanted.every((glob) => /^\*\.\w+$/.test(glob)) && !options.has("exclude")) return (file) => !wanted.some((glob) => file.endsWith(glob.slice(1))) && !THIRD_PARTY.has(basename(file))
-  if (name !== "rg" || wanted.length > 0 || options.has("hidden")) return () => false
+  if (wanted.length > 0 && wanted.every((glob) => /^\*\.\w+$/.test(glob)) && !options.has("exclude")) return (file, folder) => (!wanted.some((glob) => file.endsWith(glob.slice(1))) && !THIRD_PARTY.has(basename(file))) || inFolder(file, folder)
+  // Next to an --include the last of the two that fits counts
+  if (name !== "rg") return (file, folder) => (wanted.length === 0 && plain("exclude").includes(basename(file))) || inFolder(file, folder)
+  if (wanted.length > 0 || options.has("hidden")) return () => false
   return (file, folder) => relative(folder, file).split("/").some((part) => part.startsWith(".")) && !broughtBack(file)
 }
 

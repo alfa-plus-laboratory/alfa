@@ -184,6 +184,11 @@ describe("a day of commands", () => {
       expect([mode, await tries(mode, { allow: [`Read(/${dir}/**)`] }, [line])]).toEqual([mode, [[], []]])
     }
     expect(await tries("default", { allow: ["Bash(tail *)"] }, [line])).toEqual([[], []])
+    // An allow for its neighbour is none for it, in no mode
+    for (const mode of ["default", "acceptEdits", "plan", "auto"] as const) expect([mode, await tries(mode, { allow: ["Bash(git status)"] }, [`git status; ${line}`])]).toEqual([mode, [[outside], []]])
+    for (const mode of ["default", "acceptEdits", "auto"] as const) expect([mode, await tries(mode, { allow: ["Bash(npm test *)"] }, [`npm test && ${line}`])]).toEqual([mode, [[outside], []]])
+    expect(await tries("default", { allow: ["Bash(npm test *)", "Bash(tail *)"] }, [`npm test && ${line}`])).toEqual([[], []])
+    expect(await tries("default", { allow: ["Bash"] }, [`npm test && ${line}`])).toEqual([[], []])
     // The other command has its approval, so the file is all there is to ask about, once
     expect(await tries("default", {}, [`npm test && ${line}`, `npm test && ${line}`], ["npm test *"])).toEqual([[outside], []])
     expect(await tries("default", {}, [`npm test && ${line}`])).toEqual([[], [`npm test && ${line}`]])

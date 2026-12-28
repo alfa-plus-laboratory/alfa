@@ -9,8 +9,8 @@
  *   overridden, and in the repository's own config every setting has to be one that is known to
  *   start nothing. What isn't known makes it a repository that git isn't quiet in.
  */
-import { lstatSync, readdirSync, readFileSync } from "node:fs"
-import { join, parse, sep } from "node:path"
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
+import { join, parse, resolve, sep } from "node:path"
 import { canonicalPath, within } from "../fs/guard.ts"
 import { installed } from "./installed.ts"
 import { plainEnv } from "./whitelist.ts"
@@ -62,17 +62,17 @@ export function lookingGitEnv(root: string): Record<string, string> {
  *   and is overridden above
  */
 const STARTS_NOTHING = new RegExp(`^(?:${[
-  "core\\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|eol|safecrlf|sparsecheckout|sparsecheckoutcone|untrackedcache|commitgraph|longpaths|quotepath|abbrev|hookspath|whitespace|compression|preloadindex|fscache)",
-  "extensions\\.\\w+", "(?:user|author|committer)\\.\\w+", "(?:pull|push|fetch|init|gc|rebase|rerere|advice|status|index|feature)\\.\\w+", "commit\\.(?:gpgsign|template|verbose)", "tag\\.gpgsign", "gpg\\.format",
+  "core\\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|eol|safecrlf|sparsecheckout|sparsecheckoutcone|untrackedcache|commitgraph|longpaths|quotepath|abbrev|hookspath|whitespace|compression|preloadindex|fscache|sharedrepository|trustctime|checkstat|multipackindex|bigfilethreshold)",
+  "extensions\\.\\w+", "(?:user|author|committer)\\.\\w+", "(?:pull|push|fetch|init|gc|rebase|rerere|advice|status|index|feature|receive|pack|protocol|i18n|column)\\.\\w+", "commit\\.(?:gpgsign|template|verbose|cleanup)", "tag\\.(?:gpgsign|sort)", "gpg\\.format",
   "log\\.(?:date|decorate|abbrevcommit)", "diff\\.(?:algorithm|renames|renamelimit|context|noprefix|mnemonicprefix|colormoved|indentheuristic)", "merge\\.(?:conflictstyle|ff)", "remote\\.pushdefault", "submodule\\.recurse",
   // Of programs around git, and its own upkeep
-  "(?:color|maintenance|gui|gitflow|oh-my-zsh)\\..*",
+  "(?:color|maintenance|gui|gitflow|oh-my-zsh|git-town|gitbutler)\\..*",
   "remote\\..*\\.(?:url|pushurl|fetch|push|mirror|prune|tagopt|promisor|partialclonefilter|gh-resolved)",
   // Of one branch. `branch.sort` can be the signature, and then git asks gpg for it
   "branch\\..*\\..*", "branch\\.autosetup(?:merge|rebase)", "submodule\\..*\\.(?:url|active)", "submodule\\.active", "lfs\\..*", "https?\\..*",
 ].join("|")})$`, "s")
 /** These start nothing with this value. The file is the one that everybody calls like that */
-const PLAIN_VALUES: ReadonlySet<string> = new Set(["core.fsmonitor=true", "core.fsmonitor=false", "blame.ignorerevsfile=.git-blame-ignore-revs"])
+const PLAIN_VALUE = /^(?:core\.fsmonitor=(?:true|false)|branch\.sort=-?(?:refname|(?:author|committer|creator)date)|blame\.ignorerevsfile=\.git-blame-ignore-revs)$/
 
 /** May git look at the repository `dir` is in, and start nothing? */
 export const onlyLooks = (dir: string, root: string): boolean => obstacle(dir, root) === undefined
@@ -89,15 +89,35 @@ function obstacle(dir: string, root: string): string | undefined {
   if (git !== join(top, ".git") || !within(canonicalPath(root), top)) return unusual
   // Whoever reads an index in two parts gives the shared one a new time
   if (readdirSync(git).some((name) => name.startsWith("sharedindex."))) return unusual
-  const settings = look(["config", "--list", "-z", "--show-scope"], dir, root)?.split("\0").slice(0, -1) ?? []
   let overridden = false
-  for (let at = 0; at < settings.length; at += 2) {
-    const [key = "", value = ""] = (settings[at + 1] ?? "").split("\n")
+  for (const { key, value, ours } of settingsOf(dir, root)) {
     // A git too old for settings from the environment (2.31) shows none of ours
-    if (settings[at] === "command") overridden ||= key === "core.fsmonitor"
-    else if (!STARTS_NOTHING.test(key) && !PLAIN_VALUES.has(`${key}=${value}`)) return `git may start a program for ${key} in the repository's config`
+    if (ours) overridden ||= key === "core.fsmonitor"
+    else if (!STARTS_NOTHING.test(key) && !PLAIN_VALUE.test(`${key}=${value}`)) return `alfa doesn't know the setting ${key} in the repository's config, and git may start a program for it`
+    // Git quotes a line that is no commit, and a link may lead to any file
+    else if (key === "blame.ignorerevsfile" && lstatSync(join(top, value), { throwIfNoEntry: false })?.isFile() === false) return unusual
   }
   return overridden && submodulesStayOut(top, dir, root) ? undefined : unusual
+}
+
+/** The settings of the repository, and ours in front of them */
+function settingsOf(dir: string, root: string): Array<{ key: string; value: string; ours: boolean }> {
+  const said = look(["config", "--list", "-z", "--show-scope"], dir, root)?.split("\0").slice(0, -1) ?? []
+  return said.flatMap((scope, at) => { const [key = "", value = ""] = (said[at + 1] ?? "").split("\n"); return at % 2 === 0 ? [{ key, value, ours: scope === "command" }] : [] })
+}
+
+/**
+ * Why git may start something in a repository without an obstacle, once our settings aren't in
+ * front of its own: in a line with the user's environment, because another command needs that.
+ */
+function starts(dir: string, root: string): string | undefined {
+  const top = look(["rev-parse", "--show-toplevel"], dir, root)?.trimEnd() ?? "", own = settingsOf(dir, root).filter((each) => !each.ours)
+  const hooks = [join(top, ".git/hooks"), ...own.flatMap(({ key, value }) => (key === "core.hookspath" ? [resolve(top, value)] : []))]
+  const what = own.find(({ key, value }) => /^(?:core\.fsmonitor|extensions\.partialclone|remote\..*\.(?:promisor|partialclonefilter))$/s.test(key) && value !== "false")?.key
+    ?? (hooks.some((each) => existsSync(join(each, "post-index-change"))) ? "post-index-change" : undefined)
+    // Entries of this kind are other repositories
+    ?? (/^160000 /m.test(look(["ls-files", "-s"], top, root) ?? "160000 ") ? "submodules" : undefined)
+  return what && `next to another command git runs with your settings, and in this repository it may start a program then: ${what}`
 }
 
 /** The one setting that beats ours stands in .gitmodules, or in the last commit if the file is gone */
@@ -146,7 +166,7 @@ function typesOf(dir: string, root: string, names: readonly string[]): string[] 
 /** The user has pressed Enter and waits: going without beats getting stuck in a huge repository */
 const TIMEOUT_MS = 2_000
 /** The program stands still meanwhile, and a question is quicker than a long history */
-const PATCH_TIMEOUT_MS = 1_000
+const PATCH_TIMEOUT_MS = 500
 
 function run(args: string[], cwd: string, root: string, env: Record<string, string>, stdin?: string): string | undefined {
   try {
@@ -182,6 +202,11 @@ export class GitOfLine {
   /** See obstacle() */
   obstacle(dir: string): string | undefined {
     return this.once(["obstacle", dir], () => { try { return obstacle(dir, this.root) } catch { return "alfa can't read the repository" } })
+  }
+
+  /** See starts() */
+  starts(dir: string): string | undefined {
+    return this.once(["starts", dir], () => { try { return starts(dir, this.root) } catch { return "alfa can't read the repository" } })
   }
 
   /**

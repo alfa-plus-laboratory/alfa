@@ -68,14 +68,13 @@ export function hasSecretName(path: string): boolean {
  *   than everything else here
  */
 export function isSecretPath(path: string, base: string, real?: string): boolean {
-  const expanded = path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path
-  const absolute = resolve(base, expanded)
+  const absolute = resolve(base, path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path), place = real ?? canonicalPath(absolute)
   // ★ Both spellings: a symlink in the workspace named `notes.txt` that points at
   //   ~/.ssh/id_ed25519 is only caught on the resolved side. And both cases: on macOS
   //   and Windows `.ENV` opens `.env`, while the patterns are written in lower case. On
   //   a case-sensitive system the folded check only errs toward review
-  return [...new Set([absolute, real ?? canonicalPath(absolute)])].some((candidate) => ownFile(candidate) ||
-    (hasSecretName(candidate) && (ACCOUNT_SECRETS.test(candidate) || hasSecretName(belowBase(candidate, base)))))
+  const isSecret = (each: string) => ownFile(each) || (hasSecretName(each) && (ACCOUNT_SECRETS.test(each) || hasSecretName(belowBase(each, base))))
+  return isSecret(absolute) || (place !== absolute && isSecret(place))
 }
 
 /**

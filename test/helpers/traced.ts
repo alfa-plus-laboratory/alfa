@@ -351,11 +351,12 @@ async function worker(work: Work): Promise<Report> {
     const context = {
       cwd: workdir, root, sessionID: "s", messageID: "m", callID: id, abortSignal: new AbortController().signal, access, onProgress() {}, metadata() {},
       // ★ alfa's own answer, on its way to the gate
-      ask: async ({ shell }: { shell?: () => { harmless?: "looks" | "edits"; outside: string[] } }) => {
+      ask: async ({ shell }: { shell?: () => { harmless?: "looks" | "edits"; commands: Array<{ outside: string[] }> } }) => {
         const view = shell?.()
         as = view?.harmless
-        if (as && view!.outside.length > 0) report.asks++
-        if (!as || view!.outside.length > 0) throw new NotQuiet()
+        const outside = view?.commands.some((each) => each.outside.length > 0)
+        if (as && outside) report.asks++
+        if (!as || outside) throw new NotQuiet()
       },
     } as unknown as ToolContext
     try {

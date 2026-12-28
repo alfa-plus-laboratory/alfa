@@ -35,7 +35,7 @@ test("everything the reader of a command finds is said in the user's language", 
       expect(reasons.length, command).toBeGreaterThan(0)
       for (const reason of reasons) expect(plainReason(reason), command).toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/)
     }
-    for (const reason of ["box is on this machine or this private network", "unreadable answer (intent missing or out of range)", "plain http — anything on the path between here and there can rewrite the response"]) {
+    for (const reason of ["alfa doesn't know the setting core.x in the repository's config, and git may start a program for it", "next to another command git runs with your settings, and in this repository it may start a program then: submodules", "git takes too long to say which files it would show. With a count such as -5 it is quicker", "box is on this machine or this private network", "unreadable answer (intent missing or out of range)", "plain http — anything on the path between here and there can rewrite the response"]) {
       expect(plainReason(reason)).toMatch(/[\u4e00-\u9fff]/)
     }
   }
@@ -72,6 +72,7 @@ test("★ a file is the reason where it is one, in every mode, and a host gets i
   expect(await card("default", "bash", "git blame src/plan.md")).toBe("one of your rules is about this file: src/plan.md")
   expect(asked[0]!.reasons).toEqual(["a rule of the user is about src/plan.md"])
   expect(await card("default", "bash", "npm run lint")).toBe("may change something")
+  expect(await card("default", "bash", "git status")).toBe("this isn't an ordinary repository, so git may look elsewhere")
   setInterfaceLanguage("zh")
   expect(await card("default", "bash", "cat .env")).toBe("可能含有密码或密钥：.env")
 })

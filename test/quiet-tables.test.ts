@@ -37,6 +37,7 @@ const MORE_THAN_LOOKING: Record<string, string[]> = {
   "a program that reads or opens the device": ["wc /dev/zero", "md5sum /dev/random", "wc -l /dev/*", "file /dev/tty"],
   "it never ends": ["tail -cf a.txt", "tail -nf a.txt", "rev src", "rev a.txt"],
   "go counts its calls in a file": ["go version"],
+  "one of the two secret files is still in it": ["grep -rn x . --exclude=.env", "grep -rn x . --exclude-dir=.env --exclude-dir=java"],
   "*.properties belongs to java": ["rg -t java x", "rg --type=java --hidden x"],
 }
 /** What people really write, next to all that */
@@ -44,7 +45,7 @@ const LOOKS = [
   "git diff -U3", "git diff --unified=0 HEAD", "git log -3 -U1 -p", "git show -M50% HEAD", "git status -uno", "git status -uall --short", "git blame -M -C10 a.txt", "tree -L 2 -I 'old|x' src", "tree -aL 1", "tree -L2 src",
   "git log --format=%h", "git log '--pretty=format:%h %an %ar%d %s'", "git log --graph '--format=%C(auto)%h%d %s %C(bold blue)<%an>%Creset %x09%ad' --date=short", "git show -s --format=%B", "git log --pretty=oneline", "git log '--format=100%% %<(20,trunc)%s|%>>(9)%cr%n%+b'",
   "git branch --sort=-committerdate", "git branch --sort=v:refname", "git branch -a '--format=%(refname:short) %(upstream:track) %(committerdate:relative)'",
-  "grep -n x a.txt -A 3", "grep x src -r --include '*.ts'", "grep --context=2 x a.txt", "head a.txt -n 3", "head -c 1k a.txt", "tail -n +2 a.txt", "head -n-1 a.txt", "cut -d- -f1 a.txt", "sort -t , -k 2 a.txt", "wc -l < /dev/null", "cat /dev/null", "git diff --name-only", "git diff --name-status HEAD", "git diff --quiet", "git diff --quiet -- a.txt", "git diff --exit-code", "git diff --cached --name-status", "rg -t ts x src -g '*.ts'",
+  "grep -n x a.txt -A 3", "grep x src -r --include '*.ts'", "grep --context=2 x a.txt", "head a.txt -n 3", "head -c 1k a.txt", "tail -n +2 a.txt", "head -n-1 a.txt", "cut -d- -f1 a.txt", "grep -rn x . --exclude=.env --exclude=credentials.properties", "sort -t , -k 2 a.txt", "wc -l < /dev/null", "cat /dev/null", "git diff --name-only", "git diff --name-status HEAD", "git diff --quiet", "git diff --quiet -- a.txt", "git diff --exit-code", "git diff --cached --name-status", "rg -t ts x src -g '*.ts'",
 ]
 describe("the options of quiet commands", () => {
   beforeAll(() => { put("conf/x.properties"); put("java/credentials.properties") })

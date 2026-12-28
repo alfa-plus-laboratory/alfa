@@ -33,7 +33,11 @@ export interface Run {
 export interface CommandView {
   command: ShellCommand
   /** It needs no review of its own, see quiet.ts */
-  harmless: Harmless | undefined
+  harmless?: Harmless
+  /** If it does: why, for the model */
+  why?: string
+  /** Files outside the workspace whose contents it shows, if it is harmless; system files left out */
+  outside: string[]
   /** Where it runs, as far as that can be told */
   dir: string
   /** It runs outside the workspace, or nobody can tell where. An approval given here doesn't count for that */
@@ -51,10 +55,8 @@ export interface ShellView {
   harmless: Harmless | undefined
   /** If not: why, for the model */
   why?: string
-  /** The reasons among them that are about a file */
+  /** The reasons among them that tell the user something about the line */
   about: string[]
-  /** Files outside the workspace whose contents a harmless line shows; system files left out */
-  outside: string[]
   /** Secret files a search through a folder would come across */
   secrets: string[]
 }
@@ -62,11 +64,11 @@ export interface ShellView {
 const views = new WeakMap<AskInput, { root: string; view: ShellView | undefined }>()
 
 /** Read once per request; undefined when it carries no command */
-export function shellView(input: AskInput, root: string, mayRead?: MayRead): ShellView | undefined {
+export function shellView(input: AskInput, root: string, mayRead?: MayRead | null): ShellView | undefined {
   let known = views.get(input)
   if (known?.root !== root) {
     const { command, workdir, shellPosix } = input.metadata ?? {}
-    known = { root, view: input.shell?.() ?? (typeof command === "string" && command.trim() ? readShell(command, typeof workdir === "string" ? workdir : root, root, { posix: shellPosix !== false, mayRead }) : undefined) }
+    known = { root, view: input.shell?.(mayRead) ?? (typeof command === "string" && command.trim() ? readShell(command, typeof workdir === "string" ? workdir : root, root, { posix: shellPosix !== false, mayRead }) : undefined) }
     views.set(input, known)
   }
   return known.view
@@ -74,16 +76,16 @@ export function shellView(input: AskInput, root: string, mayRead?: MayRead): She
 
 /**
  * ★ Never throws: a command that can't be read is one that somebody looks at, not one that fails
- * @param mayRead What the user's rules say about a file it would show, see ToolContext.mayRead
+ * @param mayRead What the user's rules say about a file it would show, see ToolContext.mayRead. null = see judge()
  */
-export function readShell(text: string, workdir: string, root: string, { posix = true, mayRead }: { posix?: boolean; mayRead?: MayRead | undefined } = {}): ShellView {
+export function readShell(text: string, workdir: string, root: string, { posix = true, mayRead }: { posix?: boolean; mayRead?: MayRead | null | undefined } = {}): ShellView {
   const line = scan(text), judged = judge(text, workdir, root, mayRead), commands = commandsOf(line, workdir, root)
   // Two readers that don't find the same commands: one of them is wrong
   const agreed = posix && line.complete && judged.commands.length === commands.length
-  if (agreed) commands.forEach((each, at) => { each.harmless = judged.commands[at] })
+  if (agreed) commands.forEach((each, at) => Object.assign(each, judged.commands[at]))
   return {
     text, posix, scan: line, commands, harmless: agreed ? judged.line : undefined,
-    ...(judged.why ? { why: judged.why } : {}), about: judged.about, outside: judged.outside, secrets: judged.secrets,
+    ...(judged.why ? { why: judged.why } : {}), about: judged.about, secrets: judged.secrets,
   }
 }
 
@@ -101,7 +103,7 @@ export function commandsOf(line: ScanResult, workdir: string, root: string, dept
     const run: Run = { stages: all, unknown: command.words.length > 0 && last.length > 0 && name === undefined, ...filesOf(command, last, dir) }
     const inside = depth < MAX_DEPTH ? shellTexts(last).flatMap((text) => commandsOf(scan(text), dir, root, depth + 1)) : []
     if (name === "cd" || name === "pushd" || name === "popd") dirs.set(command.shell, changed(last, dir) ?? join(root, SOMEWHERE))
-    return { command, harmless: undefined, dir, away: dir.startsWith(join(root, SOMEWHERE)) || !within(canonicalPath(dir), home), runs: [run, ...inside.flatMap((each) => each.runs)] }
+    return { command, outside: [], dir, away: dir.startsWith(join(root, SOMEWHERE)) || !within(canonicalPath(dir), home), runs: [run, ...inside.flatMap((each) => each.runs)] }
   })
 }
 

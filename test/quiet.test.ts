@@ -5,7 +5,7 @@
  * in the first.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { GitOfLine, lookingGitEnv, onlyLooks } from "../src/env/git.ts"
@@ -135,10 +135,19 @@ describe("one line at a time", () => {
     }
   })
 
+  test("★ behind a link `..` is the folder above the one it leads to, for a wildcard too", () => {
+    const at = join(dir, "links"), put = (path: string) => { mkdirSync(dirname(join(at, path)), { recursive: true }); writeFileSync(join(at, path), "x\n") }
+    for (const path of ["releases/2/a.txt", "releases/server.pem", "private/deep/a.txt", "private/notes.md", "src/a.ts"]) put(path)
+    symlinkSync("releases/2", join(at, "current")); symlinkSync("private/deep", join(at, "latest")); symlinkSync("../outside", join(at, "shared"))
+    const mayRead = (path: string) => !path.startsWith(join(at, "private")), judged = (line: string) => judge(line, at, at, mayRead)
+    for (const line of ["cat releases/*", "cat current/../*", "head -3 current/../s*", "grep -n x current/../*", "cat latest/../*", "cat l*/../notes.md"]) expect([line, judged(line).line]).toEqual([line, undefined])
+    expect([judged("cat current/*").line, judged("cat s*/../project/README.md").commands[0]!.outside]).toEqual(["looks", [join(root, "README.md")]])
+  })
+
   test("files outside are shown only after the question for them, those of the system without", () => {
-    expect(judge("cat ../outside/notes.txt out/notes.txt /etc/hostname p", root, root)).toMatchObject({ line: "looks", outside: [join(dir, "outside/notes.txt")] })
-    expect(judge("ls ../outside", root, root).outside).toEqual([])
-    expect(judge("cat */notes.txt", root, root)).toMatchObject({ line: "looks", outside: [join(dir, "outside/notes.txt")] })
+    expect(judge("cat out/notes.txt /etc/hostname p", root, root)).toMatchObject({ line: "looks", commands: [{ outside: [join(dir, "outside/notes.txt")] }] })
+    expect(judge("ls ../outside", root, root).commands).toEqual([{ harmless: "looks", outside: [] }])
+    expect(judge("cat */notes.txt", root, root)).toMatchObject({ line: "looks", commands: [{ outside: [join(dir, "outside/notes.txt")] }] })
   })
 
   test("the reading stays quick, whatever stands there", () => {
@@ -164,8 +173,22 @@ describe("what a rule of the user closes stays closed", () => {
       "cp -r docs public", "mv docs public", "cp conf/a.txt b.txt", "cp -r docs out && cat out/internal/plan.md",
       "grep -rn x .", "grep -rn x node_modules", "rg --hidden x src .", "grep -rn x node_modules/p",
     ]) expect(line(each)).toEqual([each, undefined])
-    for (const each of ["grep -rn x src", "rg x src", "ls link/", "ls -R docs"]) expect(line(each)).toEqual([each, "looks"])
+    for (const each of ["grep -rn x src", "rg x src", "ls link/", "ls -R docs", "grep -rn x . --exclude-dir=.git --exclude-dir=.kube --exclude-dir=private --exclude-dir=docs --exclude-dir=conf --exclude-dir=node_modules", "grep -rn x . --include='*.txt' --exclude-dir=.git --exclude-dir=.kube --exclude-dir=private --exclude-dir=conf --exclude-dir=node_modules", "grep -rn x conf --exclude=a.txt"]) expect(line(each)).toEqual([each, "looks"])
+    // A pattern, a file of that name, and what an --include may bring back
+    for (const each of ["grep -rn x conf --exclude-dir=a.txt", "grep -rn x conf --exclude='a.*'", "grep -rn x conf --exclude=a.txt --include='a*'"]) expect(line(each)).toEqual([each, undefined])
     expect(line("cp docs/open.md src/b.md")).toEqual(["cp docs/open.md src/b.md", "edits"])
+  })
+
+  test("★ each of these for its own reason alone: no other rule or file is in the way", () => {
+    put("top.txt"); put("conf/b.txt")
+    const only = (rule: string, text: string, where = at) => [text, judge(text, where, at, new PermissionGate(async () => "reject", { root: at, rules: [{ deny: [rule] }] }).mayRead).line]
+    for (const [rule, text, where] of [
+      ["Read(node_modules/p/private.txt)", "grep -rn x ."], ["Read(node_modules/p/private.txt)", "grep -rn x . --include='*.txt'"], ["Read(node_modules/p/private.txt)", "rg --hidden x"],
+      // Counted from the top of the repository, wherever the line runs
+      ["Read(private/**)", "git show HEAD:private/notes.txt", join(at, "docs")], ["Read(x)", "git diff HEAD -- ../top.txt", join(at, "docs")],
+      ["Read(x)", "git log --grep b*", join(at, "conf")], ["Read(x)", "git log --grep=b*", join(at, "conf")],
+    ] as const) expect(only(rule, text, where)).toEqual([text, undefined])
+    for (const [rule, text] of [["Read(node_modules/p/private.txt)", "grep -rn x src conf"], ["Read(x)", "git log --grep b"], ["Read(private/**)", "git show HEAD:docs/open.md"]] as const) expect(only(rule, text)).toEqual([text, "looks"])
   })
 
   test("★ a file that has come since the last line is seen, and one that comes while a line waits", async () => {
@@ -241,6 +264,18 @@ describe.skipIf(process.platform === "win32")("the environment of a quiet line",
     }
   })
 
+  test("★ in bypass it is the same for any line that changes nothing, and nobody looks through files or commits for it", async () => {
+    const gate = new PermissionGate(async () => "reject", { root }), asked: string[] = []
+    const read = async (command: string, mode: PermissionMode) => {
+      gate.setMode(mode)
+      let harmless: string | undefined
+      await gate.ask({ permission: "bash", patterns: [command], shell: (mayRead) => { const view = readShell(command, root, root, { mayRead: mayRead && ((...about) => { asked.push(about[0]); return mayRead(...about) }) }); harmless = view.harmless; return view }, metadata: { command, workdir: root } }).catch(() => {})
+      return harmless
+    }
+    expect([await read("grep -rn x .", "bypass"), await read("cat .env", "bypass"), await read("rm p", "bypass"), asked]).toEqual(["looks", "looks", undefined, []])
+    expect([await read("grep -rn x .", "default"), asked.length > 0]).toEqual([undefined, true])
+  })
+
   const zsh = process.env["ALFA_TEST_ZSH"] ?? Bun.which("zsh") ?? undefined
   test.skipIf(!zsh)("★ and with zsh nothing comes back from ~/.zshenv", () => {
     const home = join(dir, "home")
@@ -301,6 +336,8 @@ describe.skipIf(process.platform === "win32")("which repository git looks at", (
   test("★ from a subfolder it is the repository above, checked in the same way", () => {
     const repo = at("mono"), app = join(repo, "packages/app")
     expect([onlyLooks(app, app), judge("git status && git diff", app, app).line]).toEqual([true, "looks"])
+    // But not from a folder above the workspace
+    expect(judge("git status", repo, app).line).toBeUndefined()
     appendFileSync(join(repo, ".git/config"), "[core]\n\tfsmonitor = ./x\n")
     expect(onlyLooks(app, app)).toBe(false)
   })
@@ -318,11 +355,17 @@ describe.skipIf(process.platform === "win32")("which repository git looks at", (
     appendFileSync(join(usual, ".git/config"), "[remote \"origin\"]\nurl = https://example.com/x.git\nfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\nremote = origin\nmerge = refs/heads/main\n[user]\nname = t\n[core]\nhooksPath = .husky/_\nfsmonitor = true\n[submodule \"x\"]\nurl = y\nactive = true\n[pull]\nrebase = true\n")
     expect(onlyLooks(usual, usual)).toBe(true)
     // None of these names a program that a look starts
-    appendFileSync(join(usual, ".git/config"), "[maintenance]\nauto = false\nstrategy = incremental\n[gitflow \"branch\"]\ndevelop = develop\n[oh-my-zsh]\nhide-dirty = 1\n[color]\nui = auto\n[log]\ndate = iso\n[status]\nshowUntrackedFiles = all\n[merge]\nconflictStyle = zdiff3\n[remote]\npushDefault = origin\n[submodule]\nrecurse = true\n[core]\ncompression = 9\nwhitespace = cr-at-eol\n[feature]\nmanyFiles = true\n[commit]\ntemplate = .gitmessage\n[gpg]\nformat = ssh\n[gui]\ngeometry = 1x1\n[diff]\nalgorithm = histogram\n[blame]\nignoreRevsFile = .git-blame-ignore-revs\n")
+    appendFileSync(join(usual, ".git/config"), "[maintenance]\nauto = false\nstrategy = incremental\n[gitflow \"branch\"]\ndevelop = develop\n[oh-my-zsh]\nhide-dirty = 1\n[color]\nui = auto\n[log]\ndate = iso\n[status]\nshowUntrackedFiles = all\n[merge]\nconflictStyle = zdiff3\n[remote]\npushDefault = origin\n[submodule]\nrecurse = true\n[core]\ncompression = 9\nwhitespace = cr-at-eol\n[feature]\nmanyFiles = true\n[commit]\ntemplate = .gitmessage\n[gpg]\nformat = ssh\n[gui]\ngeometry = 1x1\n[diff]\nalgorithm = histogram\n[blame]\nignoreRevsFile = .git-blame-ignore-revs\n[git-town]\nmain-branch = main\n[gitbutler]\nsigning = false\n[receive]\ndenyCurrentBranch = updateInstead\n[core]\nsharedRepository = group\ntrustctime = false\ncheckStat = minimal\n[pack]\nthreads = 2\n[protocol]\nversion = 2\n[i18n]\ncommitEncoding = utf-8\n[branch]\nsort = -committerdate\n[tag]\nsort = v:refname\n[column]\nui = auto\n[commit]\ncleanup = scissors\n")
     expect(judge("git status --short", usual, usual)).toMatchObject({ line: "looks" })
+    // Git quotes the first line of it that is no commit
+    symlinkSync(".env", join(usual, ".git-blame-ignore-revs"))
+    expect(onlyLooks(usual, usual)).toBe(false)
+    rmSync(join(usual, ".git-blame-ignore-revs"))
+    writeFileSync(join(usual, ".git-blame-ignore-revs"), "")
+    expect(onlyLooks(usual, usual)).toBe(true)
     // The one in the way is named, and a folder without a repository has no such thing
     appendFileSync(join(usual, ".git/config"), "[core]\nsshCommand = x\n")
-    expect(judge("git status", usual, usual).why).toContain("core.sshcommand")
+    expect(judge("git status", usual, usual)).toMatchObject({ why: expect.stringContaining("doesn't know the setting core.sshcommand"), about: [expect.stringContaining("core.sshcommand")] })
     expect(judge("git status", dir, dir).why).toBe("git finds no repository of yours here")
   })
 
@@ -353,6 +396,45 @@ describe.skipIf(process.platform === "win32")("which repository git looks at", (
   })
 })
 
+describe.skipIf(process.platform === "win32")("next to a command that was approved", () => {
+  const at = join(dir, "beside"), put = (path: string, text = "x\n") => { mkdirSync(dirname(join(at, path)), { recursive: true }); writeFileSync(join(at, path), text) }
+  /** Which of the lines ask, with these commands approved */
+  const asks = async (lines: readonly string[], where = at) => {
+    const found: string[] = [], gate = new PermissionGate(async ({ metadata }) => { found.push(String(metadata!["command"])); return "once" }, { root: where })
+    gate.restoreApproved(["git add *", "git commit *", "npm test *", "make setup *", "git checkout -q main"].map((pattern) => ({ permission: "bash", pattern, action: "allow" })))
+    for (const command of lines) await gate.ask({ permission: "bash", patterns: [command], shell: () => readShell(command, where, where, { mayRead: gate.mayRead }), metadata: { command, workdir: where } })
+    return found
+  }
+  beforeAll(() => { put("src/a.ts"); put("src/b.ts"); git(at, "init", "-q", "-b", "main"); git(at, "add", "-A"); git(at, "commit", "-qm", "x") })
+
+  test("★ what is behind it is not judged by the files of before it", async () => {
+    const shows = ["git add -A && git diff --cached", "git add -A; git diff --staged", "git add -A && git commit -m x && git show", "git checkout -q main && git log -p -1", "make setup && grep -rn KEY src", "make setup; cat src/*", "make setup && head -1 src/?.ts", "npm test && node --version"]
+    expect(await asks(shows)).toEqual(shows)
+    const fine = ["npm test && git status", "git add -A && git commit -m x && git log --oneline -1 && git diff --stat", "npm test 2>&1 | tail -5", "npm test; cat src/a.ts", "npm test && ls src", "git diff && npm test", "cat src/* | wc -l; npm test"]
+    expect(await asks(fine)).toEqual([])
+  })
+
+  test("★ git runs without the settings that keep it from starting something, so it needs a repository that names nothing", async () => {
+    const config = join(at, ".git/config"), before = readFileSync(config, "utf8"), line = "npm test && git status --short"
+    const set = (text: string) => appendFileSync(config, text)
+    // As husky leaves it: none of its hooks is one that a look runs
+    set("[core]\n\thooksPath = .husky/_\n"); put(".husky/_/pre-commit")
+    expect(await asks([line, "git status"])).toEqual([])
+    put(".husky/_/post-index-change")
+    expect(await asks([line, "git status", "git status && npm test"])).toEqual([line, "git status && npm test"])
+    for (const text of ["[core]\n\tfsmonitor = true\n", "[remote \"origin\"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n", "[extensions]\n\tpartialClone = origin\n"]) {
+      writeFileSync(config, before + text)
+      expect([text, await asks([line, "git status"])]).toEqual([text, [line]])
+    }
+    writeFileSync(config, before)
+    expect(await asks([line])).toEqual([])
+    git(at, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`)
+    expect(await asks([line, "git status"])).toEqual([line])
+    expect(judge(line, at, at).why).toContain("npm is not one")
+    git(at, "update-index", "--force-remove", "sub")
+  })
+})
+
 describe.skipIf(process.platform === "win32")("what a patch shows", () => {
   const repo = join(dir, "committed"), put = (path: string, text: string) => { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), text) }
   const commit = () => { git(repo, "add", "-A"); git(repo, "commit", "-qm", "x") }
@@ -370,6 +452,7 @@ describe.skipIf(process.platform === "win32")("what a patch shows", () => {
     const shows = ["git log -p", "git show HEAD~2", "git show $(git rev-parse HEAD)", "git log -p -- .env", "git log -p -- .", "git log -p -- '*.env'", "git show HEAD:.env", `git show ${names}`, `git show ${names.slice(0, 7)}`, "git status -v", "git status -vv", "cd src && git log -p"]
     expect(lines(...shows)).toEqual(shows.map((line) => [line, undefined]))
     expect(judge("git log -p", repo, repo).why).toContain(".env")
+    expect(judge("git show --tags -s", repo, repo).about).toEqual([expect.stringContaining("without saying which files they are")])
   })
 
   test("★ nor does it matter that a range or a comparison names something else: git prints files without their names then", () => {
@@ -404,6 +487,12 @@ describe.skipIf(process.platform === "win32")("what a patch shows", () => {
     expect(lines(...fine)).toEqual(fine.map((line) => [line, "looks"]))
     put(".env", "KEY=2\n")
     expect(lines("git diff", "git diff --stat", "git diff -- src", "git diff HEAD")).toEqual([["git diff", undefined], ["git diff --stat", "looks"], ["git diff -- src", "looks"], ["git diff HEAD", undefined]])
+    // One without quotes is the names that it finds, for git blame as well, and a name can be a word of git's
+    put("sub/notes.md", "x\n"); put("notes.md", "x\n"); put("计划.md", "x\n"); put("src/:(top)", "x\n"); git(repo, "add", "-A", "sub", "notes.md", "src", "计划.md")
+    const mayRead = (path: string) => !/sub\/notes|计划/.test(path)
+    for (const line of ["git blame .en*", "git blame -s -- .en?", "git -C sub blame -- n*", "git blame ??.md", "git diff --cached -- ??.md", "cd src && git diff -- *"]) expect([line, judge(line, repo, repo, mayRead).line]).toEqual([line, undefined])
+    for (const line of ["git blame src/a*", "git blame -- not*", "git log --oneline -- s*", "git diff --cached -- not*"]) expect([line, judge(line, repo, repo, mayRead).line]).toEqual([line, "looks"])
+    for (const path of ["sub/notes.md", "notes.md", "计划.md", "src/:(top)"]) { git(repo, "rm", "-q", "--cached", "--", `:(literal)${path}`); rmSync(join(repo, path)) }
     // A wildcard for git: it says itself which files those are
     expect(lines("git diff -- '.e*'", "git diff -- '*[nv]'", "git diff -- '*.ts'", "git diff --stat -- '.e*'")).toEqual([["git diff -- '.e*'", undefined], ["git diff -- '*[nv]'", undefined], ["git diff -- '*.ts'", "looks"], ["git diff --stat -- '.e*'", "looks"]])
     git(repo, "add", "-A")
@@ -493,11 +582,26 @@ describe("what the model hears", () => {
     for (const set of [(gate: PermissionGate) => gate.setMode("plan"), (gate: PermissionGate) => gate.setMode("default", { dontAsk: true })]) for (const [command, why] of [
       ["for f in src/*.ts; do cat $f; done", "$(…)"], ["cat src/a.ts | awk '{print $1}'", "awk is not one of the programs"], ["grep -rn x .", "it would also search "], ["find . -exec cat {} +", "it has braces"], ["sort -o p p", "sort has the option -o"], ["ls > list", "it writes to a file"], ["cp p q", "it changes files"], ["npm --version", "npm is not one"],
       ["NODE_ENV=test npm run build", "it sets a variable"], ["if ls; then ls; fi", "it has a condition or a loop"], ["cd src && npm test && git commit -m x", 'bash on "cd src && npm test && git commit -m x"'],
+      ["mvn test -Dtest=UserServiceTest#createsUser", "it has a # outside quotes"],
     ] as const) {
       const text = await refusal(command, set)
       expect(text).toContain(why)
       for (const tool of ["read", "grep", "glob"]) expect(text).toContain(`\`${tool}\``)
       expect(text).toContain("`git log --oneline -20`")
     }
+  })
+
+  test("★ the command that is in the way, not the one that was approved or has an allow", async () => {
+    const hears = (command: string, mode: PermissionMode = "default") => refusal(command, (gate) => {
+      gate.setHostRules({ allow: ["Bash(npm test *)"] })
+      gate.restoreApproved([{ permission: "bash", pattern: "cargo build *", action: "allow" }])
+      gate.setMode(mode, { dontAsk: mode === "default" })
+    })
+    expect(await hears("npm test 2>&1 | tee out.log")).toContain("here tee is not one")
+    expect(await hears("npm test && cargo build || exit 1")).toContain("here exit is not one")
+    expect(await hears("npm test && cp p q")).toContain("here it changes files")
+    // The two together leave nothing to ask about
+    expect(await hears("npm test && cargo build")).toBe("")
+    expect(await hears("npm test && ls", "plan")).toContain("here npm is not one")
   })
 })

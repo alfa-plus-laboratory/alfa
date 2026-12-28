@@ -35,7 +35,7 @@ import { describePipe, parsePipeStatus, STATUS_FD, withPipeStatus } from "./bash
 import { scan } from "./bash/scan.ts"
 import { callHint, isDeclared } from "./hint.ts"
 import { limitsOf } from "./present.ts"
-import type { ToolContext, ToolDef, ToolResult, ToolSetup } from "./types.ts"
+import type { AskInput, ToolContext, ToolDef, ToolResult, ToolSetup } from "./types.ts"
 
 const DEFAULT_TIMEOUT = 120
 /**
@@ -196,7 +196,7 @@ export const BashTool: ToolDef<Args> = {
     // ── 1. Split ──
     const scanned = scan(args.command)
     let read: ShellView | undefined
-    const view = () => (read = readShell(args.command, workdir, ctx.root, { posix, mayRead: ctx.mayRead }))
+    const view: NonNullable<AskInput["shell"]> = (mayRead = ctx.mayRead) => (read = readShell(args.command, workdir, ctx.root, { posix, mayRead }))
 
     // ── 2. Authorize: one pattern per subcommand ──
     // When the parse can't be trusted (fail closed), fall back to the whole raw text and
