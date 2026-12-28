@@ -16,6 +16,7 @@ import type { Extensions } from "../extension/api.ts"
 import type { WorkspaceLabel } from "../fs/workspace.ts"
 import { t, uiText } from "../i18n/index.ts"
 import type { DiagnosticSnapshot } from "../llm/diagnostics.ts"
+import type { LLMErrorKind } from "../llm/errors.ts"
 import type { buildRegistry } from "../llm/setup.ts"
 import type { ModelInfo, ModelRef, ReasoningEffort } from "../llm/types.ts"
 import type { McpProblem } from "../mcp/config.ts"
@@ -180,6 +181,8 @@ export interface TurnOutcome {
   interrupted?: boolean
   hitStepLimit?: boolean
   error?: string
+  /** What kind of error, with one */
+  errorKind?: LLMErrorKind
 }
 
 /** Ended on its own terms. Anything else must not be carried on with automatically */

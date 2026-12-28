@@ -8,12 +8,12 @@
 import { uiText } from "../i18n/index.ts"
 import { isRecord } from "../util/record.ts"
 import { isPrivateAddress } from "./endpoint.ts"
-import { ContextOverflowError } from "./types.ts"
+import { ContextOverflowError, NoCredentialsError, UnknownModelError } from "./types.ts"
 
 /** Claude Code's names, plus the three only a server of one's own can produce */
 export type LLMErrorKind =
   | "context_overflow" | "endpoint_unreachable" | "model_loading"
-  | "authentication_failed" | "billing_error" | "rate_limit" | "invalid_request" | "server_error" | "timeout" | "unknown"
+  | "authentication_failed" | "model_not_found" | "billing_error" | "rate_limit" | "invalid_request" | "server_error" | "timeout" | "unknown"
 
 /** A failure we can say more about than the SDK did. The original is its `cause` */
 export class LLMError extends Error {
@@ -138,6 +138,8 @@ export type FailureClass = "never" | "unreachable" | "loading" | "stalled" | "on
 export function errorKind(error: unknown): LLMErrorKind {
   for (const link of chain(error)) if (link instanceof LLMError) return link.kind
   if (chain(error).some((link) => link instanceof ContextOverflowError)) return "context_overflow"
+  if (error instanceof NoCredentialsError) return "authentication_failed"
+  if (error instanceof UnknownModelError) return "model_not_found"
   const status = statusOf(error), text = messageOf(error)
   if (isLoading(status, text)) return "model_loading"
   if (OUT_OF_MONEY.test(text) || status === 402) return "billing_error"

@@ -45,6 +45,7 @@ import { OPENAI_CACHE_RULES } from "../llm/cache/openai.ts"
 import { CACHE_ADAPTERS } from "../llm/cache/protocols.ts"
 import { Diagnostics } from "../llm/diagnostics.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
+import { errorKind } from "../llm/errors.ts"
 import { aggregateExecutionUsage } from "../llm/execution-usage.ts"
 import { chooseProfile, parseModelRef, resolveTypedModel, type LLMRegistry } from "../llm/registry.ts"
 import { streamWithRetry } from "../llm/retry.ts"
@@ -77,6 +78,7 @@ import { runSsh } from "../security/ssh.ts"
 import { CheckpointStore } from "../session/checkpoint-store.ts"
 import { messageOfChange } from "../session/checkpoint-turn.ts"
 import { newSessionID } from "../session/id.ts"
+import type { TextPart } from "../session/schema.ts"
 import { processAlive, Store, type Mail, type Peer } from "../session/store.ts"
 import type { JobSnapshot } from "../tool/background.ts"
 import { kill as killJob, killAll as killAllJobs, list as listJobs, read as readJob, setJobObserver } from "../tool/bash/jobs.ts"
@@ -1347,7 +1349,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       }
       // The error event already put it on screen; callers need it for the exit code and to
       // not resume. Without it `-p` exited 0, and an unanswered history was sent again at once
-      if (result.error) outcome.error = describe(result.error)
+      if (result.error) {
+        outcome.error = describe(result.error)
+        outcome.errorKind = errorKind(result.error)
+      }
       if (result.interrupted) {
         interruptions++
         outcome.interrupted = true
@@ -1361,6 +1366,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       if (why) notice({ tone: "warn", mark: "⌁", text: why })
     } catch (error) {
       outcome.error = describe(error)
+      outcome.errorKind = errorKind(error)
       notice({ tone: "bad", mark: "✗", text: outcome.error })
     } finally {
       turnSignal = undefined
@@ -1406,9 +1412,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    * scrollback transcript never treats it as the user's own words — a subagent's report is obviously not
    * something the user said.
    */
-  const injectSynthetic = (text: string): string => {
+  const injectSynthetic = (text: string, report?: TextPart["report"]): string => {
     store.createSession(session.id, cwd)
-    return appendUserMessage(store, { sessionID: session.id, text, synthetic: true }, emitter).id
+    return appendUserMessage(store, { sessionID: session.id, text, synthetic: true, ...(report ? { report } : {}) }, emitter).id
   }
 
   notifyTrustOutcome = (text, sessionID) => { pendingNotes.push({ text, ...(sessionID ? { sessionID } : {}) }) }
@@ -1582,7 +1588,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // that finish within 400ms)
     const report = subagents.claimReport(job.id)
     if (!report || report.length === 0) return
-    injectSynthetic(reportMessage(job, report))
+    injectSynthetic(reportMessage(job, report), { job: job.id, text: report })
     // If busy, nothing to do: the main loop reads it from the store at the next turn
     // boundary (see the section above wake)
     if (!runner.isBusy(session.id)) wake()

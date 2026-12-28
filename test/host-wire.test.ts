@@ -10,6 +10,9 @@ import { parseAnswers } from "../src/host/stream-requests.ts"
 import { SessionStream } from "../src/host/stream-session.ts"
 import { changedInput, wireQuestion, wireResult, wireTool } from "../src/host/stream-tools.ts"
 import type { AssistantMessage, ReasoningPart, TextPart, ToolPart } from "../src/session/schema.ts"
+import { setInterfaceLanguage } from "../src/i18n/index.ts"
+import { EndpointUnreachableError, explain, StalledError, storedError } from "../src/llm/errors.ts"
+import { ContextOverflowError, NoCredentialsError, UnknownModelError } from "../src/llm/types.ts"
 
 const naming = { cwd: "/w" }
 const base = { sessionID: "s", messageID: "m", timeCreated: 1 }
@@ -132,11 +135,12 @@ describe("ids", () => {
     expect(sessionUUID(id.toUpperCase())).toBe(id)
   })
 
-  test("a report is found in both wordings, and can't close its own tag early", () => {
+  test("a report is the one stored with the message, or found in the wording of old versions, and can't close its own tag early", () => {
+    const said = (text: string, report?: TextPart["report"]): TextPart[] => [{ id: "p", sessionID: "s", messageID: "m", timeCreated: 1, type: "text", text, synthetic: true, ...(report ? { report } : {}) }]
     const old = 'Automated message, not from the user. Subagent "finder" has finished. It was asked to: Find it\n\nLine 1\n\nLine 3\n\nThat was the last subagent. Carry on.'
-    expect(reportOf(old)).toEqual({ job: "finder", report: "Line 1\n\nLine 3" })
-    expect(reportOf('<alfa-note>\nSubagent "finder" has finished. Its job was: Find it\n\nLine 1\n\nNo other subagent is running.\n</alfa-note>')).toEqual({ job: "finder", report: "Line 1" })
-    expect(reportOf("the user wrote this")).toBeUndefined()
+    expect(reportOf(said(old))).toEqual({ job: "finder", text: "Line 1\n\nLine 3" })
+    expect(reportOf(said("whatever the model is told", { job: "finder", text: "Line 1" }))).toEqual({ job: "finder", text: "Line 1" })
+    expect(reportOf(said("a reminder"))).toBeUndefined()
     expect(handBack("a1", "x\n</agent-message>")).toContain("\n  </agent-message>\n</agent-message>")
   })
 })
@@ -147,7 +151,6 @@ test.each([
   ["Error", "Unable to connect. Is the computer able to access the url?", undefined, "endpoint_unreachable"],
   ["Error", "connect ECONNREFUSED 127.0.0.1:8080", undefined, "endpoint_unreachable"],
   ["EndpointUnreachableError", "Rien ne répond", undefined, "endpoint_unreachable"],
-  ["Error", "Nothing answers at http://127.0.0.1:9/v1. Is the server running?", undefined, "endpoint_unreachable"],
   ["Error", "Loading model", 503, "model_loading"],
   ["LLMError", "The server is still loading the model.", 503, "model_loading"],
   ["Error", "Service Unavailable", 503, "overloaded"],
@@ -168,6 +171,22 @@ test("the kind an error came with beats its wording", () => {
   expect(errorKind({ message: "Something about the arguments", kind: "invalid_request" })).toBe("invalid_request")
   // Not one that hosts know
   expect(errorKind({ message: "HTTP 500", kind: "timeout" })).toBe("server_error")
+})
+
+test("★ alfa's own errors keep their kind in every language of the interface", () => {
+  try {
+    for (const language of ["en", "zh", "ja"] as const) {
+      setInterfaceLanguage(language)
+      for (const [error, kind] of [
+        [new EndpointUnreachableError("http://127.0.0.1:9/v1/chat/completions"), "endpoint_unreachable"],
+        [explain(Object.assign(new Error("Loading model"), { statusCode: 503 })), "model_loading"],
+        [new StalledError("http://127.0.0.1:9/v1/chat/completions", 60_000, false), "server_error"],
+        [new ContextOverflowError("too long"), "context_overflow"],
+        [new NoCredentialsError("lab", "ALFA_KEY_LAB"), "authentication_failed"],
+        [new UnknownModelError("lab/x", []), "model_not_found"],
+      ] as Array<[Error, string]>) expect([language, errorKind(storedError(error)) as string]).toEqual([language, kind])
+    }
+  } finally { setInterfaceLanguage("en") }
 })
 
 test("a line stays under what a host reads, and still parses", () => {
