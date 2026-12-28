@@ -119,29 +119,29 @@ describe("the gate side", () => {
 
   test("★ only always is persisted, once is not", async () => {
     const once = makeGate("once")
-    await once.gate.ask({ permission: "bash", patterns: ["npm run build"] })
+    await once.gate.ask({ permission: "bash", patterns: ["npm run build"], metadata: { command: "npm run build" } })
     expect(once.saved).toEqual([])
 
     const always = makeGate("always")
-    await always.gate.ask({ permission: "bash", patterns: ["npm run build"] })
+    await always.gate.ask({ permission: "bash", patterns: ["npm run build"], metadata: { command: "npm run build" } })
     // What is saved is the **narrowed** rule, not this command verbatim — see narrowAlways
     expect(always.saved).toEqual([{ permission: "bash", pattern: "npm run build *", action: "allow" }])
   })
 
-  test("forbidAlways saves nothing at all", async () => {
+  test("a line with a command inside another saves nothing at all", async () => {
     const gate = makeGate("always")
-    await gate.gate.ask({ permission: "bash", patterns: ["echo $(cat x)"], forbidAlways: true })
+    await gate.gate.ask({ permission: "bash", patterns: ["echo $(cat x)"], metadata: { command: "echo $(cat x)" } })
     expect(gate.saved).toEqual([])
   })
 
   test("★ once restored it stops asking — that's the whole point of 'remember'", async () => {
     const first = makeGate("always")
-    await first.gate.ask({ permission: "bash", patterns: ["npm run build"] })
+    await first.gate.ask({ permission: "bash", patterns: ["npm run build"], metadata: { command: "npm run build" } })
 
     // Open a new gate (= one restart) and load back what was saved
     const next = makeGate("reject")
     next.gate.restoreApproved(toRuleset(first.saved.map((r) => ({ ...r, time: 0 }))))
-    await next.gate.ask({ permission: "bash", patterns: ["npm run build -- --force"] })
+    await next.gate.ask({ permission: "bash", patterns: ["npm run build -- --force"], metadata: { command: "npm run build -- --force" } })
     expect(next.asks()).toBe(0)
   })
 
@@ -149,7 +149,7 @@ describe("the gate side", () => {
     const { gate, asks } = makeGate("once")
     gate.restoreApproved(["mise *", "go test *", "mise run lint", "npm test *"].map((pattern) => ({ permission: "bash", pattern, action: "allow" as const })))
     for (const [command, asked] of [["go test ./...", 0], ["go test -run X -v ./pkg", 0], ["mise run lint", 0], ["mise run lint --fix", 1], ["mise exec -- node x.js", 2], ["go test -exec ./x ./...", 3], ["npm test -- --watch=false src", 3], ["npm test --script-shell=./x", 4]] as const) {
-      await gate.ask({ permission: "bash", patterns: [command] })
+      await gate.ask({ permission: "bash", patterns: [command], metadata: { command: command } })
       expect([command, asks()]).toEqual([command, asked])
     }
   })

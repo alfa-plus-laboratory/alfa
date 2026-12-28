@@ -20,6 +20,8 @@ interface Program {
   does: "reads" | "writes"
   /** Letters of options whose value is the next word. Whoever adds a program looks them up: a value taken for a file refuses too much */
   values?: string
+  /** Its own long options that may have their value in the next word, next to those of LONG_VALUE */
+  long?: RegExp
   /** The first word is no file but a pattern or a piece of code, unless an option with one of these letters brings it along */
   code?: string
 }
@@ -29,7 +31,7 @@ const grep = reads("ABCDdefm", "ef")
 
 const PROGRAMS: Record<string, Program> = {
   cat: reads(), head: reads("cn"), tail: reads("cns"), less: reads("jkopPTtxyz"), more: reads("n"), nl: reads("bdfhilnsvw"), tac: reads("s"), wc: reads(),
-  grep, egrep: grep, fgrep: grep, rg: reads("ABCEMTdefgjmrt", "ef"), sed: reads("efl", "ef"), awk: reads("Fv", "f"), jq: reads("L", "f"),
+  grep, egrep: grep, fgrep: grep, rg: { ...reads("ABCEMTdefgjmrt", "ef"), long: /^--(?:colors?|sortr?|max-(?:columns|filesize)|threads|replace|engine|encoding|type-(?:add|clear)|(?:field-)?context-separator|pre(?:-glob)?)$/ }, sed: reads("efl", "ef"), awk: reads("Fv", "f"), jq: reads("L", "f"),
   sort: reads("kotST"), uniq: reads("fsw"), cut: reads("bcdf"), diff: reads("CFILUWx"), cmp: reads("in"), xxd: reads("cglos"), od: reads("AjNSt"),
   strings: reads("ent"), base64: reads("w"), bat: reads("Hlmr"), source: reads(), ".": reads(),
   rm: writes(), mv: writes("St"), cp: writes("St"), ln: writes("St"), install: writes("gmoSt"), tee: writes(), touch: writes("drt"), truncate: writes("rs"), chmod: writes(), chown: writes(),
@@ -62,7 +64,7 @@ export function filesNamed([first, ...rest]: readonly Word[]): Named {
 }
 
 /** The words that are neither an option nor the value of one */
-function operands(words: readonly Word[], { values }: Program, copies: boolean): { files: Word[]; target?: Word } {
+function operands(words: readonly Word[], { values = "", long }: Program, copies: boolean): { files: Word[]; target?: Word } {
   const files: Word[] = []
   let target: Word | undefined
   for (let at = 0; at < words.length; at++) {
@@ -73,8 +75,9 @@ function operands(words: readonly Word[], { values }: Program, copies: boolean):
     if (/^--target-directory/.test(text)) { target = text.includes("=") ? behind(word, text.indexOf("=") + 1) : words[++at]; continue }
     // `jq --arg name value`
     if (/^--(?:arg|argjson|slurpfile|rawfile)$/.test(text)) at += 2
-    else if (LONG_VALUE.test(text)) at++
-    else if (!text.startsWith("--") && values?.includes(text.at(-1)!)) { at++; if (copies && text.endsWith("t")) target = words[at] }
+    else if (LONG_VALUE.test(text) || long?.test(text)) at++
+    // The first letter that takes a value has what stands behind it in the word. `xxd -ps` is one option
+    else if (!text.startsWith("--") && text !== "-ps" && [...text].findIndex((letter, place) => place > 0 && values.includes(letter)) === text.length - 1) { at++; if (copies && text.endsWith("t")) target = words[at] }
   }
   return { files, ...(target ? { target } : {}) }
 }

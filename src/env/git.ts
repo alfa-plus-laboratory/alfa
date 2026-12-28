@@ -56,36 +56,48 @@ export function lookingGitEnv(root: string): Record<string, string> {
   }
 }
 
-/** ⚠ None of these names a program, a file that git quotes, or another config. hooksPath does, and is overridden above */
+/**
+ * ⚠ None of these names a program that a look starts, a file that git quotes, or another config,
+ *   and none makes git tell less about what it shows, as diff.relative does. hooksPath names one,
+ *   and is overridden above
+ */
 const STARTS_NOTHING = new RegExp(`^(?:${[
-  "core\\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|eol|safecrlf|sparsecheckout|sparsecheckoutcone|untrackedcache|commitgraph|longpaths|quotepath|abbrev|hookspath)",
-  "extensions\\.\\w+", "(?:user|author|committer)\\.\\w+", "(?:pull|push|fetch|init|gc|rebase|rerere|advice)\\.\\w+", "commit\\.gpgsign", "tag\\.gpgsign",
+  "core\\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|eol|safecrlf|sparsecheckout|sparsecheckoutcone|untrackedcache|commitgraph|longpaths|quotepath|abbrev|hookspath|whitespace|compression|preloadindex|fscache)",
+  "extensions\\.\\w+", "(?:user|author|committer)\\.\\w+", "(?:pull|push|fetch|init|gc|rebase|rerere|advice|status|index|feature)\\.\\w+", "commit\\.(?:gpgsign|template|verbose)", "tag\\.gpgsign", "gpg\\.format",
+  "log\\.(?:date|decorate|abbrevcommit)", "diff\\.(?:algorithm|renames|renamelimit|context|noprefix|mnemonicprefix|colormoved|indentheuristic)", "merge\\.(?:conflictstyle|ff)", "remote\\.pushdefault", "submodule\\.recurse",
+  // Of programs around git, and its own upkeep
+  "(?:color|maintenance|gui|gitflow|oh-my-zsh)\\..*",
   "remote\\..*\\.(?:url|pushurl|fetch|push|mirror|prune|tagopt|promisor|partialclonefilter|gh-resolved)",
   // Of one branch. `branch.sort` can be the signature, and then git asks gpg for it
   "branch\\..*\\..*", "branch\\.autosetup(?:merge|rebase)", "submodule\\..*\\.(?:url|active)", "submodule\\.active", "lfs\\..*", "https?\\..*",
 ].join("|")})$`, "s")
+/** These start nothing with this value. The file is the one that everybody calls like that */
+const PLAIN_VALUES: ReadonlySet<string> = new Set(["core.fsmonitor=true", "core.fsmonitor=false", "blame.ignorerevsfile=.git-blame-ignore-revs"])
+
+/** May git look at the repository `dir` is in, and start nothing? */
+export const onlyLooks = (dir: string, root: string): boolean => obstacle(dir, root) === undefined
 
 /**
- * May git look at the repository `dir` is in, and start nothing? The repository has to be that
- * of the workspace, which may be one of its subfolders, with an ordinary `.git` folder.
+ * Why git may start something there, or look elsewhere, in words for the model. The repository
+ * has to be that of the workspace, which may be one of its subfolders, with an ordinary `.git` folder.
  */
-export function onlyLooks(dir: string, root: string): boolean {
+function obstacle(dir: string, root: string): string | undefined {
   const looked = look(["rev-parse", "--absolute-git-dir", "--show-toplevel"], dir, root)?.trimEnd().split("\n").map((path) => path.replaceAll("/", sep))
-  if (looked?.length !== 2) return false
-  const [git, top] = looked as [string, string]
+  if (looked?.length !== 2) return "git finds no repository of yours here"
+  const [git, top] = looked as [string, string], unusual = "the repository is not an ordinary one, so git may look elsewhere"
   // A link, a file that names another folder, `core.worktree`: all of them lead somewhere else
-  if (git !== join(top, ".git") || !within(canonicalPath(root), top)) return false
+  if (git !== join(top, ".git") || !within(canonicalPath(root), top)) return unusual
   // Whoever reads an index in two parts gives the shared one a new time
-  if (readdirSync(git).some((name) => name.startsWith("sharedindex."))) return false
+  if (readdirSync(git).some((name) => name.startsWith("sharedindex."))) return unusual
   const settings = look(["config", "--list", "-z", "--show-scope"], dir, root)?.split("\0").slice(0, -1) ?? []
   let overridden = false
   for (let at = 0; at < settings.length; at += 2) {
     const [key = "", value = ""] = (settings[at + 1] ?? "").split("\n")
     // A git too old for settings from the environment (2.31) shows none of ours
     if (settings[at] === "command") overridden ||= key === "core.fsmonitor"
-    else if (!STARTS_NOTHING.test(key) && !(key === "core.fsmonitor" && /^(?:true|false)$/.test(value))) return false
+    else if (!STARTS_NOTHING.test(key) && !PLAIN_VALUES.has(`${key}=${value}`)) return `git may start a program for ${key} in the repository's config`
   }
-  return overridden && submodulesStayOut(top, dir, root)
+  return overridden && submodulesStayOut(top, dir, root) ? undefined : unusual
 }
 
 /** The one setting that beats ours stands in .gitmodules, or in the last commit if the file is gone */
@@ -110,12 +122,14 @@ function filesInPatch(dir: string, root: string, sub: string, options: readonly 
   const env = { ...plainEnv(), ...lookingGitEnv(root) }, git = installed("git", root)
   if (!git) return "there is no git outside the workspace"
   const args = [sub, ...options, "--name-status", ...(sub === "diff" ? [] : ["--format="]), "-z", ...operands]
-  const proc = Bun.spawnSync([git, ...args], { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: TIMEOUT_MS })
-  if (proc.exitCode === null || proc.signalCode) return "git takes too long to say which files it would show"
+  const proc = Bun.spawnSync([git, ...args], { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: PATCH_TIMEOUT_MS })
+  if (proc.exitCode === null || proc.signalCode) return "git takes too long to say which files it would show. With a count such as -5 it is quicker"
   if (!proc.success && proc.exitCode === 128 && proc.stdout.length === 0 && NO_SUCH_COMMIT.test(proc.stderr.toString())) return []
   // The letters in front of the names stay in the list; there may be files called `M`
   const top = proc.success ? look(["rev-parse", "--show-toplevel"], dir, root)?.trimEnd() : undefined, said = proc.stdout.toString().split(/[\0\n]/).filter(Boolean)
   if (top === undefined) return "git doesn't say which files it would show"
+  // The patch of a file in conflict comes whatever the filter says, and the list of names keeps to it
+  if (sub === "diff" && options.some((each) => /^(?:-[a-zA-Z]*[SG]|--diff-filter)/.test(each)) && look(["ls-files", "-u"], top, root) !== "") return "git shows more than a filter lets through during a merge"
   // A merge that renames shows the lines of a file whose name it leaves out
   if (said.some((each) => /^[ACDMRTUXB]{2,}$/.test(each) && /[RC]/.test(each))) return "a file was renamed in a merge"
   return [...new Set(said)].map((path) => join(top, path))
@@ -126,11 +140,13 @@ const NO_SUCH_COMMIT = /^fatal: (?:bad revision|ambiguous argument|your current 
 /** What each of these words stands for by itself, `commit` say. A name that is none, like that of a file, is `missing`. undefined = git doesn't say */
 function typesOf(dir: string, root: string, names: readonly string[]): string[] | undefined {
   if (names.length === 0) return []
-  return look(["cat-file", "--batch-check"], dir, root, names.map((name) => `${name}^{}\n`).join(""))?.split("\n").filter(Boolean).map((line) => /^\S+ (\w+) \d+$/.exec(line)?.[1] ?? "missing")
+  return look(["cat-file", "--batch-check"], dir, root, names.map((name) => `${name}^{}\n`).join(""))?.split("\n").filter(Boolean).map((line) => /^\S+ (\w+)(?: \d+)?$/.exec(line)?.[1] ?? "missing")
 }
 
 /** The user has pressed Enter and waits: going without beats getting stuck in a huge repository */
 const TIMEOUT_MS = 2_000
+/** The program stands still meanwhile, and a question is quicker than a long history */
+const PATCH_TIMEOUT_MS = 1_000
 
 function run(args: string[], cwd: string, root: string, env: Record<string, string>, stdin?: string): string | undefined {
   try {
@@ -163,9 +179,9 @@ export class GitOfLine {
 
   constructor(private readonly root: string) {}
 
-  /** See onlyLooks() */
-  looks(dir: string): boolean {
-    return this.once(["looks", dir], () => { try { return onlyLooks(dir, this.root) } catch { return false } })
+  /** See obstacle() */
+  obstacle(dir: string): string | undefined {
+    return this.once(["obstacle", dir], () => { try { return obstacle(dir, this.root) } catch { return "alfa can't read the repository" } })
   }
 
   /**
@@ -175,24 +191,29 @@ export class GitOfLine {
    */
   patch(dir: string, sub: string, words: readonly string[], operands: readonly number[], prints: boolean): string[] | string {
     if (!prints && sub !== "show") return []
+    const untold = "git would show parts of commits without saying which files they are"
     const dash = words.findIndex((word, at) => word === "--" && !operands.includes(at)), named = new Set([...operands, dash])
     const about = words.filter((_, at) => named.has(at)), revisions = operands.filter((at) => dash < 0 || at < dash).map((at) => words[at]!)
     // `HEAD^{/a:b}`, `main@{2026-01-01 10:00}` and `:/a`
     if (revisions.some((word) => /\{(?![\w-]*\})/.test(word) || word.startsWith(":/"))) return "it names a commit by a text or a time"
-    // Next to another word or an option like `--all` it shows more than that file
-    if (revisions.some((word) => word.includes(":"))) return sub === "show" && words.length === 1 ? [] : "git shows parts of commits then, and doesn't tell which files they are"
+    // Next to another word or an option like `--all` it shows more than that file, and behind the id of a folder the name begins there
+    if (revisions.some((word) => word.includes(":"))) return sub === "show" && words.length === 1 && /^(?:commit|missing)$/.test(typesOf(dir, this.root, [words[0]!.split(":")[0]!])?.[0] ?? "") ? [] : untold
     // `--exit-code` changes how it ends and nothing of what it shows
     const options = words.filter((word, at) => !named.has(at) && word !== "--exit-code")
     return this.once(["patch", dir, sub, String(prints), ...options, "--", ...about], () => {
-      if (!this.looks(dir)) return "git may start a program that this repository names"
+      const obstacle = this.obstacle(dir)
+      if (obstacle) return obstacle
+      // A tag may be on a file
+      if (sub === "show" && options.some((each) => /^--(?:all|tags|remotes)/.test(each))) return untold
       /**
        * ★ Asked about each side of `a..b` for itself. The id of a file or a folder has no name to it,
        *   and as one word the two were nothing git knows, which looked like the name of a file here
        */
       const ranges = revisions.filter((word) => word.includes("..")), sides = ranges.flatMap((word) => word.split(/\.{2,3}/)).filter(Boolean)
-      const single = revisions.filter((word) => !ranges.includes(word)), types = typesOf(dir, this.root, [...sides, ...single])
+      // `^x` and `x^!` are ranges too, and `^` in front of an id made it nothing git knows
+      const single = revisions.filter((word) => !ranges.includes(word)).map((word) => word.replace(/^\^|\^(?:[!@]|-\d*)$/g, "")), types = typesOf(dir, this.root, [...sides, ...single])
       if (types === undefined || types.slice(0, sides.length).some((type) => type !== "commit") || types.some((type) => type === "blob" || (type === "tree" && sub === "diff"))) {
-        return "git would show parts of commits without saying which files they are"
+        return untold
       }
       return prints ? filesInPatch(dir, this.root, sub, options, about) : []
     })

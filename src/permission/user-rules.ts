@@ -148,7 +148,7 @@ function broken(name: string, permission: string, specifier: string, root: strin
     const sign = /&&|\|\||[;|<>&]/.exec(plain)?.[0]
     if (sign) return `a rule is compared with one command at a time, without redirects, and this one has "${sign}" in it. Write one rule for each command, like "Bash(git push *)", and "Edit(path)" for files that commands write`
     // `Bash(kubectl get pods,svc *)` is one command
-    if (/,\s|\*,|^[^\s,]*,/.test(plain)) return `it has more than one command in it. Write one rule for each, like "Bash(git push *)". If the comma belongs to the command, write "?" in its place`
+    if (/,\s|\*,|^[^\s,]*,|^(\S+)\s.*,\1(?:\s|$)/.test(plain)) return `it has more than one command in it. Write one rule for each, like "Bash(git push *)". If the comma belongs to the command, write "?" in its place`
   }
   if ((permission === "grep" || permission === "glob") && specifier.includes("/")) return `for files and folders write "Read(${specifier})", which searches keep to as well`
   if (isFile) {
@@ -156,13 +156,16 @@ function broken(name: string, permission: string, specifier: string, root: strin
     if (/\{[^{}]*,[^{}]*\}/.test(specifier)) return "braces stand for themselves. Write one rule for each of the names in them"
     if (/^\$\{?\w/.test(specifier)) return `variables are not filled in. The home folder is "~/": "${name}(~/.ssh/**)"`
     const literal = /^[^*?[]*/.exec(specifier)![0], isThere = root !== undefined && [specifier, literal, dirname(literal)].some((each) => /[,|(\s]/.test(each) && existsSync(resolve(root, each.replace(/^\/\//, "/").replace(/^~(?=\/)/, homedir()))))
-    if (!isThere && (/[,|]|[?*+@!]\(/.test(specifier) || /^\S*[*.]\S*\s+(?:\S*\/)?[*.]/.test(specifier))) return 'it has more than one path in it. Write one rule for each. If the sign belongs to the name of a file, write "?" in its place'
+    if (!isThere && (/[,|]|[?*+@!]\(/.test(specifier) || /^\S*(?:\*\S*|\.\w+)\s+(?:\S*[*.\/]|id_)/.test(specifier))) return 'it has more than one path in it. Write one rule for each. If the sign belongs to the name of a file, write "?" in its place'
+    const user = /^~[a-z_][\w-]*(?=\/)/.exec(specifier)?.[0]
+    if (user && !(root !== undefined && existsSync(join(root, user)))) return `the home folder of somebody else is not filled in. Write "${name}(/${join(dirname(homedir()), specifier.slice(1))})"`
     const first = /^\/([^/*?[]+)/.exec(specifier)?.[1]
     if (first && root !== undefined && existsSync(`/${first}`) && !existsSync(join(root, first))) return `"/" is the project folder, which has no ${first}. Write "${name}(/${specifier})" for the ${first} of this computer, or "${name}(.${specifier})" for one in the project`
   }
   if (permission === "webfetch") {
     const domain = /^domain:\s*(.*)$/s.exec(specifier)?.[1], host = (domain ?? specifier).replace(/^\w+:\/\//, "").replace(/[/:].*$/s, "")
     if (/[,|]/.test(host)) return `it has more than one site in it. Write one rule for each, like "${name}(domain:${host.split(/[,|]/)[0]!.trim()})"`
+    if (domain === "") return `it names no site. Write "${name}(domain:example.com)"`
     if (domain?.startsWith(".")) return `the sites below another one are "${name}(domain:*${host})"`
     if (domain !== undefined ? /[/:\s]/.test(domain) && !domain.startsWith("[") : !/^https?:\/\/|^\*.*[/*]/i.test(specifier)) return `a site is its name alone. Write "${name}(domain:${host})"`
   }
@@ -184,6 +187,7 @@ export class UserRules {
   /** The strongest first */
   private readonly rules: UserRule[]
   private readonly paths = new Map<UserRule, PathPattern>()
+  private begins: string[] | undefined
 
   constructor(rules: readonly UserRule[], private readonly root: string) {
     this.rules = ACTIONS.flatMap((action) => rules.filter((rule) => rule.action === action))
@@ -226,10 +230,17 @@ export class UserRules {
       const rule = this.rules.find((each) => samePermission(each, input.permission) && matches(each, target))
       return rule && { action: rule.action, rule, permission: input.permission, target }
     }))
-    // Searching a folder reads it. Single files in it are left out by the tool, see PermissionGate.mayRead
+    // Searching a folder reads it. ★ An ask is no question here: the tool leaves such files out and
+    // names them, and the question comes with `read`. After a yes to a grep it had found nothing
     const folder = input.permission === "grep" || input.permission === "glob" ? input.metadata?.["path"] : undefined
     const reading = typeof folder === "string" && own?.action !== "deny" ? this.file(folder, "read") : undefined
-    return reading === undefined || reading.action === "allow" || (own?.action === "ask" && reading.action === "ask") ? own : reading
+    return reading?.action === "deny" ? reading : own
+  }
+
+  /** Does a deny or an ask about reading begin with a place in this folder? */
+  beginsBelow(folder: string): boolean {
+    this.begins ??= this.rules.flatMap((rule) => (rule.action !== "allow" && rule.permission === "read" && rule.specifier !== undefined ? parted(rule.specifier, this.root).starts : []))
+    return this.begins.some((start) => within(start, folder))
   }
 
   private shell(view: ShellView, editing: boolean): RuleVerdict | undefined {
@@ -266,9 +277,9 @@ export class UserRules {
     if (!view.posix || !scan.complete || (["background", "function", "control", "group"] as const).some((form) => scan.forms.has(form))) return undefined
     let first: UserRule | undefined
     for (const each of view.commands) {
-      if (each.harmless === "looks" || (editing && each.harmless)) continue
+      // One that only looks may have an allow too, for the file outside that it shows
       const rule = this.rules.find((one) => one.action === "allow" && one.permission === "bash" && this.allowsOne(one.specifier!, each, view, editing))
-      if (!rule) return undefined
+      if (!rule && each.harmless !== "looks" && !(editing && each.harmless)) return undefined
       first ??= rule
     }
     return first
@@ -359,6 +370,14 @@ const FOLDED = process.platform === "darwin" || process.platform === "win32"
  * workspace.
  */
 export function pathPattern(specifier: string, root: string): PathPattern {
+  const { starts, rest } = parted(specifier, root)
+  const expressions = starts.map((start) => new RegExp(`^${escape(start)}${rest === "" ? "" : `/${globSource(rest, start)}`}(?:/.*)?$`, FOLDED ? "is" : "s"))
+  // ★ Elsewhere a backslash is a letter
+  return (path) => expressions.some((each) => each.test(process.platform === "win32" ? path.replaceAll("\\", "/") : path))
+}
+
+/** The folder that a pattern begins with, under both its names if it has two: /tmp is a link on macOS, a home folder can be one */
+function parted(specifier: string, root: string): { starts: string[]; rest: string } {
   let base = root, pattern = specifier.replaceAll("\\\\", "/")
   if (pattern.startsWith("//")) { base = "/"; pattern = pattern.slice(2) }
   else if (pattern === "~" || pattern.startsWith("~/")) { base = homedir(); pattern = pattern.slice(2) }
@@ -367,11 +386,7 @@ export function pathPattern(specifier: string, root: string): PathPattern {
   pattern = pattern.replace(/(?:\/\*\*)?\/*$/, "")
   const at = pattern.search(/[*?[\\]/)
   const literal = at < 0 ? pattern : pattern.slice(0, pattern.lastIndexOf("/", at) + 1), rest = pattern.slice(literal.length)
-  // The same place may have two names: /tmp is a link on macOS, a home folder can be one
-  const starts = [...new Set([join(base, literal), canonicalPath(join(base, literal))].map((each) => each.replace(/\/+$/, "")))]
-  const expressions = starts.map((start) => new RegExp(`^${escape(start)}${rest === "" ? "" : `/${globSource(rest, start)}`}(?:/.*)?$`, FOLDED ? "is" : "s"))
-  // ★ Elsewhere a backslash is a letter
-  return (path) => expressions.some((each) => each.test(process.platform === "win32" ? path.replaceAll("\\", "/") : path))
+  return { starts: [...new Set([join(base, literal), canonicalPath(join(base, literal))].map((each) => each.replace(/\/+$/, "")))], rest }
 }
 
 const escape = (text: string): string => text.replaceAll("\\", "/").replaceAll(/[.+^${}()|[\]*?]/g, "\\$&")

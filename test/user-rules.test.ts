@@ -20,7 +20,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 /** The way the bash tool asks */
 const bash = (command: string, workdir = ROOT): AskInput => {
   const read = scan(command)
-  return { permission: "bash", patterns: read.parseOk && read.segments.length > 0 ? read.segments.map((each) => each.raw) : [command], force: read.forceAsk, forbidAlways: read.forbidAlways, metadata: { command, workdir, shellPosix: true } }
+  return { permission: "bash", patterns: read.parseOk && read.segments.length > 0 ? read.segments.map((each) => each.raw) : [command], metadata: { command, workdir, shellPosix: true } }
 }
 const file = (permission: "read" | "edit", path: string): AskInput => ({ permission, patterns: [path], metadata: { filePath: path.startsWith("/") ? path : join(ROOT, path) } })
 
@@ -67,7 +67,8 @@ describe("files", () => {
     const grep = (path: string): AskInput => ({ permission: "grep", patterns: ["x"], metadata: { path: join(ROOT, path) } })
     expect(await outcome({ deny: ["Read(secrets/**)"] }, grep("secrets"), "bypass")).toBe("deny")
     expect(await outcome({ deny: ["Read(secrets/**)"] }, grep("src"), "bypass")).toBe("run")
-    expect(await outcome({ ask: ["Read(secrets/**)"] }, grep("secrets"), "bypass")).toBe("ask")
+    // It leaves the files of an ask out and names them; the question comes with read. After a yes to this one it found nothing
+    expect(await outcome({ ask: ["Read(secrets/**)"] }, grep("secrets"), "bypass")).toBe("run")
   })
 
   test("★ a link is what it points to", async () => {
@@ -144,15 +145,15 @@ describe("a mistake in a rule is no rule that protects nothing", () => {
     const wrong: Record<string, string[]> = {
       "a bracket has no partner": ["Bash(rm (x *)", "Bash(rm *))", "Edit(app/[id/page.tsx)", "Read(a]b)", "Edit(a(b.txt)"],
       "one command at a time": ["Bash(curl * | sh)", "Bash(npm run build && npm publish)", "Bash(* > *)", "Bash(a; b)"],
-      "Bash(rm *)": ["Bash('rm *')", "Bash(\"rm *\")", "Bash(`rm *`)"], "more than one command": ["Bash(git push *, npm publish *)", "Bash(rm *, git push *)", "Bash(rm, git)", "Bash(curl,wget)", "Bash(rm *,mv *)"], "more than one site": ["WebFetch(domain:a.com,b.com)", "WebFetch(domain:a.com|b.com)"], "domain:*.example.com": ["WebFetch(domain:.example.com)"],
-      "more than one path": ["Edit(README.md,package.json)", "Edit(victim|x)", "Edit(*.pem *.key)", "Edit(*.(pem|key))", "Read(one, two)", "Edit(@(a|b))", "Read(**/.env, **/*.pem)", "Read(.env ~/.ssh/**)"], "more than one rule": ["Bash(rm *), Bash(mv *)", "Bash(rm *) Bash(mv *)"],
+      "Bash(rm *)": ["Bash('rm *')", "Bash(\"rm *\")", "Bash(`rm *`)"], "more than one command": ["Bash(git push *, npm publish *)", "Bash(rm *, git push *)", "Bash(rm, git)", "Bash(curl,wget)", "Bash(rm *,mv *)", "Bash(git push,git pull)"], "it names no site": ["WebFetch(domain:)"], "home folder of somebody else": ["Read(~bob/x)"], "more than one site": ["WebFetch(domain:a.com,b.com)", "WebFetch(domain:a.com|b.com)"], "domain:*.example.com": ["WebFetch(domain:.example.com)"],
+      "more than one path": ["Edit(README.md,package.json)", "Edit(victim|x)", "Edit(*.pem *.key)", "Edit(*.(pem|key))", "Read(one, two)", "Edit(@(a|b))", "Read(**/.env, **/*.pem)", "Read(.env ~/.ssh/**)", "Edit(src/a.ts src/b.ts)", "Read(.env id_rsa)"], "more than one rule": ["Bash(rm *), Bash(mv *)", "Bash(rm *) Bash(mv *)"],
       "Write one rule for each": ["Edit(a/{b,c})", "Read(**/*.{ts,js})", "Edit(src/a, src/b)"], "~/": ["Read($HOME/.ssh/**)", "Read(${HOME}/.ssh/**)"], '"!" has no meaning': ["Edit(!src/**)"],
       "Read(secrets/**)": ["Grep(secrets/**)", "Glob(secrets/**)"], "domain:example.com": ["WebFetch(example.com)", "WebFetch(example.com/*)", "WebFetch(domain:https://example.com)", "WebFetch(domain:example.com/*)"], 'Write "Agent" for all of it': ["Agent(general)"], 'Write "Memory"': ["Memory(x)"],
     }
     for (const [says, rules] of Object.entries(wrong)) for (const rule of rules) for (const action of ["deny", "ask"] as const) expect(() => parseRules({ [action]: [rule] }), rule).toThrow(says)
     // An allow that matches nothing leaves nothing open, and lists written for another agent have such
     expect(parseRules({ allow: Object.values(wrong).flat().filter((rule) => !/\) ?,? ?Bash/.test(rule)) }).length).toBeGreaterThan(15)
-    for (const fine of ["Bash(echo 'a && b' *)", "Bash(git log --format='%h | %s' *)", "Bash(kubectl get pods,svc *)", "Bash(git log --format=%h,%an *)", "Bash(echo 'a, b' *)", "Read(one? two)", "Read(~/Library/Application Support/**)", "Edit(app/(auth)/page.tsx)", "Edit(My Report *.docx)", "Edit(a{b}.ts)", "WebFetch(https://example.com/*)", "WebFetch(*)", "Grep(TODO)", "Agent(*)", "Bash(npm run build:*)"]) expect([fine, parseRules({ deny: [fine] }).length]).toEqual([fine, 1])
+    for (const fine of ["Bash(echo 'a && b' *)", "Bash(git log --format='%h | %s' *)", "Bash(kubectl get pods,svc *)", "Bash(git log --format=%h,%an *)", "Bash(echo 'a, b' *)", "Read(one? two)", "Read(~/Library/Application Support/**)", "Edit(app/(auth)/page.tsx)", "Edit(My Report *.docx)", "Read(docs/My File.md)", "Read(Dr. Smith/x)", "Edit(a{b}.ts)", "WebFetch(https://example.com/*)", "WebFetch(*)", "Grep(TODO)", "Agent(*)", "Bash(npm run build:*)"]) expect([fine, parseRules({ deny: [fine] }).length]).toEqual([fine, 1])
   })
 
   test("a comma or a bar in the name of a file that is there is a part of it", () => {

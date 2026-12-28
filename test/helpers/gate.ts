@@ -3,6 +3,7 @@ import { PermissionGate, type PromptRequest } from "../../src/permission/gate.ts
 import type { PermissionMode } from "../../src/permission/mode.ts"
 import { readShell } from "../../src/permission/shell.ts"
 import type { PermissionRules } from "../../src/permission/user-rules.ts"
+import { scan } from "../../src/tool/bash/scan.ts"
 import type { AskInput } from "../../src/tool/types.ts"
 
 export interface Judged {
@@ -19,10 +20,10 @@ export async function judged(rules: PermissionRules, command: string, { root, mo
   let asked: PromptRequest | undefined
   const gate = new PermissionGate(async (request) => { asked = request; return "once" }, { root, rules: [rules], unattended, auto: async () => ({ allow: true }) })
   gate.setMode(mode, { dontAsk })
-  const text = command.replaceAll("⏎", "\n"), shell = readShell(text, workdir, root, { mayRead: gate.mayRead }), { scan } = shell
+  const text = command.replaceAll("⏎", "\n"), read = scan(text)
   const input: AskInput = {
-    permission: "bash", patterns: scan.parseOk && scan.segments.length > 0 ? scan.segments.map((each) => each.raw) : [text], shell, force: scan.forceAsk, forbidAlways: scan.forbidAlways,
-    metadata: { command: text, workdir, shellPosix: true, reasons: scan.reasons },
+    permission: "bash", patterns: read.parseOk && read.segments.length > 0 ? read.segments.map((each) => each.raw) : [text], shell: () => readShell(text, workdir, root, { mayRead: gate.mayRead }),
+    metadata: { command: text, workdir, shellPosix: true, reasons: read.reasons },
   }
   return gate.ask(input).then(
     (): Judged => (asked ? { outcome: "ask", asked } : { outcome: "run" }),

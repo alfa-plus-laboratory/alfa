@@ -11,7 +11,7 @@ import { uiText } from "../i18n/index.ts"
 
 const nested = () => uiText("runs one command inside another", "命令里嵌套了另一条命令", "コマンドの中で別のコマンドを実行します")
 
-/** `what` is the part after the colon: the command or the option in question */
+/** `what` is the command, option or file in question: the group, or the part after the colon */
 const PLAIN: ReadonlyArray<[RegExp, (what: string) => string]> = [
   [/^contains a here-doc/, () => uiText("has a block of text in it (<<) that alfa did not check", "含有一段内嵌文本（<<），alfa 没有检查其中的内容", "埋め込みテキスト（<<）を含み、alfa はその中身を確認していません")],
   [/^contains (?:process|command) substitution/, nested],
@@ -34,6 +34,10 @@ const PLAIN: ReadonlyArray<[RegExp, (what: string) => string]> = [
   [/^package manager write/, (what) => uiText(`installs packages, and their scripts run too: ${what}`, `安装软件包，其中的脚本也会运行：${what}`, `パッケージを導入し、そのスクリプトも実行されます：${what}`)],
   [/is on this machine or this private network$|^this address is on the local machine/, () => uiText("an address on this machine or in your own network", "地址在本机或内网", "このマシンまたは内部ネットワークのアドレスです")],
   [/^unreadable answer/, () => uiText("the check answered in a way alfa can't read", "检查的回答无法识别", "判定の回答を読み取れませんでした")],
+  // The reasons of permission/quiet.ts that are about a file
+  [/^(?:it would also search files, and )?(.+) may hold a secret$/, (what) => uiText(`may hold passwords or keys: ${what}`, `可能含有密码或密钥：${what}`, `パスワードや鍵を含む可能性があります：${what}`)],
+  [/^(?:it would also search files, and )?a rule of the user is about (.+)$/, (what) => uiText(`one of your rules is about this file: ${what}`, `你的规则涉及这个文件：${what}`, `あなたのルールの対象です：${what}`)],
+  [/^(.+) is a file that other programs run or trust$/, (what) => uiText(`other programs run or trust this file: ${what}`, `其他程序会运行或信任这个文件：${what}`, `他のプログラムが実行または信頼するファイルです：${what}`)],
   [/^plain http /, () => uiText("http without encryption: the page can be changed on its way here", "未加密的 http，内容可能在途中被改动", "暗号化されない http です。途中で改変される可能性があります")],
 ]
 
@@ -43,7 +47,7 @@ function unclear(): string {
 
 export function plainReason(reason: string): string {
   const entry = PLAIN.find(([known]) => known.test(reason))
-  return entry ? entry[1](reason.slice(reason.indexOf(": ") + 2)) : reason
+  return entry ? entry[1](entry[0].exec(reason)![1] ?? reason.slice(reason.indexOf(": ") + 2)) : reason
 }
 
 /** A refusal by a mode or a rule, whose text tells the model what to do next */
@@ -79,7 +83,7 @@ export function approvalReason(request: PromptRequest): string {
   )
   const found = findings(request)
   if (found.length) return found.join(uiText("; ", "；", "／"))
-  if (request.cause === "mode") return uiText("confirm mode asks about every step; this is not a warning", "confirm 模式下每一步都会询问，并不表示有风险", "confirm モードでは毎回確認します。警告ではありません")
+  if (request.cause === "mode") return uiText("confirm mode asks about every step", "confirm 模式下每一步都会询问", "confirm モードでは毎回確認します")
   if (request.cause === "structure") return unclear()
   switch (request.permission) {
     case "bash": return uiText("may change something", "可能会改动文件或系统", "ファイルやシステムを変更する可能性があります")

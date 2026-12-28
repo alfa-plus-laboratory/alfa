@@ -284,7 +284,7 @@ describe("an address that nobody has approved", () => {
     const seen: Array<string[] | undefined> = []
     const result = await refusal((gate) => gate.setMode("default"), "https://inside.example.invalid/", async ({ reasons }) => { seen.push(reasons); return seen.length === 1 ? "once" : "reject" })
     expect(result).toStartWith("Permission denied")
-    expect(seen).toEqual([undefined, ["inside.example.invalid resolves to 10.0.0.1, which is on this machine or this private network"]])
+    expect(seen).toEqual([[], ["inside.example.invalid resolves to 10.0.0.1, which is on this machine or this private network"]])
     expect(asked).toEqual(["inside.example.invalid"])
   })
 })

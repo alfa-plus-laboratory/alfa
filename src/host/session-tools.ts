@@ -112,7 +112,8 @@ export function createToolContexts({ view, cwd, root, session, store, checkpoint
         history: () => store.listAll(sessionID),
         // The same object as the catalogue in system; see skills in session.ts
         skills: () => visibleSkills(),
-        mayRead: (path, real) => gate.mayRead(path, real),
+        mayRead: gate.mayRead,
+        closedBy: gate.closedBy,
         // The tool the model uses to look at its own context (see tool/context-window.ts).
         // Computed live — it's asked **in the middle** of a turn, and that turn has already
         // stuffed quite a lot into the window.

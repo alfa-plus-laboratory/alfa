@@ -34,7 +34,7 @@ import { isGuarded, isProtectedPath } from "./auto/protected.ts"
 import { workspacePattern } from "./pattern.ts"
 import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
 import { DEFAULT_MODE, runsFreely, type PermissionMode } from "./mode.ts"
-import type { Harmless } from "./quiet.ts"
+import { holdsSecret, isTrusted, type Harmless, type MayRead } from "./quiet.ts"
 import { DEFAULTS, evaluate, type Action, type Ruleset } from "./rules.ts"
 import { shellView, type CommandView, type ShellView } from "./shell.ts"
 import { parseRules, UserRules, type PermissionRules, type RuleVerdict, type UserRule } from "./user-rules.ts"
@@ -210,11 +210,18 @@ export class PermissionGate {
     return verdict?.action === "allow" ? "allow" : undefined
   }
 
-  /** May a search show this file without asking? See ToolContext.mayRead */
-  readonly mayRead = (path: string, real?: string): boolean => {
+  /** May a search show this file without asking? See MayRead in quiet.ts */
+  readonly mayRead: MayRead = (path, real, below) => {
+    if (below) return !this.rules.beginsBelow(path)
     const verdict = this.rules.file(path, "read", real)
     if (verdict) return verdict.action === "allow"
     return !isSecretPath(path, this.root, real)
+  }
+
+  /** The rule of the user that keeps alfa from loading or naming this file by itself. An ask does as well: nobody is asked there */
+  readonly closedBy = (path: string): string | undefined => {
+    const verdict = this.rules.file(path, "read")
+    return verdict && verdict.action !== "allow" ? verdict.rule.text : undefined
   }
 
   // ─────────────────────────────────────────── the decision
@@ -255,7 +262,7 @@ export class PermissionGate {
     if (verdict?.action === "deny") throw deniedByRule(verdict, this.root)
     const allowed = verdict?.action === "allow"
     const inPlan = this.mode === "plan" ? this.inPlan(input, allowed) : undefined
-    if (inPlan === "refuse") throw deniedByPlan(input.permission, input.patterns[0] ?? "", this.answerer(input), this.plainly(input))
+    if (inPlan === "refuse") throw deniedByPlan(input.permission, this.target(input), this.answerer(input), this.plainly(input))
     if (verdict?.action === "ask") {
       await this.askUser(input, verdict.unknown ? { cause: "structure", reasons: this.reasons(input) } : { cause: "rule", rule: verdict.rule.text, reasons: [byRule(verdict)] }, queued,
         verdict.unknown ? `Which program "${brief(verdict.target)}" starts shows only when it runs, so the user's rules for commands could not be checked. Write the program's name.` : undefined)
@@ -268,7 +275,8 @@ export class PermissionGate {
         if (!allowed) await this.auto(input, queued)
         return
       case "plan":
-        if (inPlan === "ask") await this.askUser(input, { cause: "rule" }, queued)
+        if (inPlan === "ask") await this.askUser(input, { cause: "rule", reasons: this.reasons(input) }, queued)
+        else if (!allowed) await this.askOutside(input)
         return
       default:
         await this.ordinary(input, allowed, queued)
@@ -280,14 +288,16 @@ export class PermissionGate {
     return input.permission === "bash" ? shellView(input, this.root, this.mayRead) : undefined
   }
 
+  /** What a text is about: of a shell line all of it, since its first command is often not the one in the way */
+  private target(input: AskInput): string {
+    return this.view(input)?.text ?? input.patterns[0] ?? ""
+  }
+
   private inPlan(input: AskInput, allowed: boolean): "run" | "ask" | "refuse" {
     const { permission, metadata } = input
     if (permission === "memory") return metadata?.["action"] === "list" ? "run" : "refuse"
     if (INTERNAL.has(permission) || SEARCH.has(permission)) return "run"
-    if (permission === "bash") {
-      const view = this.view(input)
-      return view?.harmless === "looks" ? (this.opensOutside(view) ? "ask" : "run") : "refuse"
-    }
+    if (permission === "bash") return this.view(input)?.harmless === "looks" ? "run" : "refuse"
     if (permission === "edit") return "refuse"
     // Reading changes nothing. A secret or the network is still the user's decision
     if (permission === "read" || permission === "webfetch" || permission === "websearch") return allowed || this.byDefault(input) ? "run" : "ask"
@@ -303,15 +313,14 @@ export class PermissionGate {
     const everything = this.mode === "confirm" && input.permission !== "ask"
     // Asks for the host by itself, once per session (security/ssh-access.ts)
     if (input.permission === "ssh") return
-    if (!everything && (allowed || this.byDefault(input))) return
+    if (!everything && allowed) return
+    if (!everything && this.byDefault(input)) return this.askOutside(input)
 
-    const always = this.lasting(input)
+    const always = this.lasting(input), view = this.view(input)
     const decision = await this.askUser(input, {
       alwaysPatterns: always ?? [],
-      // ⚠ A line that asks for its structure asks again next time, whatever was remembered.
-      //   Offering "always" there promised something that didn't happen
-      forbidAlways: everything || (input.forbidAlways ?? false) || input.force === true || always === undefined,
-      cause: everything ? "mode" : input.force ? "structure" : "rule",
+      forbidAlways: everything || always === undefined,
+      cause: everything ? "mode" : view && (view.scan.forceAsk || !view.posix) ? "structure" : "rule",
       reasons: this.reasons(input),
     }, queued, this.plainly(input))
     if ((decision !== "always" && decision !== "session") || !always) return
@@ -327,7 +336,6 @@ export class PermissionGate {
   private byDefault(input: AskInput): boolean {
     const { permission } = input
     if (permission === "bash") return this.shellByDefault(input)
-    if (input.force) return false
     return input.patterns.every((pattern) => {
       if (permission === "edit") {
         // A yes to `src/*` was given for other files than `src/.env`
@@ -341,10 +349,8 @@ export class PermissionGate {
 
   private shellByDefault(input: AskInput): boolean {
     const view = this.view(input)
-    if (!view || this.opensOutside(view)) return false
-    if (this.runs(view.harmless)) return true
-    // The danger isn't in a command's name then, it's in the structure around it
-    return !input.force && !view.scan.forceAsk && !this.touchesGuarded(view) && this.undecided(view).length === 0
+    if (!view) return false
+    return this.runs(view.harmless) || (view.posix && !view.scan.forceAsk && !this.touchesGuarded(view) && this.undecided(view).length === 0)
   }
 
   /** Making, copying and moving files in the workspace is an edit */
@@ -365,11 +371,15 @@ export class PermissionGate {
     return view.commands.some(({ runs }) => runs.some(({ reads, writes }) => reads.some((path) => isSecretPath(path, this.root)) || writes.some((path) => isGuarded(path, this.root))))
   }
 
-  /** The rules an "always" would store, every one of them. undefined = there is none to offer */
+  /**
+   * The rules an "always" would store, every one of them. undefined = there is none to offer.
+   * ⚠ Nor for a line that asks again next time, whatever was stored: that promised something
+   *   that didn't happen
+   */
   private lasting(input: AskInput): string[] | undefined {
     if (input.permission !== "bash") return [...new Set(input.patterns.map((pattern) => narrowAlways(input.permission, pattern)))]
     const view = this.view(input), left = view ? this.undecided(view) : []
-    if (!view || view.scan.forceAsk || left.length === 0 || left.some((each) => each.away) || this.touchesGuarded(view)) return undefined
+    if (!view?.posix || view.scan.forceAsk || left.length === 0 || left.some((each) => each.away) || this.touchesGuarded(view)) return undefined
     return alwaysRules(view, left)
   }
 
@@ -378,31 +388,30 @@ export class PermissionGate {
     return known.length > 0 && evaluate(permission, pattern, [{ permission: "*", pattern: "*", action: "ask" }], known) === "allow"
   }
 
-  /** Does it show files the user hasn't opened? The file tools ask about those too */
-  private opensOutside(view: ShellView): boolean {
-    const reads = this.options.outsideReads
-    return reads !== undefined && view.outside.some((path) => !reads.open(path))
+  /**
+   * About files outside the workspace that a line would show, as the file tools do: file by file,
+   * with an answer that holds for the next line too. As a question about the line it came every time
+   */
+  private async askOutside(input: AskInput): Promise<void> {
+    for (const path of this.view(input)?.outside ?? []) if (this.options.outsideReads?.open(path) === false) await this.options.outsideReads.ask(path, input)
   }
 
   // ─────────────────────────────────────────── auto
 
   private async auto(input: AskInput, queued: boolean): Promise<void> {
-    const view = this.view(input)
-    if (view?.harmless) for (const path of view.outside) {
-      if (this.options.outsideReads?.open(path) === false) await this.options.outsideReads.ask(path, input)
-    }
+    if (this.view(input)?.harmless) await this.askOutside(input)
     const who = this.answerer(input)
     let verdict: AutoVerdict = { allow: false, failed: true, why: "it is not available", message: "Blocked for now: the auto-mode classifier is not available. It did not run. This is not a risk verdict; tell the user." }
     try { verdict = await this.options.auto?.(input, who) ?? verdict } catch {}
     if (input.signal?.aborted) throw cancelled(input, "Cancelled during auto review")
     // Left auto while it was being scored: that verdict belongs to a mode no longer in force
-    if (this.mode !== "auto") return queued ? this.decide(input, true) : this.ask(input)
+    if (this.mode !== "auto") return queued ? this.decide({ ...input }, true) : this.ask({ ...input })
     if (verdict.allow) {
       // Without scores it was no approval: the fast path, or the classifier is switched off
       if (verdict.assessment) { this.blocks.consecutive = 0; this.failures = 0 }
       return
     }
-    const refusal = new PermissionDeniedError(input.permission, input.patterns[0] ?? "", verdict.message, { who })
+    const refusal = new PermissionDeniedError(input.permission, this.target(input), verdict.message, { who })
     if (verdict.failed) {
       if (++this.failures < MAX_FAILURES) throw refusal
       await this.askUser(input, { cause: "auto-failed", reasons: verdict.why ? [verdict.why] : [] }, queued, `The automatic check failed twice (${verdict.why ?? "no answer"}).`)
@@ -455,7 +464,7 @@ export class PermissionGate {
    * @returns "once", "session" or "always". A no throws
    */
   private async askUser(input: AskInput, request: Partial<PromptRequest>, queued: boolean, why?: string): Promise<AskDecision> {
-    const pattern = input.patterns[0] ?? "", who = this.answerer(input)
+    const pattern = this.target(input), who = this.answerer(input)
     if (!this.canAsk) throw new PermissionDeniedError(input.permission, pattern, unanswered(input.permission, pattern, why), { who: "nobody" })
     const show = async (): Promise<AskDecision> => {
       if (input.signal?.aborted) return "reject"
@@ -506,8 +515,14 @@ export class PermissionGate {
     return `Without approval only a plain command runs, one that just looks at things${why ? `, and here ${why}` : ""}. Use ${callHint("read")}, ${callHint("grep")} or ${callHint("glob")}, or simple commands such as \`git log --oneline -20\` or \`ls src | head\`, without loops, variables or $(…).`
   }
 
-  private reasons(input: AskInput): string[] | undefined {
-    return input.metadata?.["reasons"] as string[] | undefined
+  /** What was found about it, for the card and for a host. ★ The file as well, if that is why it asks: `cat .env` was "may change something" */
+  private reasons(input: AskInput): string[] {
+    const { permission, patterns, metadata } = input
+    return [
+      ...((metadata?.["reasons"] as string[] | undefined) ?? []), ...(this.view(input)?.about ?? []),
+      ...(permission !== "read" && permission !== "edit" ? [] : patterns).flatMap((path) =>
+        isSecretPath(path, this.root) ? [holdsSecret(path)] : permission === "edit" && isProtectedPath(path, this.root) ? [isTrusted(path)] : []),
+    ]
   }
 }
 

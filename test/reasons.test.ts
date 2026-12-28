@@ -4,6 +4,7 @@
  * its counterpart in cli/reasons.ts, and the ones without show up here.
  */
 import { afterEach, expect, test } from "bun:test"
+import { join } from "node:path"
 import { approvalReason, plainReason, refusal } from "../src/cli/reasons.ts"
 import { renderRequest } from "../src/cli/confirm.ts"
 import { setInterfaceLanguage } from "../src/i18n/index.ts"
@@ -45,12 +46,34 @@ test("a card names the reason once, and not how alfa came to it", () => {
   expect(approvalReason(bash("echo $(date); diff <(a) <(b)"))).toBe("runs one command inside another")
   // What was found says more than the mode does
   expect(approvalReason(bash("sudo ls", "mode"))).toBe("runs with the rights of another user: sudo")
-  expect(approvalReason(bash("ls", "mode"))).toContain("not a warning")
+  expect(approvalReason(bash("ls", "mode"))).toBe("confirm mode asks about every step")
   for (const permission of ["bash", "edit", "read", "webfetch", "mcp", "memory"]) expect(approvalReason(request({ permission }))).not.toBe("")
   for (const command of FOUND) {
     const card = stripAnsi(renderRequest(bash(command, "structure")))
     expect(card).not.toMatch(/structure|sandbox|OS |grant|classifier|\/access/)
   }
+})
+
+test("★ a file is the reason where it is one, in every mode, and a host gets it too", async () => {
+  const asked: PromptRequest[] = [], gate = new PermissionGate(async (one) => { asked.push(one); return "once" }, { root: "/w", rules: [{ ask: ["Read(src/plan.md)"] }] })
+  const card = async (mode: "confirm" | "default" | "acceptEdits", permission: string, about: string) => {
+    asked.length = 0
+    gate.setMode(mode)
+    await gate.ask({ permission, patterns: [about], metadata: permission === "bash" ? { command: about, workdir: "/w" } : { filePath: join("/w", about) } })
+    return asked.length === 0 ? "none" : approvalReason(asked[0]!)
+  }
+  for (const mode of ["confirm", "default", "acceptEdits"] as const) {
+    expect(await card(mode, "bash", "cat .env")).toBe("may hold passwords or keys: .env")
+    expect(await card(mode, "bash", "npm run lint; cat .env")).toBe("may hold passwords or keys: .env")
+    expect(await card(mode, "read", ".env")).toBe("may hold passwords or keys: .env")
+    expect(await card(mode, "edit", ".github/workflows/ci.yml")).toBe("other programs run or trust this file: .github/workflows/ci.yml")
+    expect(await card(mode, "bash", "mkdir .husky/x")).toBe("other programs run or trust this file: .husky/x")
+  }
+  expect(await card("default", "bash", "git blame src/plan.md")).toBe("one of your rules is about this file: src/plan.md")
+  expect(asked[0]!.reasons).toEqual(["a rule of the user is about src/plan.md"])
+  expect(await card("default", "bash", "npm run lint")).toBe("may change something")
+  setInterfaceLanguage("zh")
+  expect(await card("default", "bash", "cat .env")).toBe("可能含有密码或密钥：.env")
 })
 
 test("a refusal by auto or a rule is told to the user in their words, a plain error stays as it is", async () => {

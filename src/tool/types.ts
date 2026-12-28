@@ -30,28 +30,11 @@ export interface AskInput {
   /** Extra information for the UI to render, e.g. edit's diff. */
   metadata?: Record<string, unknown>
   /**
-   * How the bash tool read its command. The gate decides by this reading and the tool runs the
-   * line by it, so that both speak of the same line on the same disk.
+   * The bash tool reads its command. Called once, when the gate decides, and the tool runs the
+   * line by the same reading. ★ Not before: a line may wait minutes behind another question,
+   * and `cat notes.txt` was let through by what notes.txt had been by then.
    */
-  shell?: import("../permission/shell.ts").ShellView
-  /**
-   * When true, the user may not pick "always" (e.g. the command contains a subshell, so
-   * the reduction can't be trusted).
-   */
-  forbidAlways?: boolean
-  /**
-   * Override allow rules and force a prompt.
-   *
-   * For the case "the rules seem to allow it, but this call itself is risky": when the bash
-   * splitter finds a subshell / redirect / privilege elevation / network egress, it must
-   * ask even if `git *` is configured as allow — because the danger isn't in the command
-   * name, it is in the structure around it.
-   * (Pipes are **not** on this list: each segment goes through the rule table on its own,
-   * see the note in bash/scan.ts.)
-   * Note: force **cannot** turn a deny into an ask; under default/confirm, deny
-   * short-circuits; auto allows everything wholesale, ahead of the rules.
-   */
-  force?: boolean
+  shell?: () => import("../permission/shell.ts").ShellView
   /**
    * Which tool call this prompt belongs to.
    *
@@ -266,7 +249,9 @@ export interface ToolContext {
    *
    * @param real Where the file really is, if the tool knows: finding out takes longer than the rest
    */
-  mayRead?(path: string, real?: string): boolean
+  mayRead?: import("../permission/quiet.ts").MayRead
+  /** The user's rule against naming or loading this file, as written. See PermissionGate.closedBy */
+  closedBy?(path: string): string | undefined
   /**
    * To be called with the absolute path right before a tool changes a file, so the change can
    * be undone (see session/checkpoint.ts). Not wired = nothing keeps copies on this path.

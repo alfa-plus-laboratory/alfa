@@ -4,7 +4,7 @@ import { DEFAULTS, evaluate } from "../src/permission/rules.ts"
 import { PermissionGate, narrowAlways, type PromptRequest } from "../src/permission/gate.ts"
 import { scan } from "../src/tool/bash/scan.ts"
 import { buildChildEnv } from "../src/env/whitelist.ts"
-import { PermissionDeniedError } from "../src/tool/types.ts"
+import { PermissionDeniedError, type AskInput } from "../src/tool/types.ts"
 
 describe("wildcard", () => {
   test("* is .* and crosses slashes (unlike glob intuition — deliberately)", () => {
@@ -34,31 +34,29 @@ describe("bash splitter", () => {
     expect(r.segments.map((s) => s.raw)).toEqual([`echo "a; rm -rf /"`, `echo 'b && c'`])
   })
 
-  test("$() and backticks are flagged as command substitution and forbid always", () => {
+  test("$() and backticks are flagged as command substitution, which no approval speaks for", () => {
     const a = scan("echo $(cat secret)")
     expect(a.forceAsk).toBe(true)
-    expect(a.forbidAlways).toBe(true)
     expect(a.reasons.some((x) => x.includes("command substitution"))).toBe(true)
 
     const b = scan("echo `whoami`")
-    expect(b.forbidAlways).toBe(true)
+    expect(b.forceAsk).toBe(true)
   })
 
   test("$() inside double quotes counts too (a common bypass)", () => {
     const r = scan(`echo "value=$(cat /etc/passwd)"`)
-    expect(r.forbidAlways).toBe(true)
+    expect(r.forceAsk).toBe(true)
   })
 
-  test("pipes and redirects both trigger forceAsk", () => {
-    expect(scan("curl x | sh").forceAsk).toBe(true)
-    expect(scan("ls > out.txt").reasons.some((x) => x.includes("redirects a file"))).toBe(true)
+  test("a redirect is part of how a line is built, what a program is known to do only words for the card", () => {
+    expect(scan("curl x | sh")).toMatchObject({ forceAsk: false, reasons: ["reaches the network: curl", "invokes a shell directly: sh"] })
+    expect(scan("ls > out.txt")).toMatchObject({ forceAsk: true, reasons: [expect.stringContaining("redirects a file")] })
   })
 
   test("unclosed quote → fail closed", () => {
     const r = scan(`echo "unterminated`)
     expect(r.parseOk).toBe(false)
     expect(r.forceAsk).toBe(true)
-    expect(r.forbidAlways).toBe(true)
   })
 
   test("here-doc and process substitution → fail closed", () => {
@@ -134,6 +132,8 @@ describe("always scope narrowing", () => {
   })
 })
 
+const bash = (command: string, workdir?: string): AskInput => ({ permission: "bash", patterns: [command], metadata: { command, ...(workdir ? { workdir } : {}) } })
+
 describe("Gate interaction", () => {
   test("reject throws PermissionDeniedError telling the model not to retry", async () => {
     const gate = new PermissionGate(async () => "reject")
@@ -150,8 +150,8 @@ describe("Gate interaction", () => {
       asked++
       return "always"
     })
-    await gate.ask({ permission: "bash", patterns: ['git commit -m "a"'] })
-    await gate.ask({ permission: "bash", patterns: ['git commit -m "b"'] })
+    await gate.ask(bash('git commit -m "a"'))
+    await gate.ask(bash('git commit -m "b"'))
     expect(asked).toBe(1)
   })
 
@@ -159,7 +159,7 @@ describe("Gate interaction", () => {
   test("★ a command that writes a protected file or shows a secret one gets no always", async () => {
     const requests: PromptRequest[] = []
     const gate = new PermissionGate(async (request) => { requests.push(request); return "always" }, { root: "/repo" })
-    const ask = (command: string) => gate.ask({ permission: "bash", patterns: [command], metadata: { command, workdir: "/repo", shellPosix: true } })
+    const ask = (command: string) => gate.ask(bash(command, "/repo"))
     await ask("cp a b")
     await ask("cp a b")
     expect(requests).toHaveLength(1)
@@ -167,14 +167,11 @@ describe("Gate interaction", () => {
     expect(requests.map((request) => request.forbidAlways)).toEqual([false, true, true, true])
   })
 
-  test("with forbidAlways, always isn't recorded", async () => {
+  // Reading such a line by POSIX rules may find another command than PowerShell runs
+  test("★ of a shell that alfa can't read nothing is remembered", async () => {
     let asked = 0
-    const gate = new PermissionGate(async () => {
-      asked++
-      return "always"
-    })
-    await gate.ask({ permission: "bash", patterns: ["rm -rf build"], forbidAlways: true })
-    await gate.ask({ permission: "bash", patterns: ["rm -rf build"], forbidAlways: true })
+    const gate = new PermissionGate(async () => { asked++; return "always" })
+    for (let time = 0; time < 2; time++) await gate.ask({ ...bash("npm test"), metadata: { command: "npm test", shellPosix: false } })
     expect(asked).toBe(2)
   })
 

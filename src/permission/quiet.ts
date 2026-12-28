@@ -24,7 +24,7 @@ import { canonicalPath, within } from "../fs/guard.ts"
 import { findWorkspaceRoot } from "../fs/workspace.ts"
 import { isProtectedPath } from "./auto/protected.ts"
 import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
-import { expand, filesBelow, follow, isDevice, isFolder, leavesOut, MANY, ofTheSystem } from "./files.ts"
+import { expand, filesBelow, follow, isDevice, isFolder, leavesOut, MANY, ofTheSystem, THIRD_PARTY, type Below } from "./files.ts"
 import { FIND_WITH_VALUE, FIND_WORDS, GIT_LOOKING, LOOKING, PINS_VERSION, printsPatch, readOptions, VERSION_OF, type Known, type ReadOptions } from "./options.ts"
 
 /** `edits` = nothing but looking, and making, copying or moving files in the workspace */
@@ -37,21 +37,32 @@ export interface Judgement {
   commands: Array<Harmless | undefined>
   /** For the model: what stands in the way */
   why?: string
+  /** What of that is about a file, for the card */
+  about: string[]
   /** Files outside the workspace whose contents it shows; those of the system left out */
   outside: string[]
   /** Secret files that a search would come across */
   secrets: string[]
 }
 
-/** Do the user's rules let this file be shown without a question? See ToolContext.mayRead */
-export type MayRead = (path: string, real?: string) => boolean
+/**
+ * Do the user's rules let this file be shown without a question? See ToolContext.mayRead.
+ * @param below It is a folder that nobody looks through: is there no rule about something in it?
+ */
+export type MayRead = (path: string, real?: string, below?: boolean) => boolean
 
 /** Thrown wherever the answer is no. ★ Any other error means the same, see judge() */
-class NotQuiet extends Error {}
-function no(why: string): never { throw new NotQuiet(why) }
+class NotQuiet extends Error {
+  constructor(why: string, readonly aboutFile: boolean) { super(why) }
+}
+function no(why: string, aboutFile = false): never { throw new NotQuiet(why, aboutFile) }
+
+export const holdsSecret = (path: string): string => `${path} may hold a secret`
+export const isTrusted = (path: string): string => `${path} is a file that other programs run or trust`
+const isRuled = (path: string): string => `a rule of the user is about ${path}`
 
 export function judge(line: string, workdir: string, root: string, mayRead: MayRead = () => true): Judgement {
-  const judged: Judgement = { commands: [], outside: [], secrets: [] }
+  const judged: Judgement = { commands: [], about: [], outside: [], secrets: [] }
   const whyNot = (error: unknown) => (error instanceof NotQuiet ? error.message : "alfa can't read it")
   let commands: Simple[]
   try { commands = split(line, workdir) } catch (error) { return { ...judged, why: whyNot(error) } }
@@ -61,13 +72,12 @@ export function judge(line: string, workdir: string, root: string, mayRead: MayR
     try { judged.commands.push(lost ? undefined : reader.command(command, at)) } catch (error) {
       judged.commands.push(undefined)
       judged.why ??= whyNot(error)
+      if (error instanceof NotQuiet && error.aboutFile) judged.about.push(error.message)
       // Names behind a `cd` to somewhere unknown are those of other files
       lost = /^(?:cd|pushd|popd)$/.test(command.words[0]!.text)
     }
   }
   const quiet = judged.commands.every((each) => each !== undefined)
-  // Next to a command that needs its usual environment git has it as well, and starts what that names
-  if (!quiet) judged.commands = judged.commands.map((each, at) => (commands[at]!.words[0]!.text === "git" ? undefined : each))
   return { ...judged, ...(quiet ? { line: judged.commands.includes("edits") ? "edits" : "looks" } : {}), outside: [...reader.outside], secrets: [...reader.secrets] }
 }
 
@@ -182,6 +192,8 @@ class Judge {
   private moved = false
   /** ★ What was found out about files holds until the first change in the line. Behind one only plain names count */
   private readonly changed: string[] = []
+  /** ★ For one line only: kept any longer, a search printed the `.env` that the command before it had made */
+  private readonly walked = new Map<string, Below | undefined>()
 
   constructor(workdir: string, private readonly root: string, private readonly mayRead: MayRead) {
     this.home = canonicalPath(root)
@@ -225,7 +237,8 @@ class Judge {
         return "looks"
     }
     if (Object.hasOwn(VERSION_OF, name)) { this.version(name, texts); return "looks" }
-    this.look(name, known ?? no(`${name} is not one of the programs that only look at things`), args)
+    const what = /^\w+=/.test(name) ? "it sets a variable" : /^(?:if|for|while|until|case|function|time|select|then|do|else)$/.test(name) ? "it has a condition or a loop in it" : `${name} is not one of the programs that only look at things`
+    this.look(name, known ?? no(what), args)
     return "looks"
   }
 
@@ -271,7 +284,8 @@ class Judge {
     }
     if (args.some((word) => word.glob && !files.includes(word))) no("a wildcard stands where no file is expected")
     if (known.operands === "names" || has("files")) {
-      for (const path of files.flatMap((word) => this.names(word))) if (known.opens) this.opens(path)
+      // What it tells about the text is something about the secret too: `file` prints the first words of a script
+      for (const path of files.flatMap((word) => this.names(word))) if (known.opens) { this.allowed(path); this.opens(path) }
       return
     }
     // These two read an option wherever it stands, on every platform
@@ -306,12 +320,17 @@ class Judge {
   }
 
   private allowed(path: string, real?: string): void {
-    if (isSecretPath(path, this.root, real)) no(`it would show ${relative(this.home, path)}, which may hold a secret`)
-    if (!this.mayRead(path, real)) no(`it would show ${relative(this.home, path)}, which a rule of the user is about`)
+    if (isSecretPath(path, this.root, real)) no(holdsSecret(relative(this.home, path)), true)
+    if (!this.mayRead(path, real)) no(isRuled(relative(this.home, path)), true)
   }
 
   private opens(path: string, real?: string): void {
     if (isDevice(path, real)) no(`${path} is a device or a pipe`)
+  }
+
+  private below(dir: string): Below | undefined {
+    if (!this.walked.has(dir)) this.walked.set(dir, filesBelow(dir))
+    return this.walked.get(dir)
   }
 
   /** A search goes through everything below; naming only the folder hid the secrets in it */
@@ -319,18 +338,19 @@ class Judge {
     if (this.changed.length > 0) no("it searches behind a change in the same line")
     const skips = leavesOut(name, read)
     for (const path of folders.length > 0 ? folders.flatMap((word) => this.names(word)) : [this.dir]) {
-      this.allowed(path)
-      if (!within(canonicalPath(path), this.home)) no("it searches outside the workspace")
-      this.opens(path)
-      const below = filesBelow(path) ?? no("it searches too many files, or some whose names are no text")
-      // Only links are followed: that costs a look at the disk each, and there can be thousands of files
+      const at = canonicalPath(path)
+      this.allowed(path, at)
+      if (!within(at, this.home)) no("it searches outside the workspace")
+      this.opens(path, at)
+      const below = this.below(path) ?? no("it searches too many files, or some whose names are no text")
+      // Only links are followed: that costs a look at the disk each, and there can be thousands of files. The folder itself may be one
       for (const file of below.files) {
-        const real = below.links.has(file) ? canonicalPath(file) : file
+        const real = below.links.has(file) ? canonicalPath(file) : at + file.slice(path.length)
         if ((hasSecretName(file) || real !== file) && isSecretPath(file, this.root, real)) { if (!skips(file, path)) this.secrets.add(relative(this.home, file)) }
-        else if (!this.mayRead(file, real) && !skips(file, path)) no(`it would also search ${relative(this.home, file)}, which a rule of the user is about`)
+        else if ((!this.mayRead(file, real) || (THIRD_PARTY.has(basename(file)) && !this.mayRead(file, real, true))) && !skips(file, path)) no(`it would also search files, and ${isRuled(relative(this.home, file))}`, true)
       }
     }
-    if (this.secrets.size > 0) no(`it would also search ${[...this.secrets].slice(0, 3).join(", ")}, which may hold a secret`)
+    if (this.secrets.size > 0) no(`it would also search files, and ${holdsSecret([...this.secrets].slice(0, 3).join(", "))}`, true)
   }
 
   private find(args: string[]): void {
@@ -371,16 +391,19 @@ class Judge {
     for (const word of operands) this.names(word)
     if (known.operands === "files") for (const { text } of operands) {
       // Git looks for files by itself, and compares two files outside of the repository
-      if (/[*?[\\]|^[:!]|^\/|(?:^|[/:])\.\.(?:\/|$)/.test(text)) no(`${text} is not a plain name for git`)
+      // ★ A wildcard is fine: which files it finds is asked of git below, with the same words
+      if (/\\|^[:!]|^\/|(?:^|[/:])\.\.(?:\/|$)/.test(text)) no(`${text} is not a plain name for git`)
       // ★ With a colon it is one file only in `git show HEAD:src/a.ts` by itself. In a range or a comparison git prints files without their names
       const inCommit = /^[\w.\/~^@-]+(?:\{[\w-]+\})?:([^:{}]+)$/.exec(text)?.[1]
       if (text.includes(":") && (!inCommit || sub !== "show" || words.length > 1 || text.includes(".."))) no("git shows parts of commits then, and doesn't tell which files they are. `git diff HEAD~1 -- src` does")
       this.allowed(follow(inCommit === undefined || inCommit.startsWith("./") ? dir : findWorkspaceRoot(dir), inCommit ?? text))
     }
-    if (!within(canonicalPath(dir), this.home) || !this.repo.looks(dir)) no("git may start a program that this repository names, or the repository is not an ordinary one")
-    const texts = words.map((word) => word.text)
+    const obstacle = within(canonicalPath(dir), this.home) ? this.repo.obstacle(dir) : "it looks at a folder outside the workspace"
+    if (obstacle) no(obstacle)
+    const texts = words.map((word) => word.text), prints = printsPatch(sub, texts.filter((_, at) => !read.operands.includes(at)))
+    if (prints && sub === "diff" && this.changed.length > 0) no("it shows what the same line changes")
     // ★ `git show` and `git log -p` name no file, and show every one that the commits have. `cat .env` asks, so this does
-    const files = this.repo.patch(dir, sub, texts, read.operands, printsPatch(sub, texts))
+    const files = this.repo.patch(dir, sub, texts, read.operands, prints)
     if (typeof files === "string") no(files)
     for (const file of files) if (hasSecretName(file) || !this.mayRead(file, file)) this.allowed(file, file)
   }
@@ -388,7 +411,7 @@ class Judge {
   // ─────────────────────────────────────────── changes, which count as edits
 
   private edit(name: string, args: Word[]): Harmless {
-    if (args.some((word) => word.glob || word.uses)) no(`${name} gets a name that shows only when it runs`)
+    if (args.some((word) => word.uses)) no(`${name} gets a name that shows only when it runs`)
     const known: Known = { operands: "names", ...(name === "mkdir" ? { flags: "pv", long: "parents" } : name === "touch" ? {} : { flags: name === "cp" ? "aprRfvn" : "fvn" }) }
     const read = this.options(name, known, args), paths = read.operands.map((at) => follow(this.dir, args[at]!.text))
     if (name === "mkdir" || name === "touch") {
@@ -406,14 +429,15 @@ class Judge {
   private copies(name: string, from: string, into: string): void {
     const stat = lstatSync(from)
     if (!stat.isFile() && !stat.isDirectory()) no(`${name} gets something that is no ordinary file`)
-    const below = stat.isFile() ? { files: [from], links: new Set<string>() } : filesBelow(from)
+    const below = stat.isFile() ? { files: [from], links: new Set<string>() } : this.below(from)
     if (!below || below.files.length > MANY || below.links.size > 0) return no(`${name} gets a folder with links or too many files in it`)
     // Whether `into` is a folder may change until it runs, so both places have to be fine
     for (const path of [from, ...below.files]) {
       // Such as node_modules, which nobody has looked into
       if (path !== from && isFolder(path)) no(`${name} gets ${relative(this.home, path)}, a folder of other people's files`)
       if (!within(canonicalPath(path), this.home)) no(`${name} reaches outside the workspace`)
-      if (isSecretPath(path, this.root)) no(`${relative(this.home, path)} may hold a secret`)
+      // Its rule doesn't come along to the new place
+      this.allowed(path)
       if (name === "mv") this.writes(path)
       // `cp -r x/. .` puts what is in x next to x
       if (path !== from || canonicalPath(into) !== this.home) this.writes(join(into, relative(from, path)))
@@ -425,8 +449,8 @@ class Judge {
   private writes(path: string): void {
     const real = canonicalPath(path)
     if (!within(real, this.home) || real === this.home) no("it changes something outside the workspace")
-    if (isProtectedPath(relative(this.home, real), this.home) || isProtectedPath(relative(this.root, path), this.root)) no(`${relative(this.home, real)} is a file that other programs run or trust`)
-    if (isSecretPath(path, this.root, real)) no(`${relative(this.home, real)} may hold a secret`)
+    if (isProtectedPath(relative(this.home, real), this.home) || isProtectedPath(relative(this.root, path), this.root)) no(isTrusted(relative(this.home, real)), true)
+    if (isSecretPath(path, this.root, real)) no(holdsSecret(relative(this.home, real)), true)
     this.changed.push(real)
   }
 }

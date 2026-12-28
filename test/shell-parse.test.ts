@@ -111,15 +111,16 @@ test("the text and the pieces of what is read are the words bash would pass", ()
   expect(parseShell("A=1 npm test > out 2>&1").commands[0]).toMatchObject({ raw: "A=1 npm test > out 2>&1", redirects: [{ op: ">", target: { text: "out" } }, { op: ">&" }] })
 })
 
-test("the sign behind a command, the descriptor of a redirect, and what a here-document gives it to read", () => {
-  const read = (text: string) => parseShell(text).commands
-  expect(read("a && b || c | d; e & f\ng $(h; i)").map((each) => [each.words[0]!.text, each.then])).toEqual([["a", "&&"], ["b", "||"], ["c", "|"], ["d", ";"], ["e", "&"], ["f", "\n"], ["g", undefined], ["h", ";"], ["i", undefined]])
-  expect(read("a 2> x 3< y > z")[0]!.redirects.map((each) => each.fd)).toEqual(["2", "3", undefined])
-  const body = (text: string) => read(text)[0]!.redirects[0]!.body
-  expect(body("sh <<E\nrm x\nls\nE")).toBe("rm x\nls")
-  expect(body("sh <<-'E'\n\trm $x\n\tE")).toBe("rm $x")
-  // The shell puts something in its place, so this isn't what the command reads
-  for (const text of ["$x", "`x`", "$(x)", "a\\$b"]) expect([text, body(`sh <<E\n${text}\nE`)]).toEqual([text, undefined])
+// For a deny of the user everything behind such a place was hidden, and the rest of the line ran
+test("★ what can't be read ends with the next sign between commands, and the ones behind it are found", () => {
+  const found = (text: string) => { const { complete, commands } = parseShell(text); return [text, complete, commands.at(-1)?.raw] }
+  for (const text of [
+    'echo "${X:-"none"}"; c1 a', "echo ${f//\\//-} && c1 a", "echo $[1+2] | c1 a", "ls !(x)\nc1 a", "if [ $[1] ]; then c1 a; fi", "for x in ${y:-'z'}; do c1 a; done", "case $x in a) echo $[1];; b) c1 a;; esac", "x=$(echo ${a//\\//-} | tr a b); c1 a",
+    'cat <<E\n${X:-"y"}\nE\nc1 a', "cat <<E $[1]\nrm x\nE\nc1 a", "((ls); (c1 a))", "coproc ls; c1 a",
+  ]) expect(found(text)).toEqual([text, false, "c1 a"])
+  // And these are read
+  for (const text of ["((i++)); c1 a", "for ((i=0; i<3; i++)); do c1 a; done", "for ((;;)) do c1 a; done", "while (( n < 3 && $x )); do c1 a; done", "if (( \"$n\" > 0 )); then c1 a; fi", "echo $((16#ff)); c1 a", "cat <<E\na && \\\n b\nE\nc1 a"]) expect(found(text)).toEqual([text, true, "c1 a"])
+  expect(parseShell("(( $(rm y) > 0 ))").commands.map((each) => each.raw)).toEqual(["rm y", "(( $(rm y) > 0 ))"])
 })
 
 test("a shell is one under each of its names, and with its version", () => {
@@ -130,7 +131,7 @@ test("a shell is one under each of its names, and with its version", () => {
 test("what can't be read is said to be so, never guessed", () => {
   for (const text of ["echo 'open", 'echo "open', "echo `open", "echo $(open", "( ls", "if true; then ls", "ls )", "coproc ls", "cat <<E", "if true { rm y }\nthen ls; fi", "echo a >! y"]) {
     expect([text, parseShell(text).complete]).toEqual([text, false])
-    expect(scan(text)).toMatchObject({ parseOk: false, forceAsk: true, forbidAlways: true })
+    expect(scan(text)).toMatchObject({ parseOk: false, forceAsk: true })
   }
 })
 
@@ -140,5 +141,6 @@ test("a long command is read in one pass", () => {
   expect(parseShell("echo a; ".repeat(20_000)).commands).toHaveLength(20_000)
   parseShell("$(".repeat(5_000))
   parseShell("(".repeat(50_000))
+  for (const each of ["(;", "$[1];", "${a\\};", "'a;", "((;", "<<E $[1]\n"]) parseShell(each.repeat(20_000))
   expect(performance.now() - started).toBeLessThan(3_000)
 })

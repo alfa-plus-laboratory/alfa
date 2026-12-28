@@ -63,9 +63,15 @@ const NO_TEXT = "\ufffd"
 
 /** The names the shell puts in place of a pattern. undefined = too many, or some that are no text */
 export function expand(pattern: string, dir: string, limit = MANY): string[] | undefined {
-  let found = [isAbsolute(pattern) ? "/" : ""]
+  let found = [isAbsolute(pattern) ? "/" : ""], wild = false
   for (const part of pattern.split("/").filter(Boolean)) {
-    if (!/[*?[]/.test(part)) { found = found.map((front) => `${front}${part}/`); continue }
+    if (!/[*?[]/.test(part)) {
+      found = found.map((front) => `${front}${part}/`)
+      // `packages/*/package.json` with a README.md in packages
+      if (wild) found = found.filter((each) => existsSync(resolve(dir, each.slice(0, -1))))
+      continue
+    }
+    wild = true
     const matches = nameMatcher(part), hidden = /^[.[]/.test(part)
     // `**` is any number of folders for zsh and, if it is told so, for bash
     if (part === "**") found = found.flatMap((front) => [front, ...(filesBelow(resolve(dir, front))?.folders ?? []).map((path) => `${front}${relative(resolve(dir, front), path)}/`)])
@@ -87,19 +93,12 @@ export interface Below {
   links: Set<string>
 }
 
-/** Other people's files: test keys in there are nobody's secret, and there are many */
-const THIRD_PARTY = new Set([".git", "node_modules", "site-packages"])
+/** Other people's files: test keys in there are nobody's secret, and there are many. Whether a rule is about them is asked for the folder */
+export const THIRD_PARTY: ReadonlySet<string> = new Set([".git", "node_modules", "site-packages"])
 const WALK_LIMIT = 30_000
-const WALK_KEPT_MS = 5_000
-let walked: { dir: string; at: number; below: Below | undefined } | undefined
 
 /** What is below a folder; for a file the file itself. undefined = too many, or names that are no text */
 export function filesBelow(dir: string): Below | undefined {
-  if (walked?.dir !== dir || performance.now() - walked.at > WALK_KEPT_MS) walked = { dir, below: walk(dir), at: performance.now() }
-  return walked.below
-}
-
-function walk(dir: string): Below | undefined {
   if (!isFolder(dir)) return { files: existsSync(dir) ? [dir] : [], folders: [], links: new Set() }
   const below: Below = { files: [], folders: [], links: new Set() }, queue = [dir]
   let seen = 0
@@ -132,7 +131,7 @@ export function leavesOut(name: string, { options }: Pick<ReadOptions, "options"
   const types = ["t", "type"].flatMap((each) => options.get(each) ?? []).flatMap((type) => (Object.hasOwn(TYPES, type) ? TYPES[type]! : ["?"]))
   const wanted = [...["include", "g", "glob"].flatMap((each) => options.get(each) ?? []).filter((glob) => !glob.startsWith("!")), ...types]
   // With an --exclude in front of it, grep also searches what neither of the two names
-  if (wanted.length > 0 && wanted.every((glob) => /^\*\.\w+$/.test(glob)) && !options.has("exclude")) return (file) => !wanted.some((glob) => file.endsWith(glob.slice(1)))
+  if (wanted.length > 0 && wanted.every((glob) => /^\*\.\w+$/.test(glob)) && !options.has("exclude")) return (file) => !wanted.some((glob) => file.endsWith(glob.slice(1))) && !THIRD_PARTY.has(basename(file))
   if (name !== "rg" || wanted.length > 0 || options.has("hidden")) return () => false
   return (file, folder) => relative(folder, file).split("/").some((part) => part.startsWith(".")) && !broughtBack(file)
 }

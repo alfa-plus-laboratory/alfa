@@ -7,16 +7,16 @@
  * so is the whole line.
  *
  * ── fail closed ──
- * Text that can't be read to the end means, without exception: the whole command is asked
+ * Text that can't be read in full means, without exception: the whole command is asked
  * about and "always" is not offered. Better to ask once too often than to let something
  * through.
  *
  * ── Two kinds of reasons ──
- * "name" = what a command is known to do (network, sudo, install). A rule the user wrote for
- * exactly this command settles those. "structure" = how the line is built, which no rule
- * about a command's name can speak for.
+ * "name" = what a command is known to do (network, sudo, install). These are words for the
+ * card, and an approval of exactly this command settles them. "structure" = how the line is
+ * built, which nothing that was approved for a command can speak for.
  */
-import { parseShell, type Form, type Loop, type Redirect, type ShellCommand, type Word } from "./parse.ts"
+import { parseShell, type Form, type Redirect, type ShellCommand, type Word } from "./parse.ts"
 
 export interface Segment {
   /** The sub-command's raw text, used as the permission pattern */
@@ -37,18 +37,14 @@ export interface ScanResult {
   segments: Segment[]
   /** Everything the text can run, nested commands included, as long as `complete` */
   commands: ShellCommand[]
-  loops: Loop[]
-  loose: Word[]
   forms: ReadonlySet<Form>
-  /** The text was read to the end, so `commands` leaves nothing out */
+  /** Every part of the text was read, so `commands` leaves nothing out */
   complete: boolean
   /** The segments can stand for the whole line. When false, forceAsk is always true. */
   parseOk: boolean
-  /** Skip the allow check, force a prompt */
+  /** The danger isn't in a command's name but in how the line is built, so no approval of a command speaks for it */
   forceAsk: boolean
-  /** Forbid the user from choosing always (when the reduction can't be trusted) */
-  forbidAlways: boolean
-  /** Why forceAsk was triggered, for the UI to show */
+  /** What was found, for the UI to show */
   reasons: string[]
   details: Reason[]
 }
@@ -164,7 +160,7 @@ export function plainCommand(command: ShellCommand): ShellCommand {
 }
 
 export function scan(command: string): ScanResult {
-  const { commands, loops, loose, forms, complete, stop } = parseShell(command)
+  const { commands, forms, complete, stop } = parseShell(command)
   const details: Reason[] = []
   const structure = (text: string) => details.push({ kind: "structure", text })
   const whole = "could not split into sub-commands, authorising the whole line as written"
@@ -182,34 +178,21 @@ export function scan(command: string): ScanResult {
   if (forms.has("function")) structure("defines a function")
   // `for PATH in .; do npm test; done` is no `npm test`
   if (forms.has("control") || forms.has("group")) structure("contains a loop, a condition or a group")
-  const redirects = commands.some((each) => each.redirects.some((one) => !harmlessRedirect(one)))
-  if (redirects) structure("redirects a file (< / > / >>)")
+  if (commands.some((each) => each.redirects.some((one) => !harmlessRedirect(one)))) structure("redirects a file (< / > / >>)")
   // ★ Pipes do **not** force a prompt. Every segment goes through the same rules as a command
   //   of its own, so a pipe grants nothing more; while it was on this list, `rg foo | head`
   //   asked every time and the model stopped filtering its output.
-
-  let indirect = false
-  for (const each of commands) {
-    const named = nameReasons(each)
-    details.push(...named.reasons)
-    indirect ||= named.indirect
-  }
+  for (const each of commands) details.push(...nameReasons(each))
 
   const parseOk = complete && !forms.has("heredoc") && !forms.has("process-substitution")
   const top = commands.filter((each) => !each.nested && (each.words.length > 0 || each.assignments.length > 0 || each.redirects.length > 0))
   return {
     segments: top.map((each) => ({ raw: each.raw, tokens: [...each.assignments, ...each.words].map((word) => word.text) })),
     commands,
-    loops,
-    loose,
     forms,
     complete,
     parseOk,
-    forceAsk: !parseOk || details.length > 0,
-    // When the split can't be trusted, neither can the always pattern reduced from it. And
-    // "sudo *" would stand for every command there is
-    forbidAlways: !parseOk || redirects || indirect ||
-      (["substitution", "arithmetic", "ansi-quote", "function", "control", "group"] as const).some((form) => forms.has(form)),
+    forceAsk: !parseOk || details.some((one) => one.kind === "structure"),
     reasons: [...new Set(details.map((one) => one.text))],
     details,
   }
@@ -227,30 +210,25 @@ export function isPlain(word: Word): boolean {
   return word.literal && !word.glob && word.tilde === undefined
 }
 
-function nameReasons(command: ShellCommand): { reasons: Reason[]; indirect: boolean } {
+function nameReasons(command: ShellCommand): Reason[] {
   const reasons: Reason[] = []
   const [name, ...rest] = plainCommand(command).words
-  if (!name) return { reasons, indirect: false }
+  if (!name) return reasons
   const because = (text: string) => reasons.push({ kind: "name", text, command })
-  if (!isPlain(name)) {
-    // Not "name": there is no name a rule could be about
-    reasons.push({ kind: "structure", text: `the command's name is only known when it runs: ${name.raw}` })
-    return { reasons, indirect: true }
-  }
+  // Not "name": there is no name a rule could be about
+  if (!isPlain(name)) return [{ kind: "structure", text: `the command's name is only known when it runs: ${name.raw}` }]
   const first = name.text
   /** A file of the project, named as it can only be named */
   const own = (word: Word | undefined) => word !== undefined && isPlain(word) && /^[\w.]/.test(word.text) && !word.text.split("/").includes("..")
   if (first.includes("/")) {
-    const indirect = isShell(baseName(first)) || INDIRECT_EXEC.has(baseName(first))
     // `./gradlew test`, `.venv/bin/pytest`
-    if (indirect || !own(name)) because(`invoked by path rather than by name: ${first}`)
-    return { reasons, indirect }
+    if (isShell(baseName(first)) || INDIRECT_EXEC.has(baseName(first)) || !own(name)) because(`invoked by path rather than by name: ${first}`)
+    return reasons
   }
   // `bash scripts/test.sh` is what `./scripts/test.sh` is
-  if (isShell(first) && own(rest[0])) return { reasons, indirect: false }
+  if (isShell(first) && own(rest[0])) return reasons
   // Every other command of a Python project begins with it
-  if ((first === "source" || first === ".") && rest.length === 1 && isPlain(rest[0]!) && /^[\w./-]*\/bin\/activate$/.test(rest[0]!.text)) return { reasons, indirect: false }
-  const indirect = INDIRECT_EXEC.has(first) || isShell(first)
+  if ((first === "source" || first === ".") && rest.length === 1 && isPlain(rest[0]!) && /^[\w./-]*\/bin\/activate$/.test(rest[0]!.text)) return reasons
   if (INDIRECT_EXEC.has(first)) because(`elevates privileges or runs something indirectly: ${first}`)
   if (isShell(first)) because(`invokes a shell directly: ${first}`)
   if (NETWORK.has(first)) because(`reaches the network: ${first}`)
@@ -264,7 +242,7 @@ function nameReasons(command: ShellCommand): { reasons: Reason[]; indirect: bool
       because(`package manager write (install scripts can run arbitrary code): ${first} ${tokens[0]}`)
     }
   }
-  return { reasons, indirect }
+  return reasons
 }
 
 function execFlag(name: string, token: string): string | undefined {

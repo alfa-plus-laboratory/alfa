@@ -25,13 +25,14 @@ import { statSync } from "node:fs"
 import { relative, resolve } from "node:path"
 import { resolveShell } from "../env/shell.ts"
 import { looksSecret } from "../env/whitelist.ts"
-import { readShell } from "../permission/shell.ts"
+import { readShell, type ShellView } from "../permission/shell.ts"
 import { uiText } from "../i18n/index.ts"
 import { streamDecoder } from "../util/decode.ts"
 import { adopt, start as startBackgroundJob, type StartInput } from "./bash/jobs.ts"
 import { groupAlive, killGroup, type KillOutcome } from "./bash/kill.ts"
 import { cleanOutput, OutputCollector } from "./bash/output.ts"
 import { describePipe, parsePipeStatus, STATUS_FD, withPipeStatus } from "./bash/pipe.ts"
+import { scan } from "./bash/scan.ts"
 import { callHint, isDeclared } from "./hint.ts"
 import { limitsOf } from "./present.ts"
 import type { ToolContext, ToolDef, ToolResult, ToolSetup } from "./types.ts"
@@ -193,7 +194,9 @@ export const BashTool: ToolDef<Args> = {
     if (!statSync(workdir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Nothing ran: there is no folder ${args.workdir ?? workdir}. ${args.workdir ? "Look for the right one with glob, or leave workdir out to run in the workspace." : "The workspace is gone, so tell the user."}`)
 
     // ── 1. Split ──
-    const read = readShell(args.command, workdir, ctx.root, { posix, mayRead: ctx.mayRead }), scanned = read.scan
+    const scanned = scan(args.command)
+    let read: ShellView | undefined
+    const view = () => (read = readShell(args.command, workdir, ctx.root, { posix, mayRead: ctx.mayRead }))
 
     // ── 2. Authorize: one pattern per subcommand ──
     // When the parse can't be trusted (fail closed), fall back to the whole raw text and
@@ -204,20 +207,14 @@ export const BashTool: ToolDef<Args> = {
     await ctx.ask({
       permission: "bash",
       patterns,
-      shell: read,
-      // ★ Under a non-POSIX shell (PowerShell / cmd) the splitter can't be trusted: it
-      //   splits a PowerShell command by POSIX rules, so what gets authorized may be
-      //   **a different command**. So in that case always ask on the spot, and never
-      //   allow saving it as a rule — an allow rule saved from a wrong parse would from
-      //   then on allow, every time, something it never actually understood
-      forbidAlways: scanned.forbidAlways || !posix,
-      // When scan sees a risk, ask no matter how the rules are written
-      force: scanned.forceAsk || !posix,
+      shell: view,
       metadata: {
         command: args.command,
         segments: patterns,
         reasons: scanned.reasons,
         parseOk: scanned.parseOk,
+        // ★ Under PowerShell or cmd the splitter can't be trusted: what it splits by POSIX
+        //   rules may be **a different command**. The gate asks each time then and stores nothing
         shellPosix: posix,
         /**
          * Absolute path. The gate resolves the files a command names against it
@@ -239,7 +236,7 @@ export const BashTool: ToolDef<Args> = {
     // ── 3. Execute ──
     const timeout = timeoutMs(args.timeout)
     const cwd = workdir
-    const { shell, dropped } = shellFor({ cwd, root: ctx.root, harmless: read.harmless !== undefined }, ctx.access)
+    const { shell, dropped } = shellFor({ cwd, root: ctx.root, harmless: (read ?? view()).harmless !== undefined }, ctx.access)
 
     // Background: authorization went down **the same** path above (same rule table, same
     // prompt); here we just hand the process over to the job table instead of standing

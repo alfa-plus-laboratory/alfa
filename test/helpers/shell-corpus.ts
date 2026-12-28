@@ -20,7 +20,7 @@ export function random(seed: number): () => number {
 }
 
 const SOUP = [
-  "'", '"', "`", "\\", "#", " ", " ", "\n", "\t", ";", ";", "&", "&&", "||", "|", "|&", "$", "$'", '$"', "$(", "$((", "))", ")", "(", "<(", ">(",
+  "'", '"', "`", "\\", "#", " ", " ", "\n", "\t", ";", ";", "&", "&&", "||", "|", "|&", "$", "$'", '$"', "$(", "$((", "((", "for ((", "))", ")", "(", "<(", ">(",
   "{", "}", "{ ", " }", "${x}", "${x:-", "${", "$x", "$[", "]", "[", "[[ ", " ]]", "=~", "=", "a=", "a[", "]=1", "a=(", "*", "?", "~", "!", "! ",
   "<", ">", ">>", "2>&1", "&>", "<<", "<<-", "<<<", "<<E\n", "<<'E'\n", "\nE\n", "E", "<<\\E\n", "\\\n", "\\'", '\\"', "\\`", "\\$", "\\c",
   " if ", " then ", " else ", " elif ", " fi", " while ", " until ", " do ", " done", " for x in ", " case ", " in ", " esac", ";;", "a) ", "function f ", "f() ", "time ", "coproc ",
@@ -76,13 +76,15 @@ function script(next: () => number, depth = 0): string {
     () => `if ${list()}\nthen ${list()}\n${chance(0.4) ? `else ${list()}\n` : ""}fi${chance(0.2) ? ` ${redirect()}` : ""}`,
     () => `for x in ${word()} b; do ${list()}\ndone`,
     () => `while f1; do ${list()}\ndone`,
+    () => `((${pick(next, ["x = 1", " $x > 0 && 1 ", "16#ff | 1", "(1+2)*3", '"2" - 2', "x[$(c8)]=1", "`c8`"])}))`,
+    () => `for ((i=0; i<${pick(next, ["1", "(2)", "$(c8; f1)1"])}; i++)); do ${list()}\ndone`,
     () => `case ${word()} in a) ${list()}\n;; (b|*) ${list()}\n;; esac`,
     () => `! ${simple()}`,
     () => `time ${simple()}`,
     () => `f() { ${list()}\n}`,
     () => `function g { ${list()}\n}`,
     () => `[[ ${word().replace(/[\n]/g, "")} == a && -n b ]]`,
-    () => `c6 <<E\n${pick(next, ["body", "it's", "$(rm h)", "`rm h`", "\\$(rm h)", "# x", '"'])}\nE\n`,
+    () => `c6 <<E\n${pick(next, ["body", "it's", "$(rm h)", "`rm h`", "\\$(rm h)", "# x", '"', "a \\\n b", "\\\\", "a\\\nE\nb"])}\nE\n`,
     () => `c6 <<'E' && ${simple().replaceAll("\n", " ")}\n${pick(next, ["body", "it's", "$(rm h)", "`rm h`", '"'])}\nE\n`,
     () => `c7 <(${list()})`,
   ])()

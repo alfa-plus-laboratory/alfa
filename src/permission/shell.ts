@@ -49,6 +49,8 @@ export interface ShellView {
   harmless: Harmless | undefined
   /** If not: why, for the model */
   why?: string
+  /** The reasons among them that are about a file */
+  about: string[]
   /** Files outside the workspace whose contents a harmless line shows; system files left out */
   outside: string[]
   /** Secret files a search through a folder would come across */
@@ -59,15 +61,10 @@ const views = new WeakMap<AskInput, { root: string; view: ShellView | undefined 
 
 /** Read once per request; undefined when it carries no command */
 export function shellView(input: AskInput, root: string, mayRead?: MayRead): ShellView | undefined {
-  // The tool runs the line by the same reading that it was let through with
-  if (input.shell) return input.shell
   let known = views.get(input)
   if (known?.root !== root) {
-    const metadata = input.metadata ?? {}
-    // The project check passes its command as the only pattern, without metadata.command
-    const text = typeof metadata["command"] === "string" ? metadata["command"] : input.patterns.length === 1 ? input.patterns[0] : undefined
-    const workdir = typeof metadata["workdir"] === "string" ? metadata["workdir"] : root
-    known = { root, view: text?.trim() ? readShell(text, workdir, root, { posix: metadata["shellPosix"] !== false, mayRead }) : undefined }
+    const { command, workdir, shellPosix } = input.metadata ?? {}
+    known = { root, view: input.shell?.() ?? (typeof command === "string" && command.trim() ? readShell(command, typeof workdir === "string" ? workdir : root, root, { posix: shellPosix !== false, mayRead }) : undefined) }
     views.set(input, known)
   }
   return known.view
@@ -84,7 +81,7 @@ export function readShell(text: string, workdir: string, root: string, { posix =
   if (agreed) commands.forEach((each, at) => { each.harmless = judged.commands[at] })
   return {
     text, posix, scan: line, commands, harmless: agreed ? judged.line : undefined,
-    ...(judged.why ? { why: judged.why } : {}), outside: judged.outside, secrets: judged.secrets,
+    ...(judged.why ? { why: judged.why } : {}), about: judged.about, outside: judged.outside, secrets: judged.secrets,
   }
 }
 
