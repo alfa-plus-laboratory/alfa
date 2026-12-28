@@ -87,7 +87,7 @@ export const LOOKING: Record<string, Known> = {
   date: { operands: "text", flags: "uR", long: "utc iso-8601?" },
 }
 
-const DIFF = "stat? numstat shortstat dirstat? summary name-only name-status patch no-patch color? no-color word-diff? minimal patience histogram ignore-space-at-eol ignore-space-change ignore-all-space ignore-blank-lines function-context unified? find-renames? no-renames diff-filter= abbrev? exit-code quiet check relative? no-ext-diff no-textconv compact-summary cached staged merge-base"
+const DIFF = "stat? numstat shortstat dirstat? summary name-only name-status patch no-patch color? no-color word-diff? minimal patience histogram ignore-space-at-eol ignore-space-change ignore-all-space ignore-blank-lines function-context unified? find-renames? no-renames diff-filter= abbrev? quiet check relative? no-ext-diff no-textconv compact-summary cached staged merge-base"
 const LOG = `${DIFF} oneline graph decorate? no-decorate all branches? tags? remotes? author= committer= grep= since= after= until= before= max-count= skip= merges no-merges first-parent date= pretty? format? abbrev-commit follow topo-order reverse left-right cherry-pick`
 const DIFF_FLAGS = "psuRrtwWzbM", LOG_FLAGS = `${DIFF_FLAGS}im`, DIFF_ATTACHED = /^-(?:M\d+%?|U\d+)$/
 

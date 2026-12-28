@@ -246,8 +246,8 @@ class Judge {
    */
   private installed(name: string): string | undefined {
     for (const each of (process.env["PATH"] ?? "").split(delimiter)) for (const own of process.platform === "win32" ? [name, `${name}.exe`] : [name]) {
-      const dir = canonicalPath(resolve(this.dir, each)), file = join(dir, own), there = existsSync(file)
-      if (within(dir, this.home) ? there || this.changed.some((path) => within(path, dir)) : within(canonicalPath(file), this.home)) no(`${name} may be a file of this project`)
+      const dir = canonicalPath(resolve(this.dir, each)), file = join(dir, own), there = isThere(file)
+      if (within(dir, this.home) ? there || this.changed.some((path) => within(path, dir)) : there && within(canonicalPath(file), this.home)) no(`${name} may be a file of this project`)
       if (there && mayRun(file)) return file
     }
     return undefined
@@ -358,7 +358,7 @@ class Judge {
     if (words.some((word) => word.glob && !operands.includes(word))) no("a wildcard stands where no file is expected")
     for (const word of operands) this.names(word)
     // It no longer looks into files that only have a new time, see SWITCHED_OFF in env/git.ts
-    if (sub === "diff" && ["name-only", "name-status", "quiet", "exit-code"].some((each) => read.options.has(each)) && !["cached", "staged"].some((each) => read.options.has(each)) && !operands.some(({ text }) => text.includes(".."))) {
+    if (sub === "diff" && ["name-only", "name-status", "quiet"].some((each) => read.options.has(each)) && !["cached", "staged"].some((each) => read.options.has(each)) && !operands.some(({ text }) => text.includes(".."))) {
       no("this git diff would also name files that only have a new time. `git status --short` and `git diff --stat` tell what has changed")
     }
     if (known.operands === "files") for (const { text } of operands) {
@@ -414,6 +414,11 @@ class Judge {
     if (isSecretPath(path, this.root, real)) no(`${relative(this.home, real)} may hold a secret`)
     this.changed.push(real)
   }
+}
+
+/** Also a link that leads to nothing yet */
+function isThere(path: string): boolean {
+  try { return lstatSync(path, { throwIfNoEntry: false }) !== undefined } catch { return false }
 }
 
 function mayRun(file: string): boolean {
