@@ -1,6 +1,6 @@
 /** The permission modes and rules as a host uses them */
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { StubReply } from "./helpers/cli.ts"
 import { allow, asks, blocks, deny, drive, hostOp, lastText, opened, scripted, type Wire } from "./helpers/driver.ts"
@@ -82,5 +82,22 @@ test("★ a \"default\" from before 0.20 is announced to scripts and hosts too, 
   d.user("hello")
   await d.result()
   expect((await opened(d))["permissionMode"]).toBe("acceptEdits")
+  expect((await d.end()).stderr).toMatch(line)
+})
+
+test("★ rules in a config.json of the project don't apply, and the start says so", async () => {
+  const { bench } = scripted(() => ({ text: "hi" })), line = /The permissions in \S+\.alfa\/config\.json don't apply\. alfa reads them from \S+config\.json only\./
+  mkdirSync(join(bench.root, ".alfa"))
+  const write = (text: string) => writeFileSync(join(bench.root, ".alfa/config.json"), text)
+  write('{"model":"x"}')
+  expect((await bench.run(["-p", "hello"])).stderr).not.toMatch(line)
+  // Also one that isn't JSON: whoever wrote it meant it
+  for (const text of ['{"permissions":{"deny":["Read(.env)"]}}', '{\n  // mine\n  "permissions" : {"deny":["Read(.env)"],}\n}']) {
+    write(text)
+    expect((await bench.run(["-p", "hello"])).stderr).toMatch(line)
+  }
+  const d = drive(bench)
+  d.user("hello")
+  await d.result()
   expect((await d.end()).stderr).toMatch(line)
 })

@@ -757,6 +757,16 @@ export function hasOldDefault(path = configPath()): boolean {
 }
 
 /**
+ * A config.json of the project with rules in it. alfa has none (see mcp/config.ts), so they
+ * don't apply. ★ Somebody who denied `.env` in there would find that out from the damage
+ */
+export function ignoredRules(folders: readonly string[]): string | undefined {
+  return folders.map((folder) => join(folder, ".alfa", "config.json")).find((path) => {
+    try { return path !== configPath() && /"permissions?"\s*:/.test(readFileSync(path, "utf8")) } catch { return false }
+  })
+}
+
+/**
  * Once after such an update, as the program starts: from here on `"default"` in this file is
  * the one of today. Changes nothing else in it.
  * @returns whether the saved mode has another name now

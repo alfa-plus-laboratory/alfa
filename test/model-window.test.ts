@@ -145,7 +145,11 @@ describe("what a person at a terminal sees of it", () => {
     try {
       mkdirSync(dirname(auth), { recursive: true })
       writeFileSync(auth, "{}", { mode: 0o644 })
+      mkdirSync(join(space.root, ".alfa"))
+      writeFileSync(join(space.root, ".alfa/config.json"), '{"permissions":{"deny":["Read(.env)"]}}')
       const seen = below(await screen(space))
+      // Rules that don't apply are worth a line, or nobody finds out before it matters
+      expect(seen).toContain("The permissions in")
       expect(seen).toContain("not the configured 131072. Using 32768.")
       expect(seen).toContain("is readable by other users")
     } finally { space.remove() }

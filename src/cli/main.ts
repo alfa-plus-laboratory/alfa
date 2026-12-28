@@ -20,7 +20,7 @@
  */
 import { resolve } from "node:path"
 import { loadAuth } from "../config/auth.ts"
-import { configPath, hasOldDefault, InvalidProviderTypeError, loadConfig, type Config } from "../config/config.ts"
+import { configPath, hasOldDefault, ignoredRules, InvalidProviderTypeError, loadConfig, type Config } from "../config/config.ts"
 import { hangupIgnored } from "../env/hangup.ts"
 import { programName } from "../env/program.ts"
 import { findWorkspaceRoot } from "../fs/workspace.ts"
@@ -131,6 +131,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   setTheme(config.appearance?.theme ?? "terminal")
   // A terminal session says it in its banner
   if ((driven || oneShot) && !startMode && hasOldDefault()) process.stderr.write(`${t.oldDefault(configPath())}\n`)
+  const ignored = driven || oneShot ? ignoredRules([root, cwd]) : undefined
+  if (ignored) process.stderr.write(`${t.ignoredRules(ignored, configPath())}\n`)
 
   if (lines && flags["endpoint-stdin"] === true) {
     try {

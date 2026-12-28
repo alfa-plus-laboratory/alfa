@@ -54,6 +54,7 @@ export const en = {
   bypassBanner: "bypass — every operation runs without a question or a check · /permission",
   bypassOnce: "This session only. /settings → Permissions can start with it every time.",
   modeRenewed: '"default" asks before edits now. Switched to acceptEdits, as it was · /permission',
+  ignoredRules: (path: string, own: string) => `The permissions in ${path} don't apply. alfa reads them from ${own} only.`,
   oldDefault: (path: string) => `"permission": "default" in ${path} is read as acceptEdits, its meaning before 0.20. To be asked before every edit, add "permissionModes": 2.`,
   ownRulesTitle: (n: number) => (n === 1 ? "1 rule of your own, in every mode" : `${n} rules of your own, in every mode`),
   modeAutoHint: "works on its own; reads and workspace edits run, everything else is risk-checked first",
