@@ -106,6 +106,23 @@ test("★ what a compaction has to say again: the notes it folds were the only p
   expect(host.standingLines().join("\n")).not.toMatch(/PROJECT RULE|agentflow/i)
 })
 
+test("★ a folder that is no longer trusted has nothing left in the system prompt", async () => {
+  await Bun.write(`${bench.root}/AGENTS.md`, "PROJECT RULE ONE")
+  const host = await open({ trust: "trusted" })
+  const system = (at: number) => JSON.stringify(server.requests[at].messages[0])
+  await host.runTurn({ text: "one" })
+  expect(system(0)).toContain("PROJECT RULE ONE")
+  host.trust.set("untrusted")
+  await host.runTurn({ text: "two" })
+  expect(JSON.stringify(server.requests[1].messages)).not.toContain("PROJECT RULE ONE")
+  expect(notes(server.requests[1]).at(-1)).toContain("The user no longer trusts this folder")
+  // Trusted again, they come as a note: the prompt in front stays as it is now
+  host.trust.set("trusted")
+  await host.runTurn({ text: "three" })
+  expect(system(2)).toBe(system(1))
+  expect(notes(server.requests[2]).at(-1)).toContain("PROJECT RULE ONE")
+})
+
 test("★ a switch during a turn is told after the tool call, not behind the final answer", async () => {
   let host!: HostSession
   reply = async (_body, index) => {

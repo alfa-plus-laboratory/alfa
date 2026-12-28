@@ -527,11 +527,16 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       system: systemFor("main", model, toolset), external: new Set(externalIDs()), told: new Map(),
     }
   }
+  /**
+   * Whether the next request can begin like the last one. A folder the user stopped trusting
+   * is worth a new prompt: a note behind them doesn't take its instructions back.
+   */
+  const holds = (): boolean => sent?.key === assemblyKey() && !(sent.trusted && !mayInstruct(trust))
   /** What the next request would carry. Before the first one of a session nothing is fixed yet */
-  const preview = (): Assembly => (sent?.key === assemblyKey() ? sent : assemble())
+  const preview = (): Assembly => (holds() ? sent! : assemble())
   /** The same for a request that is about to go out */
   const settled = (): Assembly => {
-    if (sent?.key !== assemblyKey()) {
+    if (!holds() || !sent) {
       sent = assemble()
       if (told?.session === session.id) told.flow = sent.flow
     }
@@ -1027,7 +1032,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    */
   const introduceProject = (reviewed: boolean): void => {
     if (sent?.key !== assemblyKey() || !store.hasUserMessage(session.id)) return
-    if (loadedIn === session.id) {
+    if (loadedIn === session.id && (sent.trusted || sent.told.has("project"))) {
       if (told?.facts.has("trust")) notifyTrustOutcome(note("The user trusts this folder again. Its instructions, skills and notes hold from here."), session.id)
       return
     }
