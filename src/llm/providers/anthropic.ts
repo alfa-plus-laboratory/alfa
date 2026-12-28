@@ -183,6 +183,7 @@ export function anthropicProvider(
     apiKey?: string
     baseURL?: string
     noKey?: boolean
+    keyEnv?: string
   keyHeader?: string
   id?: string
     /** Candidate models + their windows. See ProviderConfig.models in config.ts */
@@ -205,7 +206,7 @@ export function anthropicProvider(
     label: "Anthropic",
     missingCredentials() {
       if (apiKey || options.noKey) return undefined
-      return "set ANTHROPIC_API_KEY, or configure a provider with an explicit key"
+      return options.keyEnv ?? "ANTHROPIC_API_KEY"
     },
     /**
      * ★ That table describes **real Anthropic**, so it only serves as the candidate list
@@ -322,6 +323,7 @@ export function anthropicProvider(
           // stays in the cache. The older ones only take that of the tool loop
           ...(own.thinking !== "budget" ? { keepReasoning: "all" as const } : {}),
           ...(own.bound ? { thinkingBound: true as const } : {}),
+          thinksUnasked: generation.thinking === "always",
           promptTemplate: official || CLAUDE_NAME.test(modelID) ? "anthropic" : "default",
           // ★ This field describes the convention **as it reaches us**, not the raw
           //   Anthropic API's.

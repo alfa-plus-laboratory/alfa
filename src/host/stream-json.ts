@@ -120,13 +120,13 @@ export const syntheticText = (parts: readonly Part[]): string =>
 
 export const compactPart = (parts: readonly Part[]): CompactPart | undefined => parts.find((part) => part.type === "compact")
 
-/** A finished subagent's report. The name is the job's, and the report is what follows it */
-export function reportOf(text: string): { job: string; report: string } | undefined {
-  const match = /Subagent "([^"]+)" has finished\.[^\n]*\n\n([\s\S]*)$/.exec(text)
-  if (!match) return undefined
-  // The last paragraph is about what to do next, not part of the report
-  const body = match[2]!.replace(/\n*<\/alfa-note>\s*$/, ""), end = body.lastIndexOf("\n\n")
-  return { job: match[1]!, report: end > 0 ? body.slice(0, end) : body }
+/** A finished subagent's report */
+export function reportOf(parts: readonly Part[]): NonNullable<TextPart["report"]> | undefined {
+  const stored = parts.find((part): part is TextPart => part.type === "text" && part.report !== undefined)?.report
+  if (stored) return stored
+  // From before 0.20 it stands between the two paragraphs written around it
+  const old = /Automated message, not from the user\. Subagent "([^"]+)" has finished\.[^\n]*\n\n([\s\S]*)\n\n/.exec(syntheticText(parts))
+  return old ? { job: old[1]!, text: old[2]! } : undefined
 }
 
 /** The form in which hosts find a report. The indentation keeps it from closing the tag */
@@ -143,7 +143,11 @@ const KINDS = [
 ] as const
 export type ErrorKind = (typeof KINDS)[number]
 
-/** @param error.kind what the layer that saw the failure says it was; the text is the second choice */
+/**
+ * @param error.kind what the layer that saw the failure says it was. What a server wrote can
+ *   say more, and is all there is in a transcript from before kinds were stored. Never read
+ *   alfa's own sentences here: they are translated, and they change
+ */
 export function errorKind(error: { name?: string; message: string; statusCode?: unknown; kind?: string }): ErrorKind {
   const { message } = error
   const known = (KINDS as readonly string[]).includes(error.kind ?? "") ? error.kind as ErrorKind : undefined
@@ -152,17 +156,17 @@ export function errorKind(error: { name?: string; message: string; statusCode?: 
   const status = typeof error.statusCode === "number" ? error.statusCode : Number(/\b(?:HTTP|status(?: code)?|error)[ :]*([45]\d\d)\b/i.exec(message)?.[1] ?? 0)
   const says = (pattern: RegExp) => pattern.test(message)
   if (error.name === "ContextOverflowError" || says(/context (?:length|window|size)|maximum context|exceeds? the (?:available )?context|too many tokens|prompt is too long/i)) return "context_overflow"
-  if (says(/loading (?:the )?model|model is (?:still |currently )?loading|正在加载模型|仍在加载模型|モデルを読み込/i)) return "model_loading"
+  if (says(/loading (?:the )?model|model is (?:still |currently )?loading/i)) return "model_loading"
   if (says(/insufficient (?:quota|balance|credit|funds)|billing|payment required|exceeded your current quota/i) || status === 402) return "billing_error"
   if (status === 401 || status === 403 || error.name === "NoCredentialsError" || says(/unauthori[sz]ed|invalid (?:api|x-api|authentication)[ -]?key|authentication|incorrect api key|no credentials/i)) return "authentication_failed"
   if (error.name === "UnknownModelError" || says(/model\b.{0,120}\b(?:not (?:found|exist|available|supported)|does not exist|unknown)|(?:no such|unknown|invalid) model/i)) return "model_not_found"
   if (status === 429 || says(/rate[ _-]?limit|too many requests/i)) return "rate_limit"
-  if (error.name === "EndpointUnreachableError" || says(/nothing answers at|can't be reached|没有响应|无法连接|応答がありません|接続できません/i)) return "endpoint_unreachable"
+  if (error.name === "EndpointUnreachableError") return "endpoint_unreachable"
   if (says(/ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|EAI_AGAIN|ConnectionRefused|unable to connect|cannot connect|fetch failed|connection (?:refused|closed|error)|socket|certificate|getaddrinfo|typo in the url/i)) return "endpoint_unreachable"
   if (status === 529 || status === 503 || says(/overloaded|service unavailable/i)) return "overloaded"
   if (status >= 500 || says(/internal server error|bad gateway/i)) return "server_error"
   if (status >= 400 || says(/invalid request|bad request/i)) return "invalid_request"
-  return known ?? "unknown"
+  return known ?? (error.kind === "timeout" ? "server_error" : "unknown")
 }
 
 export function errorLine(uuid: string, kind: ErrorKind, text: string, time: number): Line {
@@ -204,8 +208,8 @@ function userLines(info: UserMessage, parts: readonly Part[], { naming }: Messag
   const typed = typedContent(parts)
   if (typed) lines.push(userLine(info, typed))
   else if (!compact) {
-    const text = syntheticText(parts), done = reportOf(text)
-    lines.push({ ...userLine(info, done ? handBack(naming.taskID?.(done.job) ?? done.job, done.report) : text), isMeta: true })
+    const done = reportOf(parts)
+    lines.push({ ...userLine(info, done ? handBack(naming.taskID?.(done.job) ?? done.job, done.text) : syntheticText(parts)), isMeta: true })
   }
   return lines
 }

@@ -140,7 +140,7 @@ export interface ModelConfig {
    * images, and a wrong **no** fails silently: the image is replaced by a note and the
    * model answers "I can't see it" about a picture it could have read. A wrong yes at
    * least fails loudly, and the failed turn says which switch to flip (see runTurn in
-   * cli/main.ts). With false the image is kept but sent as a one-line note (see
+   * host/session.ts). With false the image is kept but sent as a one-line note (see
    * toModelMessages in llm/to-model-messages.ts), so flipping it later loses nothing.
    */
   images?: boolean
@@ -256,7 +256,7 @@ export interface Config {
   folders?: Record<string, FolderConfig>
   language?: LanguageConfig
   /**
-   * Is extended thinking on (`/think`). Off by default.
+   * Is extended thinking on (`/think`). Absent = nothing is sent, and the model decides.
    *
    * It is persisted because it **isn't a one-off choice**: someone who wants to see how
    * the model thinks wants to see it every turn, and `--thinking` is a switch you'd have
@@ -265,9 +265,8 @@ export interface Config {
   thinking?: boolean
   /**
    * How hard the model thinks (`/effort`). Absent = send nothing, each provider's default
-   * applies. Kept apart from `thinking` because the two answer different questions —
-   * "do I get to see it think" vs "how much should it think" — and on Responses and
-   * Chat Completions only the second one reaches the model at all.
+   * applies. It holds only while `thinking` isn't false: a level kept from before thinking
+   * was turned off comes back when it is turned on again.
    */
   effort?: ReasoningEffort
   /**
@@ -315,7 +314,7 @@ export interface Config {
   agentflow?: number | false
   /**
    * The permission mode used last time (`/permission`, shift-tab). With nothing saved,
-   * startup picks auto (see cli/main.ts).
+   * startup picks auto (see host/session.ts).
    *
    * ★ This key was once **deliberately not saved**: it is a security boundary, and "the
    *   auto I turned on last week is still on this week" is exactly invisible automation.
@@ -814,9 +813,10 @@ export function rememberAutoOutsideReads(path = configPath()): void {
   })
 }
 
-export function rememberThinking(value: boolean, path = configPath()): void {
+export function rememberThinking(value: boolean | undefined, path = configPath()): void {
   update(path, (config) => {
-    config.thinking = value
+    if (value === undefined) delete config.thinking
+    else config.thinking = value
   })
 }
 

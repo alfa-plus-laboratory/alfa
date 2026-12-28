@@ -6,6 +6,7 @@
  */
 import { renderCacheOverview } from "./debugger.ts"
 import { redact } from "../util/redact.ts"
+import { commands } from "./commands.ts"
 import { type Choice } from "./form.ts"
 import { bwrapBlocked, sandboxBackend, sandboxStatus } from "../security/sandbox.ts"
 import { sandboxMessage } from "./sandbox-message.ts"
@@ -43,13 +44,13 @@ import { killAll as killAllJobs } from "../tool/bash/jobs.ts"
 import { type ApprovalDraft } from "./confirm.ts"
 import { renderContextReport, renderCacheMetrics } from "./context.ts"
 import { LiveRegion } from "./live.ts"
-import { compact as compactNumber } from "../util/format.ts"
+import { compact as compactNumber, windowSize } from "../util/format.ts"
 import { Renderer, toolDetails } from "./render.ts"
 import { replay } from "./replay.ts"
 import { rewindCommand } from "./rewind.ts"
 import { relativeTime } from "./sessions.ts"
 import { Activity } from "./activity.ts"
-import { displayWidth, padToWidth } from "./width.ts"
+import { displayWidth, padToWidth, wrapHanging } from "./width.ts"
 import { terminalText } from "./terminal-text.ts"
 import { theme } from "./theme.ts"
 
@@ -146,11 +147,11 @@ export type SlashOutcome = boolean | string | Pick<TurnInput, "text" | "context"
  * Running other slash commands mid-turn pulls the ground out from under it: `/clear`
  * swaps the session, `/compact` folds history, `/resume` switches to another session —
  * while the running turn rereads history from the store on every step. So they still
- * queue (see submitWhileBusy).
+ * queue (see onSubmitBusy in cli/main.ts).
  *
- * ★ But these **only change a let**, and every one of those lets is read live: the system
- *   prompt is rebuilt every step, the permission mode is asked on every call, the
- *   interface language only affects the next frame (`/view` only replies). The only
+ * ★ But these **only change a let**, and every one of those lets is read live: the
+ *   permission mode is asked on every call, the interface language only affects the next
+ *   frame, and what the model has to know goes to it as a note before its next step. The only
  *   consequence of queueing them is "I flipped the switch, and it won't listen until
  *   it's done with this" — and `/agentflow` is exactly the one users want to press while
  *   **watching it grind away on its own**.
@@ -162,7 +163,7 @@ export type SlashOutcome = boolean | string | Pick<TurnInput, "text" | "context"
  *   (see input.model in runner.start), and swapping it midway would have the rest of the
  *   turn's steps carry on with thinking blocks half of which belong to another provider.
  */
-const LIVE_COMMANDS = ["/ssh", "/jobs", "/agents", "/access", "/detail",  "/agentflow", "/think", "/effort", "/permission", "/view", "/language"]
+const LIVE_COMMANDS = ["/ssh", "/jobs", "/agents", "/access", "/detail",  "/agentflow", "/think", "/effort", "/permission", "/language"]
 
 export function isLiveCommand(text: string): boolean {
   const name = text.trim().split(/\s+/)[0] ?? ""
@@ -206,11 +207,9 @@ export async function slashCommand(
       } else if (name === "/agents" && id && action === "suspend") {
         deps.reply(await deps.suspendAgent(id))
       } else if (id) deps.reply(await deps.jobOutput(id, action === "kill"))
-      else deps.reply((name === "/agents" ? deps.agents() : deps.jobs()).map(j => `${j.id} · ${j.status}${j.setup?.model ? ` · ${j.setup.model}` : ""} · ${j.command}`).join("\n") || uiText(
-        "No background tasks. Use /jobs <id> or /agents <id> for output; append kill to stop.",
-        "暂无后台任务。使用 /jobs <id> 或 /agents <id> 查看输出；末尾加 kill 可停止。",
-        "バックグラウンドタスクはありません。出力は /jobs <id> または /agents <id>、停止は末尾に kill を付けます。",
-      ))
+      else deps.reply((name === "/agents" ? deps.agents() : deps.jobs()).map(j => `${j.id} · ${statusName(j.status)}${j.setup?.model ? ` · ${j.setup.model}` : ""} · ${j.command}`).join("\n") || (name === "/agents"
+        ? uiText("No subagents yet.", "还没有子代理。", "サブエージェントはまだありません。")
+        : uiText("Nothing is running in the background.", "没有在后台运行的命令。", "バックグラウンドで動くコマンドはありません。")))
     } catch (error) { deps.reply(describe(error)) }
     return true
   }
@@ -253,10 +252,11 @@ export async function slashCommand(
           `${g.mode === "read" ? "读取" : "写入"} ${g.directory ? "目录" : "文件"} ${g.path}（${g.persistent ? "长期" : "本次会话"}）`,
           `${g.mode === "read" ? "読み取り" : "書き込み"} ${g.directory ? "ディレクトリ" : "ファイル"} ${g.path}（${g.persistent ? "永続" : "このセッション"}）`,
         )).join("\n")
+        const status = sandboxStatus(deps.access), sandbox = status === "off" ? uiText("off", "关", "オフ") : status
         deps.reply(uiText(
-          `Initial root: ${deps.access.root}\nOS sandbox: ${sandboxStatus(deps.access)}\n${grants}\n/access add read|write session|persistent /absolute/directory\n/access revoke /absolute/path|all`,
-          `初始根目录：${deps.access.root}\n系统沙盒：${sandboxStatus(deps.access)}\n${grants}\n/access add read|write session|persistent /absolute/directory\n/access revoke /absolute/path|all`,
-          `初期ルート：${deps.access.root}\nOS サンドボックス：${sandboxStatus(deps.access)}\n${grants}\n/access add read|write session|persistent /absolute/directory\n/access revoke /absolute/path|all`,
+          `Workspace: ${deps.access.root}\nOS sandbox: ${sandbox}\n${grants}\n/access add read|write session|persistent <folder>\n/access revoke <path>|all`,
+          `工作区：${deps.access.root}\n系统沙盒：${sandbox}\n${grants}\n/access add read|write session|persistent <目录>\n/access revoke <路径>|all`,
+          `ワークスペース：${deps.access.root}\nOS サンドボックス：${sandbox}\n${grants}\n/access add read|write session|persistent <フォルダー>\n/access revoke <パス>|all`,
         ))
       }
     } catch (error) { deps.reply(describe(error)) }
@@ -283,10 +283,6 @@ export async function slashCommand(
   }
   if (text === "/setting" || text === "/settings" || text === "/config") {
     await settingCommand(deps)
-    return true
-  }
-  if (text === "/view" || text.startsWith("/view ")) {
-    viewCommand(arg("/view"), deps)
     return true
   }
   if (text === "/think" || text.startsWith("/think ")) {
@@ -364,7 +360,7 @@ export async function slashCommand(
       resumeCommand(deps)
       return true
     case "/help":
-      deps.reply(theme.dim(t.helpPlain))
+      deps.reply(helpText(process.stdout.columns ?? 80))
       return true
     case "/skills":
       skillsCommand(deps)
@@ -433,7 +429,7 @@ function clearCommand(deps: InteractiveDeps): void {
  */
 function thinkCommand(arg: string, deps: InteractiveDeps): void {
   let next: boolean
-  if (arg.length === 0) next = !deps.thinking()
+  if (arg.length === 0) next = !(deps.thinking() ?? deps.models.thinksUnasked())
   else if (arg === "on") next = true
   else if (arg === "off") next = false
   else {
@@ -442,7 +438,8 @@ function thinkCommand(arg: string, deps: InteractiveDeps): void {
   }
   deps.setThinking(next)
   const line = theme.dim("  ") + theme.bold(next ? t.thinkingOn : t.thinkingOff)
-  deps.reply(`${line}\n${theme.dim(`  ${next ? t.thinkingHint : t.thinkingRemembered}`)}`)
+  const hint = next && !deps.models.supportsThinking() ? theme.yellow(`  ${t.modelNoThinking(deps.spec())}`) : theme.dim(`  ${next ? t.thinkingHint : t.thinkingRemembered}`)
+  deps.reply(`${line}\n${hint}`)
 }
 
 /**
@@ -729,7 +726,7 @@ async function settingCommand(deps: InteractiveDeps): Promise<void> {
  */
 async function modelCommand(arg: string, deps: InteractiveDeps): Promise<void> {
   const snapshot = deps.meter.snapshot
-  const window = t.modelWindow(compactNumber(snapshot.limit), compactNumber(snapshot.budget))
+  const window = t.modelWindow(windowSize(snapshot.limit), compactNumber(snapshot.budget))
 
   if (arg.length === 0) {
     const current = deps.spec()
@@ -777,7 +774,7 @@ async function modelCommand(arg: string, deps: InteractiveDeps): Promise<void> {
   const lines = [
     theme.dim("  ") +
       theme.bold(t.modelSwitched(arg)) +
-      theme.dim(` · ${t.modelWindow(compactNumber(after.limit), compactNumber(after.budget))}`),
+      theme.dim(` · ${t.modelWindow(windowSize(after.limit), compactNumber(after.budget))}`),
     theme.dim(`  ${t.modelKeepsHistory}`),
   ]
   // Switching to a model that doesn't support it while /think is on: from then on that
@@ -792,6 +789,20 @@ async function modelCommand(arg: string, deps: InteractiveDeps): Promise<void> {
   //   fit on the spot. This must be said **before** the next turn — find out it's over the
   //   limit only after sending, and all the user has left is an error
   deps.settleContext()
+}
+
+/** From the command table itself, so that a new command can't be missing here */
+export function helpText(columns: number): string {
+  return twoColumns([...t.helpKeys, ["", ""], ...commands().map((one): [string, string] => [one.name, one.hint])], columns)
+}
+
+/** Five columns are the elbow and the indent that commandLines puts in front */
+function twoColumns(rows: Array<[string, string]>, columns: number): string {
+  const name = Math.max(...rows.map(([key]) => displayWidth(key))) + 2
+  return rows.map(([key, text]) => {
+    const [first = "", ...rest] = wrapHanging(text, Math.max(8, columns - name - 5))
+    return ["  " + padToWidth(key, name) + theme.dim(first), ...rest.map((line) => " ".repeat(name + 2) + theme.dim(line))].join("\n").trimEnd()
+  }).join("\n")
 }
 
 /**
@@ -810,11 +821,9 @@ async function permissionCommand(arg: string, deps: InteractiveDeps): Promise<vo
   }
   if (arg.length === 0) {
     const current = deps.gate.permissionMode
-    const lines = [theme.dim("  ") + t.currentMode(theme.bold(current), modeInfo(current).hint)]
-    for (const mode of MODES) {
-      const marker = mode === current ? theme.green("  ● ") : "    "
-      lines.push(marker + theme.bold(mode.padEnd(12)) + theme.dim(modeInfo(mode).hint))
-    }
+    // The list marks it, unless it is one that the list leaves out
+    const lines = MODES.includes(current) ? [] : [theme.dim("  ") + t.currentMode(theme.bold(current), modeInfo(current).hint)]
+    lines.push(twoColumns(MODES.map((mode): [string, string] => [(mode === current ? theme.green("● ") : "  ") + theme.bold(mode), modeInfo(mode).hint]), process.stdout.columns ?? 80))
     lines.push(...ownRuleLines(deps), ...rememberedLines(deps))
     lines.push(theme.dim(`  ${t.modeHowTo}`))
     deps.reply(lines.join("\n"))
@@ -953,7 +962,7 @@ export function restore(
  * that only reports the total keeps people guessing wrong.
  */
 function contextCommand(deps: InteractiveDeps): void {
-  deps.reply(renderContextReport(deps.measure(), deps.spec()))
+  deps.reply(renderContextReport(deps.measure(), deps.spec(), process.stdout.columns ?? 80))
 }
 
 /**
@@ -1047,7 +1056,6 @@ async function upgradeCommand(arg: string, deps: InteractiveDeps): Promise<void>
   }
 
   // ── Actually downloading and installing ──
-  const controller = new AbortController()
   const progress = quarters()
   deps.reply(theme.dim(`  ${t.upgradeChecking}`))
 
@@ -1056,7 +1064,6 @@ async function upgradeCommand(arg: string, deps: InteractiveDeps): Promise<void>
   try {
     outcome = await upgrade({
       force,
-      signal: controller.signal,
       onProgress: (event) => {
         const line = upgradeLine(event) ?? progress(event)
         if (line) deps.reply(theme.dim(`  ${line}`))
@@ -1078,9 +1085,6 @@ async function upgradeCommand(arg: string, deps: InteractiveDeps): Promise<void>
       deps.reply(theme.dim(`    ${outcome.path}`))
       return
     }
-    case "cancelled":
-      deps.reply(theme.yellow(`  ${t.upgradeCancelled}`))
-      return
     case "blocked": {
       // "Couldn't even ask" and "something broke" are two different messages: the former
       // isn't a failure, it's "this can't be answered right now". Report it as a failure
@@ -1181,6 +1185,12 @@ async function compactCommand(arg: string, deps: InteractiveDeps): Promise<void>
  * user has is "but I definitely wrote one". The error must say which file and what's
  * wrong.
  */
+const statusName = (status: "queued" | "running" | "exited") => ({
+  queued: uiText("waiting", "排队中", "待機中"), running: uiText("running", "运行中", "実行中"), exited: uiText("finished", "已结束", "終了"),
+})[status]
+
+const originName = (origin: string) => origin === "project" ? uiText("from this project", "此项目", "このプロジェクト") : uiText("yours", "个人", "個人")
+
 function skillsCommand(deps: InteractiveDeps): void {
   const set = deps.skillSet()
   const lines: string[] = []
@@ -1189,8 +1199,12 @@ function skillsCommand(deps: InteractiveDeps): void {
     lines.push(theme.dim(`  ${t.skillsEmpty}`))
   } else {
     lines.push(theme.dim(`  ${t.skillsCount(set.skills.length)}`))
+    // What alfa brings along is about alfa, and its descriptions are written for the model
+    const own = set.skills.filter((one) => one.origin === "builtin")
+    if (own.length > 0) lines.push(`  ${uiText("part of alfa: ", "alfa 自带：", "alfa に付属：")}${theme.dim(own.map((one) => one.name).join(", "))}`)
     for (const one of set.skills) {
-      lines.push(`  ${theme.bold(one.name)} ${theme.dim(one.origin)}`)
+      if (one.origin === "builtin") continue
+      lines.push(`  ${theme.bold(one.name)} ${theme.dim(originName(one.origin))}`)
       lines.push(`      ${theme.dim(one.description)}`)
     }
   }
@@ -1286,7 +1300,7 @@ async function mcpCommand(arg: string, deps: InteractiveDeps): Promise<void> {
           : one.state === "needs-approval"
             ? theme.yellow("●")
             : theme.dim("○")
-    const head = `  ${mark} ${theme.bold(one.name)} ${theme.dim(one.origin)}`
+    const head = `  ${mark} ${theme.bold(one.name)} ${theme.dim(originName(one.origin))}`
     const unknown = one.unknownTools ? `\n      ${theme.yellow(t.mcpUnknownTools(terminalText(one.unknownTools.join(", "))))}` : ""
     if (one.state === "ready") return `${head}  ${theme.dim(t.mcpTools(one.tools))}${unknown}`
     if (one.state === "failed") return `${head}\n      ${theme.red(terminalText(one.why ?? "failed"))}${one.tools > 0 ? `\n      ${theme.dim(t.mcpAgain)}` : ""}`
@@ -1310,8 +1324,8 @@ async function mcpCommand(arg: string, deps: InteractiveDeps): Promise<void> {
  * today they're starting to commit to it. Without this command, the only way to change
  * one's mind is to hand-edit a key in config.json they most likely don't know exists.
  *
- * ★ `off` takes effect on the spot: the very next step's system prompt no longer carries
- *   those files (see the trustProject star in buildSystemParts). Not "next start" — a
+ * ★ `off` takes effect on the spot: the very next request has a system prompt without
+ *   those files (see holds() in host/session.ts). Not "next start" — a
  *   safety switch that needs a restart to take effect isn't protecting you yet at the
  *   moment you press it.
  */
@@ -1366,20 +1380,6 @@ function autoCompactCommand(arg: string, deps: InteractiveDeps): void {
   const { budget, compactAt } = deps.meter.snapshot
   const line = theme.dim("  ") + theme.bold(next ? t.autoCompactOn : t.autoCompactOff)
   deps.reply(`${line}\n${theme.dim(`  ${next ? t.autoCompactOnHint(budget > 0 ? Math.round((compactAt / budget) * 100) : 100) : t.autoCompactOffHint}`)}`)
-}
-
-/**
- * `/view`: the single-column transcript is the only view, so this just says so and
- * points at the scrollback and `/detail`. Kept rather than deleted for anyone who still
- * types `/view stream` — "unknown command" would leave them guessing where the other view
- * went.
- */
-function viewCommand(_arg: string, deps: InteractiveDeps): void {
-  deps.reply(uiText(
-    "The single-column transcript is the only view. Use terminal scrollback or /detail.",
-    "目前仅提供单栏会话视图。可使用终端回滚记录或 /detail 查看详情。",
-    "現在は 1 列の会話表示のみです。端末のスクロールバックまたは /detail を利用してください。",
-  ))
 }
 
 /**

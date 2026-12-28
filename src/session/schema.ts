@@ -55,6 +55,8 @@ export const TextPartSchema = z.object({
    * doesn't render it.
    */
   synthetic: z.boolean().optional(),
+  /** The report of a subagent in it, for whoever shows it as one. The rest is for the model */
+  report: z.object({ job: z.string(), text: z.string() }).optional(),
   // Optional JSON fields keep old sessions readable without inventing a final phase.
   responses: z.object({
     itemId: z.string().optional(),

@@ -17,7 +17,8 @@ const BACKSPACE = "\u007f"
 const BACKSPACE_ALT = "\u0008"
 
 export class InputCancelled extends Error {
-  constructor() {
+  /** @param back Esc, which goes one step back where there is one; Ctrl-C leaves */
+  constructor(readonly back = false) {
     super("cancelled")
     this.name = "InputCancelled"
   }

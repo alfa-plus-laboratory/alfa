@@ -318,7 +318,7 @@ describe("thinking tail", () => {
 })
 
 describe("footer", () => {
-  const input = { path: "~/code/alfa", spec: "anthropic/claude-opus-5", ratio: 0.41, estimated: false, thinking: false }
+  const input = { path: "~/code/alfa", spec: "anthropic/claude-opus-5", ratio: 0.41, estimated: false }
 
   test("the context bar, the percentage, the actual cache rate and the speed share the model line", () => {
     const [, line] = footerLines({ ...input, cache: 0.96, speed: { rate: 48.2, estimated: false } }, 120).map(stripAnsi)
@@ -328,6 +328,14 @@ describe("footer", () => {
   test("★ an unknown cache rate is a dash, never 0% — and no request yet shows nothing at all", () => {
     expect(stripAnsi(footerLines({ ...input, cache: null }, 120)[1]!)).toContain("cache —")
     expect(stripAnsi(footerLines({ ...input }, 120)[1]!)).not.toContain("cache")
+  })
+
+  test("thinking and its level are one state: off has no level, and nothing chosen shows nothing", () => {
+    const line = (thinking?: boolean, effort?: string) => stripAnsi(footerLines({ ...input, thinking, effort }, 120)[1]!)
+    expect(line()).not.toContain("thinking")
+    expect(line(true, "high")).toContain(" · thinking · effort high · ")
+    expect(line(false, "none")).toContain(" · thinking off · ▓")
+    expect(line(undefined, "high")).toContain("5 · effort high · ")
   })
 
   test("the session's total spend sits between the cache rate and the speed, and nothing yet shows nothing", () => {
@@ -584,7 +592,7 @@ describe("tips", () => {
       const shell = new Shell({ keyboard, region: term.region, editor: new Editor([]), placeholder: () => tips.current({ ratio: 0, staleSessions: 0 }), onSubmit() {}, onCancel() {}, onExit() {} })
       shell.start()
       try {
-        expect(term.all()).toContain("tips Type / for commands")
+        expect(term.all()).toContain("tip Type / for commands")
         // the label is coloured and the tip italic, so neither can pass for typed text
         expect(term.frames.join("")).toContain("\u001b[3m")
         tips.dismiss()

@@ -76,7 +76,7 @@ describe.each(HOSTED)("a stream that stops without its closing event, %s", (prot
     const { error } = await over({ text: "The answer is that the first half of" })
     expect(error?.message).toContain("ended without a finish reason")
     expect(classify(error)).toBe("passing")
-    expect(explain(error!).message).toBe("The connection broke off.")
+    expect(explain(error!).message).toBe("The connection broke off")
   })
 
   test("so is a stream with nothing in it", async () => {

@@ -94,7 +94,7 @@ const NETWORK: ReadonlySet<string> = new Set(["curl", "wget", "nc", "ncat", "net
  * The few that look read-only but **start another program once given a certain flag**.
  *
  * What runs without a question is decided elsewhere, by a list of known options
- * (permission/quiet.ts). This table is for the reason on the approval card, and for a user
+ * (permission/shell.ts). This table is for the reason on the approval card, and for a user
  * whose rule allows `find *`: they thought of searching, not of `find … -delete`.
  *
  * Every entry has been checked to really execute, not just in theory:

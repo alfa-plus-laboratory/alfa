@@ -192,7 +192,7 @@ function agentOwning(ctx: ToolContext, id: string): AgentJobs | undefined {
 
 /**
  * A one-line status, for the model. The user's `/jobs` and `/agents` lines are built
- * separately, in cli/main.ts
+ * separately, in cli/slash.ts
  */
 function describe(job: JobSnapshot): string {
   const ran = elapsed((job.endedAt ?? Date.now()) - job.startedAt)

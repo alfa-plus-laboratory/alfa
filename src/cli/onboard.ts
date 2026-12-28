@@ -29,7 +29,20 @@ export async function onboard(_reason: "no-model" | "no-credentials"): Promise<O
     return { hinted: true }
   } finally { region.close(); release?.(); keyboard.close() }
 }
-export function manualSetupHint(): string { return `Run ${programName()} auth login, or start alfa interactively to configure a provider.\n` }
+/** @param cancelled the guided way was open and the user left it */
+export function manualSetupHint(cancelled = false): string {
+  const login = `${programName()} auth login --provider <name> --type openai-chat --base-url <url> --model <id> [--no-key]`
+  if (cancelled) return uiText(
+    `Nothing was saved. Start ${programName()} again to set up a model, or run:\n  ${login}\n`,
+    `没有保存任何设置。再次启动 ${programName()} 可重新设置，或运行：\n  ${login}\n`,
+    `何も保存していません。${programName()} をもう一度起動するか、次を実行してください：\n  ${login}\n`,
+  )
+  return uiText(
+    `Start ${programName()} in a terminal to be guided through it, or run:\n  ${login}\n`,
+    `在终端中启动 ${programName()} 可按步骤设置，或运行：\n  ${login}\n`,
+    `ターミナルで ${programName()} を起動すると手順に沿って設定できます。または次を実行：\n  ${login}\n`,
+  )
+}
 
 /**
  * Before the model registry is built, the regular `/settings` can't even start; yet a
@@ -49,9 +62,9 @@ export async function repairInvalidProviderType(error: InvalidProviderTypeError)
     keyboard.onHangup = () => { region.close(); keyboard.close(); process.exit(130) }
     form = terminalForm(keyboard, region)
     form.say(uiText(
-      `Configuration error:\n${error.message}\n\nOpening Settings → Providers so you can choose the protocol.`,
-      `配置有误：\n${error.message}\n\n正在打开“设置 → 厂商与凭据”，请选择正确协议。`,
-      `設定エラー:\n${error.message}\n\n設定 → 接続と認証情報を開きます。正しいプロトコルを選んでください。`,
+      `Configuration error:\n${error.message}\n\nChoose the protocol of this provider.`,
+      `配置有误：\n${error.message}\n\n请为这个厂商选择协议。`,
+      `設定エラー:\n${error.message}\n\nこのプロバイダーのプロトコルを選んでください。`,
     ))
     const type = await choose(form, uiText(
       `Protocol for ${error.providerID}`,

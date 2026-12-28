@@ -16,6 +16,7 @@ import type { Extensions } from "../extension/api.ts"
 import type { WorkspaceLabel } from "../fs/workspace.ts"
 import { t, uiText } from "../i18n/index.ts"
 import type { DiagnosticSnapshot } from "../llm/diagnostics.ts"
+import type { LLMErrorKind } from "../llm/errors.ts"
 import type { buildRegistry } from "../llm/setup.ts"
 import type { ModelInfo, ModelRef, ReasoningEffort } from "../llm/types.ts"
 import type { McpProblem } from "../mcp/config.ts"
@@ -185,6 +186,8 @@ export interface TurnOutcome {
   interrupted?: boolean
   hitStepLimit?: boolean
   error?: string
+  /** What kind of error, with one */
+  errorKind?: LLMErrorKind
 }
 
 /** Ended on its own terms. Anything else must not be carried on with automatically */
@@ -328,11 +331,11 @@ export interface HostSession {
    * nothing has changed.
    */
   setPermissions(rules: PermissionRules): void
-  /** Is extended thinking on right now. Read by `/think` */
-  thinking(): boolean
+  /** What the next request says about extended thinking; undefined = nothing, the model decides */
+  thinking(): boolean | undefined
   /** Toggle extended thinking and remember it. Effective next turn — no restart needed */
   setThinking(value: boolean): void
-  /** Reasoning effort; undefined = provider default. Read and written by `/effort` */
+  /** Reasoning effort; undefined = the model's default, "none" exactly when thinking is off */
   effort(): ReasoningEffort | undefined
   setEffort(value: ReasoningEffort | undefined): void
   /**
@@ -368,6 +371,8 @@ export interface HostSession {
      * while /think is on must be called out on the spot
      */
     supportsThinking(): boolean
+    /** Whether the model thinks when nothing was chosen. undefined = nobody knows */
+    thinksUnasked(): boolean | undefined
     /**
      * The reason it can't be saved (the environment variable overrides config at
      * startup). undefined if it can be saved

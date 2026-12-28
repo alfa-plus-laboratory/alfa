@@ -196,7 +196,7 @@ function changedOnDisk(path: string, label: string): StaleFileError {
 export function forgetReads(sessionID?: string, keep: ReadonlySet<string> = new Set()): void {
   // No id = clear everything. `/clear` and `/resume` go this way: after switching
   // sessions, the subagents' ledgers are voided too (they've already been stopped
-  // anyway, see stopAgents in cli/main.ts)
+  // anyway, see stopAgents in host/session.ts)
   if (sessionID === undefined) ledgers.clear()
   else if (keep.size === 0) ledgers.delete(sessionID)
   else for (const path of ledgers.get(sessionID)?.keys() ?? []) if (!keep.has(path)) ledgers.get(sessionID)!.delete(path)

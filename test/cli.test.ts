@@ -10,7 +10,7 @@ import { uiText } from "../src/i18n/index.ts"
 import type { PermissionMode } from "../src/permission/mode.ts"
 import { describe, expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
-import { compact, duration, firstLine } from "../src/util/format.ts"
+import { compact, duration, firstLine, windowSize } from "../src/util/format.ts"
 import { Renderer, commandLines, outcomeLine, relativize, shortenPaths, summarize, toolDetails, toolFailed } from "../src/cli/render.ts"
 import { askingJob, confirm, looksLikeIme, optionsLine, renderRequest } from "../src/cli/confirm.ts"
 import { Editor } from "../src/cli/editor.ts"
@@ -22,6 +22,7 @@ import type { PromptRequest } from "../src/permission/gate.ts"
 import type { Key } from "../src/cli/keys.ts"
 import { displayWidth, stripAnsi } from "../src/cli/width.ts"
 import type { ToolPart } from "../src/session/schema.ts"
+import { LLMError } from "../src/llm/errors.ts"
 import type { UIEvent } from "../src/agent/events.ts"
 import { terminalText } from "../src/cli/terminal-text.ts"
 import { isLiveCommand } from "../src/cli/slash.ts"
@@ -124,6 +125,8 @@ describe("render helpers", () => {
     expect(compact(1500)).toBe("1.5k")
     expect(compact(23_400)).toBe("23k")
     expect(compact(2_400_000)).toBe("2.4M")
+    // A window has a name, and the server's own page says 32K
+    expect([32_768, 131_072, 1_048_576, 128_000, 200_000, 256_000, 1_000_000, 30_001].map(windowSize)).toEqual(["32k", "128k", "1M", "128k", "200k", "256k", "1M", "30k"])
   })
 
   test("duration", () => {
@@ -399,6 +402,12 @@ describe("Renderer", () => {
     expect(text.split("● bash").length - 1).toBe(1)
   })
 
+  test("a refused key comes with the way to change it", () => {
+    const refused = new LLMError("Incorrect API key provided", "authentication_failed")
+    expect(render([{ type: "error", error: refused }])).toMatch(/✗ Incorrect API key provided\n.*auth login/)
+    expect(render([{ type: "error", error: new Error("bad") }])).toBe("  ✗ bad\n")
+  })
+
   test("pending is not drawn — the arguments aren't complete, drawing it would only flicker", () => {
     expect(render([{ type: "tool.state", part: toolPart({ status: "pending" }) }])).toBe("")
   })
@@ -486,9 +495,16 @@ describe("permission confirmation", () => {
     expect(renderRequest(request({ alwaysPatterns: ["src/*"] }))).toContain("(src/*)")
   })
 
-  test("a plan is shown whole, and a check that failed says so", () => {
-    const plan = renderRequest(request({ permission: "exit_plan", cause: "plan", patterns: ["# Goal"], forbidAlways: true, metadata: { plan: "# Goal\n1. src/a.ts\n2. test" } }))
-    for (const line of ["# Goal", "1. src/a.ts", "2. test"]) expect(plan).toContain(line)
+  // Its card is a question that goes away; the plan itself is part of the transcript
+  test("a plan is shown whole, live and in a resumed session, and a check that failed says so", () => {
+    const state = { input: { plan: "# Goal\n1. src/a.ts\n2. test" }, time: { start: 1, end: 2 } }
+    const decided = { ...state, status: "completed", output: "The user approved the plan.", metadata: { decision: "approved" } }
+    for (const states of [[{ ...state, status: "running" }, decided], [decided], [{ ...state, status: "error", error: "for the model", metadata: { interrupted: true } }]]) {
+      const out = textSink(), renderer = new Renderer({ sink: out })
+      for (const one of states) renderer.handle({ type: "tool.state", part: toolPart(one as never, "exit_plan") })
+      for (const line of ["# Goal", "1. src/a.ts", "2. test"]) expect(out.text().split(line)).toHaveLength(2)
+      expect(out.text()).not.toMatch(/The user|for the model|exit_plan/)
+    }
     expect(renderRequest(request({ cause: "auto-failed", reasons: ["timed out after 20s"] }))).toMatch(/twice in a row.*timed out after 20s/s)
   })
 
@@ -776,7 +792,7 @@ describe("the agentflow toggle takes effect immediately", () => {
    *   own**.
    */
   test("★ settings-only commands run at once, ones touching history / the model still queue", () => {
-    for (const live of ["/agentflow", "/agentflow on", "/think", "/permission auto", "/view stream", "  /language reply ja  "]) {
+    for (const live of ["/agentflow", "/agentflow on", "/think", "/permission auto", "  /language reply ja  "]) {
       expect(isLiveCommand(live)).toBe(true)
     }
     for (const queued of ["/setting", "/clear", "/compact", "/resume", "/model anthropic/x", "/reset", "/init", "/check", "hello"]) {
@@ -995,6 +1011,28 @@ test("★ on the card ⏎ alone still allows once — the cursor starts on the n
     kb.press("\r")
     expect(await moved).toBe("always")
   } finally { term.region.close(); kb.keyboard.close() }
+})
+
+test("a plan's card: ⏎ starts, y and n mean what they mean elsewhere, and a draft in progress starts nothing", async () => {
+  const plan: PromptRequest = { permission: "exit_plan", patterns: ["# Goal"], alwaysPatterns: [], forbidAlways: true, cause: "plan" }
+  const ask = async (keys: string, draft = "") => {
+    const kb = fakeKeyboard(), term = approvalTerminal(), editor = new Editor([])
+    // The input box had it first
+    kb.keyboard.push(() => {})
+    if (draft) editor.setText(draft)
+    try {
+      const answer = confirm(plan, { keyboard: kb.keyboard, region: term.region, draft: { editor, restore() {} } }).catch((error: { comment?: string }) => error.comment)
+      kb.press(keys)
+      return await answer
+    } finally { term.region.close(); kb.keyboard.close() }
+  }
+  expect(await ask("\r")).toBe("once")
+  expect(await ask("y\r")).toBe("once")
+  expect(await ask("n\r")).toBe("reject")
+  expect(await ask("2\r")).toBe("reject")
+  expect(await ask("yes, but in Go\r")).toBe("yes, but in Go")
+  // The ⏎ that was meant for the draft
+  expect(await ask("\rlater\r", "half a sentence")).toBe("later")
 })
 
 test("★ with forbidAlways the always row is gone, and so are its digit and its letter", async () => {

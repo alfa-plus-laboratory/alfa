@@ -4,7 +4,7 @@
  *
  * ── Two ways to ask, one answer type ──
  * The card (askCard) is the interactive path: a live frame at the bottom of the screen
- * with a cursor that ↑/↓ move, digits that pick, and a type-your-own row you can just
+ * with a cursor that ↑/↓ and digits move, and a type-your-own row you can just
  * start typing into — the shape Claude Code's question card taught people. The
  * scrollback path (askInPlain) is what's left when there's no live area to draw in.
  *
@@ -53,6 +53,10 @@ export interface AskDeps {
   region?: Suspendable
   /** Wrap up immediately on interrupt */
   signal?: AbortSignal
+  /** The row for an answer in one's own words, where "something else…" says too little */
+  other?: string
+  /** Start on that row: somebody is typing right now, and their ⏎ must not pick an option */
+  typing?: boolean
 }
 
 /** Prefix the question when a tool asks several at once. */
@@ -84,8 +88,11 @@ export class AskCard {
   row = 0
   readonly picked = new Set<number>()
   readonly editor = new Editor()
+  /** The digit the last key was, in case an answer like "12 workers" begins with it */
+  private lead = ""
 
-  constructor(readonly question: Question) {
+  constructor(readonly question: Question, private readonly otherLabel: string = t.askSomethingElse, typing = false) {
+    if (typing) this.row = this.other
     // Coming back to a question puts its answer back: what the user went back to look at
     // is precisely what they picked
     const previous = question.previous
@@ -112,6 +119,8 @@ export class AskCard {
 
   /** One key. Returns the answer once there is one; undefined means "redraw and wait". */
   key(key: Key): Answer | undefined {
+    const { lead } = this
+    this.lead = ""
     if (key.ctrl && (key.name === "c" || key.name === "d")) return { kind: "cancelled" }
     if (key.name === "escape") return { kind: "cancelled" }
     if (key.name === "up" || key.ctrl && key.name === "p") { this.row = this.row === 0 ? this.last : this.row - 1; return }
@@ -140,14 +149,15 @@ export class AskCard {
       this.toggle(this.row)
       return
     }
-    if (!key.ctrl && !key.meta && /^[1-9]$/.test(key.name)) {
-      const index = Number(key.name) - 1
-      if (index > this.last) return
-      if (index === this.done) return this.submit()
+    // ★ A digit goes to its option, and ⏎ takes it. Picking at once sent the model a wrong
+    //   value: with two options, "3000" came out as "000" and "12 workers" as option 1. A
+    //   digit no option has is the beginning of an answer like any other character
+    const index = !key.ctrl && !key.meta && /^[1-9]$/.test(key.name) ? Number(key.name) - 1 : -1
+    if (index >= 0 && index === this.done) return this.submit()
+    if (index >= 0 && index < options.length && lead === "") {
       this.row = index
-      if (index === this.other) return
-      if (!this.question.multiple) return { kind: "picked", choices: [options[index]!.label] }
-      this.toggle(index)
+      if (this.question.multiple) this.toggle(index)
+      else this.lead = key.name
       return
     }
     // ★ Anything printable starts an answer in their own words — no key to learn first.
@@ -155,9 +165,10 @@ export class AskCard {
     //   stray letter only fills the row, and nothing goes back until ⏎ on that row.
     //   A space is the exception on a single-choice card: an IME commits with it, and
     //   treating it as "start typing" would drop the user onto the empty row mid-thought
-    if (key.ctrl || key.meta || key.name === " ") return
+    if (key.ctrl || key.meta || key.name === " " && lead === "") return
     if (key.name === "paste" || [...key.name].length === 1) {
       this.row = this.other
+      if (lead) this.type({ ...key, name: lead })
       this.type(key)
     }
   }
@@ -215,7 +226,7 @@ export class AskCard {
     const typing = this.row === this.other
     const at = body.length
     const indent = row(this.other, room => {
-      if (this.editor.text.length === 0) return [theme.muted(t.askSomethingElse)]
+      if (this.editor.text.length === 0) return [theme.muted(this.otherLabel)]
       return wrapToWidth(this.editor.text, room)
     }, `${this.other + 1}. `)
     if (typing) {
@@ -258,7 +269,7 @@ export class AskCard {
  */
 export async function askCard(question: Question, deps: AskDeps): Promise<Answer> {
   const region = deps.region!, keyboard = deps.keyboard!
-  const card = new AskCard(question)
+  const card = new AskCard(question, deps.other, deps.typing)
   let release: (() => void) | undefined, close: (() => void) | undefined
   let onAbort = () => {}
   try {
@@ -313,7 +324,7 @@ export async function askInPlain(question: Question, deps: AskDeps = {}): Promis
 
   deps.region?.suspend()
   try {
-    output.write(renderQuestion(question))
+    output.write(renderQuestion(question, deps.other))
     const answer = await readAnswer(question, deps, output)
     output.write("\n")
     return answer
@@ -323,13 +334,13 @@ export async function askInPlain(question: Question, deps: AskDeps = {}): Promis
 }
 
 /** The question itself, the copy written into the scrollback. */
-export function renderQuestion(question: Question): string {
+export function renderQuestion(question: Question, other: string = t.askSomethingElse): string {
   const lines: string[] = ["", `  ${titleLine(question)}`, ""]
   question.options.forEach((option, index) => {
     lines.push(`  ${theme.cyan(`${index + 1}`)} ${option.label}${option.recommended ? " " + theme.green(`(${t.askRecommended})`) : ""}`)
     if (option.description) lines.push(`    ${theme.dim(option.description)}`)
   })
-  lines.push(`  ${theme.cyan("o")} ${theme.dim(t.askSomethingElse)}`)
+  lines.push(`  ${theme.cyan("o")} ${theme.dim(other)}`)
   lines.push("")
   const hint = question.multiple ? t.askPlainHintMultiple : t.askPlainHintSingle
   // Only write ← when there are earlier questions: "previous question" on the first

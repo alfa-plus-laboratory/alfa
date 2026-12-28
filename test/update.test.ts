@@ -195,7 +195,7 @@ describe("★ fetching the new binary: what ends up on disk is what the release 
     fetch(url.replace("https://github.com/", server.url.href), init)) as unknown as typeof fetch
   const dir = mkdtempSync(join(tmpdir(), "alfa-update-"))
   const target = join(dir, ".download")
-  const get = (more: { signal?: AbortSignal; stallMs?: number; say?: (event: UpgradeEvent) => void; target?: string } = {}) =>
+  const get = (more: { stallMs?: number; say?: (event: UpgradeEvent) => void; target?: string } = {}) =>
     fetchBinary({ tag: "v9.9.9", name: NAME, target, fetchImpl, ...more })
 
   beforeEach(() => {

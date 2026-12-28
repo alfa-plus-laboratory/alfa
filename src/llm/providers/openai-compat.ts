@@ -27,6 +27,7 @@ const DEFAULT_OUTPUT = 16_000
 
 export function openAICompatProvider(options: {
   noKey?: boolean
+  keyEnv?: string
   keyHeader?: string
   id?: string
   label?: string
@@ -60,7 +61,7 @@ export function openAICompatProvider(options: {
     label: options.label ?? "OpenAI-compatible",
     missingCredentials() {
       if (apiKey || options.noKey) return undefined
-      return `set OPENAI_API_KEY (and OPENAI_BASE_URL if not api.openai.com), or configure a provider with an explicit key`
+      return options.keyEnv ?? "OPENAI_API_KEY"
     },
     models: () => Object.entries(options.models ?? {}).filter(([, m]) => !m.disabled).map(([id]) => id),
     async probe(modelID, signal) {

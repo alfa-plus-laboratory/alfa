@@ -260,7 +260,7 @@ export function sliceHistory(history: MessageWithParts[], keepReasoning?: ModelI
       switch (part.type) {
         case "text":
           // The real person's message also carries the opening repo snapshot (see
-          // attachGitContext in loop.ts)
+          // Loop.background)
           add(part.synthetic && !injected ? "env" : own, estimateTokens(part.text))
           break
         case "compact":

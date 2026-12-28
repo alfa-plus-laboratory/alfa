@@ -45,12 +45,13 @@ import { OPENAI_CACHE_RULES } from "../llm/cache/openai.ts"
 import { CACHE_ADAPTERS } from "../llm/cache/protocols.ts"
 import { Diagnostics } from "../llm/diagnostics.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
+import { errorKind } from "../llm/errors.ts"
 import { aggregateExecutionUsage } from "../llm/execution-usage.ts"
 import { chooseProfile, parseModelRef, resolveTypedModel, type LLMRegistry } from "../llm/registry.ts"
 import { streamWithRetry } from "../llm/retry.ts"
 import { buildRegistry, resolveProviders } from "../llm/setup.ts"
 import { stream } from "../llm/stream.ts"
-import { NoCredentialsError, UnknownModelError, type LLMRequest, type ModelInfo, type ModelProfile, type ModelRef, type ReasoningEffort } from "../llm/types.ts"
+import { NoCredentialsError, UnknownModelError, type LLMRequest, type ModelInfo, type ModelProfile, type ModelRef, type EffortLevel, type ReasoningEffort } from "../llm/types.ts"
 import { observeUsage, type UsageRecord } from "../llm/usage.ts"
 import { loadMcpConfig, type McpServerConfig } from "../mcp/config.ts"
 import { McpManager, MCP_SERVER_PERMISSION, serverApproval } from "../mcp/manager.ts"
@@ -77,6 +78,7 @@ import { runSsh } from "../security/ssh.ts"
 import { CheckpointStore } from "../session/checkpoint-store.ts"
 import { messageOfChange } from "../session/checkpoint-turn.ts"
 import { newSessionID } from "../session/id.ts"
+import type { TextPart } from "../session/schema.ts"
 import { processAlive, Store, type Mail, type Peer } from "../session/store.ts"
 import type { JobSnapshot } from "../tool/background.ts"
 import { kill as killJob, killAll as killAllJobs, list as listJobs, read as readJob, setJobObserver } from "../tool/bash/jobs.ts"
@@ -150,25 +152,32 @@ export async function openSession(options: HostOptions, view: HostView): Promise
   }
   setInterfaceLanguage(language.interface)
   /**
-   * Extended thinking. **Mutable** — `/think` changes it on the spot, effective next turn.
+   * Thinking and how hard, read live by every request. undefined = send nothing: never
+   * chosen is not the same as off, and a model that thinks on its own goes on doing so.
    *
-   * The option is only this run's initial value; without it, the one stored in config.
+   * ★ One setting with two handles, `/think` and `/effort`: "none" is thinking off, and a
+   *   level is a wish to think. The one touched last wins. Kept apart, they contradicted each
+   *   other, and the screen showed a level that no request had.
    */
-  // Never chosen is not the same as off: a model that thinks on its own goes on doing so
   let thinking = options.thinking ?? config.thinking
-  /**
-   * Reasoning effort. **Mutable** — `/effort` changes it, effective from the next request.
-   * undefined = send nothing (each provider's default). Same precedence as thinking: the
-   * option for this run, otherwise what config remembers; null overrides a remembered
-   * level for one run without forgetting it.
-   */
-  let effort: ReasoningEffort | undefined = options.effort === null ? undefined : options.effort ?? config.effort
+  let effort: EffortLevel | undefined
+  const chooseEffort = (value: ReasoningEffort | undefined): void => {
+    if (value === "none") thinking = false
+    else {
+      effort = value
+      if (thinking === false) thinking = undefined
+    }
+  }
+  if (config.effort === "none") thinking = options.thinking ?? false
+  else effort = config.effort
+  // For this run, over what config remembers; null = the model's default
+  if (options.effort !== undefined) chooseEffort(options.effort ?? undefined)
+  const currentEffort = (): ReasoningEffort | undefined => thinking === false ? "none" : effort
   /** Self-compact when nearly full. **On by default** — see autoCompact in config.ts */
   let autoCompact = config.autoCompact !== false
   /**
    * This folder's trust state. **Mutable** — the "take a look first" path flips it
-   * mid-session, and so does `/trust`. For who reads it, see the trustProject star in
-   * buildSystemParts.
+   * mid-session, and so does `/trust`. Read by assemble() and holds() below.
    */
   let trust: TrustState = options.trust ?? trustFor(root, config)
   let trustConcern = options.trust ? undefined : folderConfig(root, config)?.concern
@@ -911,7 +920,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     openingLines: (info = model.info, all) => openingLines(sessionState(true), all ? "full" : profileOf(info)),
     resolveModel: resolveSubagentModel,
     // Read live, like model: a subagent started after /effort follows the new level
-    effort: () => effort,
+    effort: currentEffort,
     language: () => language.reply,
     makeToolContext: (job, call) => makeToolContext(job.sessionID, call, { subagent: job.id }),
     memory: projectMemory,
@@ -1346,7 +1355,10 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       }
       // The error event already put it on screen; callers need it for the exit code and to
       // not resume. Without it `-p` exited 0, and an unanswered history was sent again at once
-      if (result.error) outcome.error = describe(result.error)
+      if (result.error) {
+        outcome.error = describe(result.error)
+        outcome.errorKind = errorKind(result.error)
+      }
       if (result.interrupted) {
         interruptions++
         outcome.interrupted = true
@@ -1360,6 +1372,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       if (why) notice({ tone: "warn", mark: "⌁", text: why })
     } catch (error) {
       outcome.error = describe(error)
+      outcome.errorKind = errorKind(error)
       notice({ tone: "bad", mark: "✗", text: outcome.error })
     } finally {
       turnSignal = undefined
@@ -1405,9 +1418,9 @@ export async function openSession(options: HostOptions, view: HostView): Promise
    * scrollback transcript never treats it as the user's own words — a subagent's report is obviously not
    * something the user said.
    */
-  const injectSynthetic = (text: string): string => {
+  const injectSynthetic = (text: string, report?: TextPart["report"]): string => {
     store.createSession(session.id, cwd)
-    return appendUserMessage(store, { sessionID: session.id, text, synthetic: true }, emitter).id
+    return appendUserMessage(store, { sessionID: session.id, text, synthetic: true, ...(report ? { report } : {}) }, emitter).id
   }
 
   notifyTrustOutcome = (text, sessionID) => { pendingNotes.push({ text, ...(sessionID ? { sessionID } : {}) }) }
@@ -1595,7 +1608,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
     // that finish within 400ms)
     const report = subagents.claimReport(job.id)
     if (!report || report.length === 0) return
-    injectSynthetic(reportMessage(job, report))
+    injectSynthetic(reportMessage(job, report), { job: job.id, text: report })
     // If busy, nothing to do: the main loop reads it from the store at the next turn
     // boundary (see the section above wake)
     if (!runner.isBusy(session.id)) wake()
@@ -1845,15 +1858,15 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       if (mode !== "plan" && mode !== "bypass") save(() => rememberPermission(mode))
       gate.setMode(mode, options)
     },
-    thinking: () => thinking === true,
+    thinking: () => thinking,
     setThinking: (value) => {
       thinking = value
       save(() => rememberThinking(value))
     },
-    effort: () => effort,
+    effort: currentEffort,
     setEffort: (value) => {
-      effort = value
-      save(() => rememberEffort(value))
+      chooseEffort(value)
+      save(() => { rememberEffort(effort); rememberThinking(thinking) })
     },
     autoCompact: () => autoCompact,
     setAutoCompact: (value) => {
@@ -1925,6 +1938,7 @@ export async function openSession(options: HostOptions, view: HostView): Promise
       reload: () => { if (persist) config = loadConfig(); registry = capped(buildRegistry({ config, auth: auth() })); view.modelsChanged?.(registry.catalog()); model = { ...model, info: registry.resolve(model.spec).info }; meter.retarget(model.info); remeasure(); void refreshModel() },
       choices: () => registry.catalog(),
       supportsThinking: () => model.info.supportsThinking,
+      thinksUnasked: () => model.info.thinksUnasked,
       // The only reason it can't be remembered. The environment variable overrides config
       // at startup (see defaultModelSpec in llm/setup.ts) — quietly writing a config that
       // won't stick means the next start mysteriously switches back

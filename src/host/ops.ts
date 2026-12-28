@@ -24,8 +24,6 @@ import { dataDir } from "../util/xdg.ts"
 import { agentTaskID, sessionUUID, wireUsage } from "./stream-json.ts"
 import { agentCalls, agentPages, databasePath, readImage, readPage, transcriptPath } from "./transcript.ts"
 
-/** What a list says about a session a program ran, in the word such programs look for */
-const DRIVEN = "agentplus"
 /** Raised only when an old host could no longer work with the answers */
 const PROTOCOL = 1
 const TYPES: readonly ProviderType[] = ["openai-chat", "openai-responses", "anthropic"]
@@ -284,7 +282,7 @@ function listSessions(args: Args): unknown {
       if (messages === 0 && !wanted) continue
       count++
       out.push({
-        session_id: id, path: transcriptPath(row.id), cwd: row.directory, entrypoint: row.origin === "host" ? DRIVEN : "cli",
+        session_id: id, path: transcriptPath(row.id), cwd: row.directory, entrypoint: row.origin === "host" ? "host" : "cli",
         ...titleOf(row, first), last_prompt: oneLine(last, 200), mtime: Math.floor(row.timeUpdated / 1_000), size: bytes,
       })
     }
@@ -315,7 +313,8 @@ function readTranscript(args: Args): unknown {
     const agent = row.parentID === null ? undefined : { parent_tool_use_id: call?.call ?? "", agent_id: agentTaskID(id) }
     const page = readPage(store, id, {
       ...options, ...(agent ? { agent } : {}),
-      ...(args["before"] !== undefined && args["before"] !== null && Number.isFinite(before) ? { before } : {}), ...(maxBytes > 0 ? { maxBytes } : {}),
+      // There is nothing in front of the first message: 0 is how a host asks for the newest page
+      ...(before > 0 ? { before } : {}), ...(maxBytes > 0 ? { maxBytes } : {}),
     })
     return { ...page, ...agent, ...(args["subagents"] === true && !agent ? { subagents: agentPages(store, id, page, options) } : {}) }
   }) ?? (() => { throw new OpError("not_found", "no such session") })()
@@ -409,8 +408,8 @@ function usageScan(args: Args): unknown {
       ...empty, files: sessions.size, bytes: read, read_bytes: read, pending_bytes: complete ? 0 : 1, oldest: Number.isFinite(oldest) ? Math.floor(oldest / 1_000) : 0,
       models: [...models.keys()],
       sessions: [...sessions.values()].map(({ row, last, hours }) => ({
-        session_id: sessionUUID(row.id), ...titleOf(row, row.title === "" ? store.sessionDigest(row.id).first : ""), cwd: row.directory,
-        entrypoint: row.origin === "host" ? DRIVEN : "cli", last: Math.floor(last / 1_000), rows: [...hours.values()],
+        session_id: sessionUUID(row.id), ...titleOf(row, row.title === "" || row.titleSource === "" ? store.sessionDigest(row.id).first : ""), cwd: row.directory,
+        entrypoint: row.origin === "host" ? "host" : "cli", last: Math.floor(last / 1_000), rows: [...hours.values()],
       })),
     }
   })

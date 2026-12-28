@@ -26,12 +26,16 @@ import type { OutputSink } from "./live.ts"
 import { hangOf, MarkdownStream } from "./markdown.ts"
 import { planChanges, planRows } from "./plan.ts"
 import type { UIEvent } from "../agent/events.ts"
+import { programName } from "../env/program.ts"
 import { t, uiText } from "../i18n/index.ts"
-import { padToWidth, splitAtWidth, stripAnsi, wrapHanging, wrapToWidth } from "./width.ts"
+import { errorKind } from "../llm/errors.ts"
+import { refusal } from "./reasons.ts"
+import { padToWidth, splitAtWidth, stripAnsi, truncateToWidth, wrapHanging, wrapToWidth } from "./width.ts"
 import { terminalText } from "./terminal-text.ts"
 import type { ReasoningPart, ToolPart } from "../session/schema.ts"
 import type { Tokens } from "../llm/types.ts"
 import { parseTodos, withoutNudge, type TodoItem } from "../tool/todo.ts"
+import { wasRejected } from "../tool/types.ts"
 
 export interface RenderOptions {
   width?(): number
@@ -158,13 +162,16 @@ export class Renderer {
         break
 
       case "retry":
-        this.line(
+        this.notice(
           theme.yellow(`  ↻ ${t.retrying(event.message, `${(event.delayMs / 1000).toFixed(1)}s`, event.attempt, event.maxAttempts)}`),
         )
         break
 
       case "error":
-        this.line(theme.red(`  ✗ ${event.error.message}`))
+        this.notice(theme.red(`  ✗ ${event.error.message}`))
+        if (errorKind(event.error) === "authentication_failed") this.notice(theme.dim(`    ${this.speakers
+          ? uiText("The provider refused the key. Change it in /settings → Providers & keys.", "厂商拒绝了这个密钥，可在 /settings → 厂商与密钥 中修改。", "プロバイダーがキーを拒否しました。/settings → 接続とキー で変更できます。")
+          : uiText(`The provider refused the key. Change it with ${programName()} auth login.`, `厂商拒绝了这个密钥，可用 ${programName()} auth login 修改。`, `プロバイダーがキーを拒否しました。${programName()} auth login で変更できます。`)}`))
         break
 
       case "message.start":
@@ -197,10 +204,18 @@ export class Renderer {
         this.newlineIfNeeded()
         if (!this.glued) this.line("")
         this.glued = false
-        this.line(theme.accent(`  ● ${part.tool}`) + ` ${summarize(part, this.root)}`)
+        {
+          const head = theme.accent(`  ● ${shownName(part.tool)}`) + ` ${summarize(part, this.root)}`
+          this.line(this.speakers ? truncateToWidth(head, this.width()) : head)
+        }
         this.lastAnnounced = part.id
+        this.planText(part)
         return
       case "completed": {
+        // Its card has left the answer here already; a resumed session shows both now
+        const live = this.announced.has(`${part.id}:running`)
+        if (part.tool === "exit_plan" && live && part.state.metadata["decision"] !== "off") return
+        if (!live) this.planText(part)
         const ms = part.state.time.end - part.state.time.start
         const failed = toolFailed(part)
         this.line((failed ? theme.error : theme.success)(`    ${failed ? "✗" : "↳"} ${this.owner(part)}${this.summaryOf(part)}`) + theme.muted(`  ${duration(ms)}`))
@@ -231,16 +246,36 @@ export class Renderer {
         }
         return
       }
-      case "error":
-        this.line(theme.error(`    ✗ ${this.owner(part)}${firstLine(part.state.error)}`))
+      case "error": {
+        const live = this.announced.has(`${part.id}:running`), interrupted = part.state.metadata["interrupted"] === true
+        if (!live) this.planText(part)
+        // What the model is told about these two is not for the one who did it, and while it
+        // happens the card or the turn says so
+        if (interrupted || wasRejected(part.state.error)) {
+          if (!live) this.line(theme.error(`    ✗ ${this.owner(part)}${interrupted ? t.interrupted : t.promptRejected}`))
+          return
+        }
+        this.notice(theme.error(`    ✗ ${this.owner(part)}${refusal(part.state.error) ?? firstLine(part.state.error)}`))
         return
+      }
     }
+  }
+
+  /** The plan exit_plan asks about, whole: the question comes and goes, the plan is still needed */
+  private planText(part: ToolPart): void {
+    const input = "input" in part.state ? part.state.input as { plan?: unknown } | undefined : undefined
+    if (part.tool !== "exit_plan" || typeof input?.plan !== "string") return
+    const markdown = new MarkdownStream(), text = terminalText(input.plan), width = Math.max(1, this.width() - 4)
+    markdown.push(text)
+    this.line("")
+    for (const line of this.md ? markdown.end().flatMap((line) => wrapHanging(line, width, hangOf(line))) : text.split("\n")) this.line(line.length > 0 ? `    ${line}` : "")
+    this.line("")
   }
 
   /** When a result line is out of place, add "whose result this is". */
   private owner(part: ToolPart): string {
     if (this.lastAnnounced === part.id) return ""
-    return `${part.tool}: `
+    return `${shownName(part.tool)}: `
   }
 
   private summaryOf(part: ToolPart): string {
@@ -289,12 +324,12 @@ export class Renderer {
   // ───────────────────────────────────────────── status line
 
   private stepLine(tokens: Tokens, finishReason: string): void {
-    if (this.speakers && (finishReason === "stop" || finishReason === "tool-calls")) return
+    // A reply that hit the output limit has a line of its own, about what happens next
+    if (this.speakers && ["stop", "tool-calls", "length"].includes(finishReason)) return
     const ms = this.stepStarted > 0 ? Date.now() - this.stepStarted : 0
     const bits = [
-      `${compact(tokens.input)} in`,
-      `${compact(tokens.output)} out`,
-      tokens.cache.read > 0 ? `${compact(tokens.cache.read)} cached` : "",
+      t.ctxSpentShort(compact(tokens.input), compact(tokens.output)),
+      tokens.cache.read > 0 ? uiText(`${compact(tokens.cache.read)} cached`, `缓存 ${compact(tokens.cache.read)}`, `キャッシュ ${compact(tokens.cache.read)}`) : "",
       ms > 0 ? duration(ms) : "",
       finishReason !== "stop" && finishReason !== "tool-calls" ? finishReason : "",
     ].filter(Boolean)
@@ -307,6 +342,11 @@ export class Renderer {
   line(text: string): void {
     this.newlineIfNeeded()
     this.sink.write(redact(text) + "\n")
+  }
+
+  /** A sentence of ours. In a terminal it breaks between words and hangs under itself; code and paths stay whole lines */
+  notice(text: string): void {
+    this.line(this.speakers ? wrapHanging(text, this.width(), "    ").join("\n") : text)
   }
 
   write(text: string): void {
@@ -456,7 +496,8 @@ export function commandLines(text: string, width: number, first: boolean): strin
   const out: string[] = []
   for (const row of rows) {
     if (blank(row)) { out.push(""); continue }
-    for (const piece of wrapToWidth(indent > 0 ? splitAtWidth(row, indent)[1] : row, Math.max(1, width - 4))) {
+    const own = " ".repeat(/^ */.exec(stripAnsi(row))![0].length - indent)
+    for (const piece of wrapHanging(indent > 0 ? splitAtWidth(row, indent)[1] : row, Math.max(1, width - 4), own)) {
       out.push((first ? theme.muted(`  ${COMMAND_ELBOW} `) : "    ") + piece)
       first = false
     }
@@ -541,6 +582,9 @@ export function diffLines(patch: string, root = ""): string[] {
 
 // ───────────────────────────────────────────── pure functions (unit-testable)
 
+/** The name on the screen: what happens, where the tool's own name says something else */
+const shownName = (tool: string): string => tool === "exit_plan" ? "plan" : tool
+
 export function summarize(part: ToolPart, root = ""): string {
   const input = "input" in part.state ? part.state.input : undefined
   if (!input || typeof input !== "object") return ""
@@ -607,7 +651,7 @@ export function outcomeLine(part: ToolPart, root = ""): string {
   //   whole line that must not be dropped — everything else is just "did it work".
   //   See tool/untrusted.ts
   const flagged = numberOf(meta["flagged"])
-  if (flagged !== undefined && flagged > 0) bits.push(`⚠ ${flagged} flagged`)
+  if (flagged !== undefined && flagged > 0) bits.push(uiText(`⚠ ${flagged} flagged`, `⚠ ${flagged} 处可疑内容`, `⚠ 不審な記述 ${flagged} 件`))
 
   const additions = numberOf(meta["additions"])
   const deletions = numberOf(meta["deletions"])
@@ -617,20 +661,25 @@ export function outcomeLine(part: ToolPart, root = ""): string {
 
   const exit = meta["exit"]
   if (typeof exit === "number") bits.push(exit === 0 ? "exit 0" : `exit ${exit}`)
-  else if (exit === null) bits.push("killed")
+  else if (exit === null) bits.push(uiText("killed", "已终止", "強制終了"))
+
+  const decision = meta["decision"]
+  if (decision === "approved") bits.push(uiText("approved", "已批准", "承認済み"))
+  if (decision === "rejected") bits.push(uiText("not approved", "未批准", "未承認"))
+  if (decision === "off") bits.push(uiText("plan mode is off", "不在 plan 模式", "plan モードではありません"))
 
   const count = numberOf(meta["matches"]) ?? numberOf(meta["count"])
-  if (count !== undefined) bits.push(`${count} match${count === 1 ? "" : "es"}`)
+  if (count !== undefined) bits.push(uiText(`${count} match${count === 1 ? "" : "es"}`, `${count} 处匹配`, `${count} 件一致`))
 
   const lines = numberOf(meta["lines"])
-  if (lines !== undefined) bits.push(`${lines} line${lines === 1 ? "" : "s"}`)
+  if (lines !== undefined) bits.push(uiText(`${lines} line${lines === 1 ? "" : "s"}`, `${lines} 行`, `${lines} 行`))
 
   // The two network ones. HTTP status is judged separately from exit — 200 and exit 0
   // aren't the same thing, and a 404 page was still "successfully" fetched
   const status = numberOf(meta["status"])
   if (status !== undefined) bits.push(String(status))
   const hits = numberOf(meta["hits"])
-  if (hits !== undefined) bits.push(`${hits} result${hits === 1 ? "" : "s"}`)
+  if (hits !== undefined) bits.push(uiText(`${hits} result${hits === 1 ? "" : "s"}`, `${hits} 条结果`, `${hits} 件`))
 
   // What the user picked (ask), or what the dispatched thing is called (task / job).
   // This line is the only thing visible when looking back through the record — without
@@ -640,7 +689,7 @@ export function outcomeLine(part: ToolPart, root = ""): string {
   const job = meta["job"]
   if (typeof job === "string" && job.length > 0) bits.push(job)
 
-  if (meta["truncated"] === true) bits.push("truncated")
+  if (meta["truncated"] === true) bits.push(uiText("truncated", "已截断", "一部省略"))
 
   if (bits.length > 0) return bits.join(" · ")
   // When falling back to the first output line, shorten workspace paths — an absolute

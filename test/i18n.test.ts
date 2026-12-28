@@ -88,9 +88,9 @@ describe("interface language", () => {
 
   test("command hints follow the language", () => {
     setInterfaceLanguage("en")
-    const english = commands().find((command) => command.name === "/view")?.hint
+    const english = commands().find((command) => command.name === "/model")?.hint
     setInterfaceLanguage("ja")
-    expect(commands().find((command) => command.name === "/view")?.hint).not.toBe(english)
+    expect(commands().find((command) => command.name === "/model")?.hint).not.toBe(english)
   })
 
   test("the standalone auth screen follows the saved interface language", () => {

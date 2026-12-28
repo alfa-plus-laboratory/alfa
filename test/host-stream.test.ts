@@ -236,7 +236,7 @@ describe("permission", () => {
     d.user("go")
     const request = await d.wait(asks)
     expect(request["request"]).toMatchObject({ tool_name: "AskUserQuestion", input: { questions: [
-      { question: "Which DB?", header: "Which DB", multiSelect: false, options: [{ label: "SQLite (Recommended)", description: "one file" }, { label: "Postgres", description: "" }] },
+      { question: "Which DB?", header: "", multiSelect: false, options: [{ label: "SQLite (Recommended)", description: "one file" }, { label: "Postgres", description: "" }] },
       { multiSelect: true }, {}, {},
     ] } })
     d.send(allow(request, { updatedInput: {
@@ -282,8 +282,10 @@ describe("interrupt", () => {
     await d.wait((line) => blocks([line], "tool_use").length > 0)
     const id = d.user("do the other thing")
     await d.control({ subtype: "interrupt", send_now: true })
-    expect(await d.result()).toMatchObject({ subtype: "error_during_execution" })
-    expect(await d.result(2)).toMatchObject({ subtype: "success", result: "changed", user_message_uuids: [id] })
+    // The model was done when its command was stopped, and what it used is known
+    const used = { input_tokens: 10, output_tokens: 5 }
+    expect(await d.result()).toMatchObject({ subtype: "error_during_execution", usage: used, modelUsage: { "stub/m": { inputTokens: 10, outputTokens: 5 } } })
+    expect(await d.result(2)).toMatchObject({ subtype: "success", result: "changed", user_message_uuids: [id], usage: used })
     expect(blocks(d.lines, "tool_result")[0]!["content"]).toStartWith("[Request interrupted by user")
     await d.end()
   })

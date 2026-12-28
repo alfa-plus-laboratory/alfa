@@ -129,6 +129,43 @@ test("★ switching the mode ends neither the turn nor a server, and says what g
   const before = bench.notices.length
   await host.setMode("auto")
   expect(bench.notices).toHaveLength(before)
+  await host.close()
+})
+
+test("★ thinking and effort are one setting, and the session says what the next request says", async () => {
+  const host = await bench.open(), said = () => [host.thinking(), host.effort()]
+  const sent = async () => { await host.runTurn({ text: "hi" }); const { chat_template_kwargs: template, reasoning_effort: effort } = server.requests.at(-1); return [template?.enable_thinking, effort] }
+  expect(said()).toEqual([undefined, undefined])
+  host.setEffort("high")
+  expect([said(), await sent()]).toEqual([[undefined, "high"], [undefined, "high"]])
+  host.setThinking(false)
+  expect([said(), await sent()]).toEqual([[false, "none"], [false, undefined]])
+  // The level is back with it
+  host.setThinking(true)
+  expect(said()).toEqual([true, "high"])
+  host.setEffort("none")
+  expect([said(), await sent()]).toEqual([[false, "none"], [false, undefined]])
+  host.setEffort("low")
+  expect([said(), await sent()]).toEqual([[undefined, "low"], [undefined, "low"]])
+  host.setEffort("none")
+  host.setEffort(undefined)
+  expect([said(), await sent()]).toEqual([[undefined, undefined], [undefined, undefined]])
+  await host.close()
+
+  // And the same after a restart, also with what older versions stored side by side
+  for (const [stored, options, state] of [
+    [{ thinking: false, effort: "high" }, {}, [false, "none"]],
+    [{ effort: "none" }, {}, [false, "none"]],
+    [{ effort: "none" }, { thinking: true }, [true, undefined]],
+    [{ thinking: false }, { effort: "high" }, [undefined, "high"]],
+    [{ thinking: true, effort: "high" }, { effort: "none" }, [false, "none"]],
+    [{ thinking: false, effort: "high" }, { effort: null }, [undefined, undefined]],
+  ] as const) {
+    bench.setConfig({ thinking: undefined, effort: undefined, ...stored })
+    const next = await bench.open({ ...options })
+    expect([next.thinking(), next.effort()] as unknown[]).toEqual([...state])
+    await next.close()
+  }
 })
 
 test("by default they are remembered", async () => {

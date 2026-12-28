@@ -129,7 +129,6 @@ try:
     wait_for('修改完成')
     assert Handler.requests[-1].get('max_tokens',Handler.requests[-1].get('max_completion_tokens'))==64000, 'active output limit was not applied to request'
     send('/context\r');wait_for('/cache-hit')
-    # At 40 columns a report row is two lines, with the input box redrawn between them
     resize(100)
     cache_start=len(capture)
     send('/cache-hit\r');wait_for('Details: /debugger')
@@ -167,13 +166,13 @@ try:
     send('\x1b');time.sleep(0.2)
     send('hello\r');wait_for('接続成功')
     assert Handler.requests[-1]['model']=='mock', 'save-only must not switch the active model'
-    send('/');wait_for('Directory access grants')
+    send('/');wait_for('folders outside the workspace')
     send('sett\t\r');wait_for('Settings')
     send('providers\r');wait_for('Manage connections')
-    send('add\r');wait_for('Provider template')
-    for text,needle in [('custom','Connection name'),('local2','API protocol'),('openai-chat','API base URL'),(base,'Local authentication'),('none','Model ID'),('mock','Context window tokens'),('','Ready to connect?'),('test','Connected successfully')]:
+    send('add\r');wait_for('type to search')
+    for text,needle in [('custom','Connection name'),('local2','API protocol'),('openai-chat','API address'),(base,'need a key?'),('none','Model ID'),('mock','Context window in tokens'),('','Is this right?'),('test','use it in this session')]:
         send(text+'\r');wait_for(needle)
-    send('switch\r');wait_for('Active model: local2/mock')
+    send('switch\r');wait_for('Active model: local2/mock');time.sleep(0.6)
     send('\x1b');time.sleep(0.2)
     # The next steps run commands. Where the kernel sandbox can't start (Ubuntu restricts user
     # namespaces) alfa rightly refuses to, so they run without it everywhere.
@@ -201,7 +200,7 @@ try:
     send('/permission auto\r');wait_for('permission mode:')
     trust_start=len(capture)
     # Auto asks about one thing itself: the first read outside the workspace.
-    send('trust-fixture-request\r');wait_for('Approve · path.read')
+    send('trust-fixture-request\r');wait_for('Approve · read outside')
     send('s');wait_for('full-trust-fixture complete')
     assert 'Approve · bash'.encode() not in bytes(capture[trust_start:])
     assert b'allowed without asking' not in bytes(capture[trust_start:])
@@ -211,7 +210,7 @@ try:
     send('/sandbox on\r');wait_for('OS sandbox: on')
     send('/permission default\r');wait_for('permission mode:')
     send('/sandbox\r');wait_for('OS sandbox: on')
-    send('/access\r');wait_for('Initial root:')
+    send('/access\r');wait_for('Workspace:')
     start_approval=len(capture)
     send('permission-parent\r');wait_for('Approve · read')
     send('a\r')
@@ -260,10 +259,9 @@ try:
     fresh_start=len(capture)
     proc=subprocess.Popen(cli,stdin=slave,stdout=slave,stderr=slave,env=fresh_env,start_new_session=True)
     os.close(slave)
-    wait_for('Provider template')
-    for text,needle in [('custom','Connection name'),('first-run','API protocol'),('openai-chat','API base URL'),('','Enter a complete http(s)'),(base,'Local authentication'),('key','API key —'),('fake-secret-onboard-fixture','Model ID'),('mock','Context window tokens'),('','Ready to connect?'),('test','Connected successfully')]:
+    wait_for('type to search')
+    for text,needle in [('custom','Connection name'),('first-run','API protocol'),('openai-chat','API address'),('','Enter a complete http(s)'),(base,'need a key?'),('key','API key (blank'),('fake-secret-onboard-fixture','Model ID'),('mock','Context window in'),('','Is this right?'),('test','alfa 0.')]:
         send(text+'\r');wait_for(needle)
-    send('default\r');wait_for('alfa 0.')
     send('/exit\r')
     deadline=time.monotonic()+15
     while proc.poll() is None and time.monotonic()<deadline:

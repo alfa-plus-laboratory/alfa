@@ -50,19 +50,19 @@ const POOL: (() => string)[] = [
   () => uiText("/rewind takes back edits or a message", "/rewind 撤回文件修改或对话", "/rewind で編集や会話を取り消し"),
   () => uiText("/setting — model, theme, permissions", "/setting 管理模型、主题与权限", "/setting でモデル・テーマ・権限"),
   () => uiText("Shift-Tab cycles the permission mode", "Shift-Tab 切换权限模式", "Shift-Tab で権限モード切替"),
-  () => uiText("Enter while it works slips your note in", "运行中按 Enter，消息会插进当前任务", "実行中の Enter で指示を差し込めます"),
+  () => uiText("Enter while it works adds to the task", "运行中按 Enter，消息会交给当前任务", "実行中の Enter で指示を差し込めます"),
   () => uiText("Ctrl-J or Alt-Enter adds a new line", "Ctrl-J 或 Alt-Enter 换行", "Ctrl-J か Alt-Enter で改行"),
   () => uiText("Ctrl-V pastes a clipboard image", "Ctrl-V 粘贴剪贴板里的图片", "Ctrl-V でクリップボード画像を貼付"),
-  () => uiText("/agentflow runs subagents in parallel", "/agentflow 让子代理并行干活", "/agentflow でサブエージェント並列化"),
-  () => uiText("/agents lists subagents, working or finished", "/agents 查看工作中与已结束的子代理", "/agents で作業中・終了済みを確認"),
+  () => uiText("/agentflow runs subagents in parallel", "/agentflow 让多个子代理并行工作", "/agentflow でサブエージェント並列化"),
+  () => uiText("/agents lists subagents, working or finished", "/agents 查看子代理的进度和结果", "/agents で作業中・終了済みを確認"),
   () => uiText("/jobs lists background processes", "/jobs 查看后台进程", "/jobs でバックグラウンド処理を確認"),
   () => uiText("/detail <id> shows a tool's full output", "/detail <id> 查看工具完整输出", "/detail <id> でツールの全出力"),
-  () => uiText("/think toggles extended thinking", "/think 开关深度思考", "/think で拡張思考を切替"),
+  () => uiText("/think toggles extended thinking", "/think 开关扩展思考", "/think で拡張思考を切替"),
   () => uiText("/effort sets how hard it reasons", "/effort 设置推理强度", "/effort で推論の強さを設定"),
   () => uiText("/cache-hit shows the prompt cache hit rate", "/cache-hit 查看缓存命中率", "/cache-hit でキャッシュヒット率"),
   () => uiText("/init writes AGENTS.md for this repo", "/init 为本项目生成 AGENTS.md", "/init で AGENTS.md を作成"),
-  () => uiText("/mcp manages connected MCP servers", "/mcp 管理已连接的 MCP 服务", "/mcp で MCP サーバーを管理"),
-  () => uiText("/skills lists the playbooks it can open", "/skills 查看可用技能", "/skills で使えるスキル一覧"),
+  () => uiText("/mcp manages connected MCP servers", "/mcp 管理 MCP 服务器", "/mcp で MCP サーバーを管理"),
+  () => uiText("/skills lists the skills it can use", "/skills 查看可用的 skill", "/skills で使えるスキル一覧"),
   () => uiText("/language switches UI or reply language", "/language 切换界面或回复语言", "/language で表示・返答言語を切替"),
   () => uiText("/history-clean removes old sessions", "/history-clean 清理旧会话", "/history-clean で古い履歴を削除"),
 ]
@@ -121,5 +121,5 @@ export function allTips(): string[] {
 
 /** The label drawn before the tip, in its own colour, so it can't be taken for typed text. */
 export function tipLabel(): string {
-  return uiText("tips", "tips", "ヒント")
+  return uiText("tip", "提示", "ヒント")
 }

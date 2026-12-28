@@ -27,7 +27,6 @@ import { sandboxStartupMessage } from "./sandbox-message.ts"
 import { homedir } from "node:os"
 import { join, relative, resolve, isAbsolute } from "node:path"
 import { parseArgs } from "node:util"
-import { answerText } from "../agent/answer.ts"
 import type { UIEvent } from "../agent/events.ts"
 import { buildRegistry, defaultModelSpec } from "../llm/setup.ts"
 import { resolveShell } from "../env/shell.ts"
@@ -41,7 +40,7 @@ import { loadConfig, rememberPermission, renewPermissionMode, saveConfig, Invali
 import { setInterfaceLanguage, t, uiText } from "../i18n/index.ts"
 import { loadAuth, readableByOthers } from "../config/auth.ts"
 import { authCommand, authUsage } from "./auth.ts"
-import { parseModelRef } from "../llm/registry.ts"
+import type { LLMRegistry } from "../llm/registry.ts"
 import { isReasoningEffort, NoCredentialsError, REASONING_EFFORTS, UnknownModelError, type ModelInfo, type ModelRef } from "../llm/types.ts"
 import { discoverInstructions } from "../prompt/instructions.ts"
 import { forgetMachineModels, readEndpoint } from "../host/endpoint.ts"
@@ -58,6 +57,7 @@ import { firstFolderReview } from "./trust.ts"
 import { discoverMemories } from "../prompt/memory.ts"
 import { MODE_NAMES, parseMode, WIRE_MODES, type ModeChoice } from "../permission/mode.ts"
 import { killAll as killAllJobs } from "../tool/bash/jobs.ts"
+import { AnswerStream } from "./answer-stream.ts"
 import { ask } from "./ask.ts"
 import { hangupIgnored } from "../env/hangup.ts"
 import { PRODUCT, programName } from "../env/program.ts"
@@ -73,13 +73,14 @@ import { LiveRegion } from "./live.ts"
 import { FileIndex } from "./mentions.ts"
 import { displayPath, saveClipboardImage, saveDataImages } from "../host/attachments.ts"
 import { pickSession } from "./picker.ts"
-import { compact as compactNumber } from "../util/format.ts"
+import { compact as compactNumber, windowSize } from "../util/format.ts"
 import { commandLines, Renderer, userLines } from "./render.ts"
 import { Shell } from "./shell.ts"
 import { Activity, turnReceipt } from "./activity.ts"
 import { footerLines } from "./footer.ts"
 import { pinnedRows } from "./pinned.ts"
 import { Tips } from "./tips.ts"
+import { displayWidth, padToWidth } from "./width.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { brandMark, clearInteractiveViewport } from "./brand.ts"
 import { setColorEnabled, theme, setTheme, currentTheme, type ThemeName } from "./theme.ts"
@@ -134,14 +135,12 @@ Options:
       --resume [id]     go on with this session; without an id, choose from a list
       --session-id <id> id of the new session, a UUID
       --fork-session    with --resume or --continue: go on in a copy
-      --report <path>   write machine-readable invocation metrics
+      --report <path>   write the figures of this run to a JSON file
       --thinking        enable extended thinking where supported
-      --effort <level>  none | low | medium | high | xhigh | max (default: provider's)
+      --effort <level>  none | low | medium | high | xhigh | max (default: the model's)
       --reasoning       show the model's reasoning as it streams
       --no-color        disable ANSI colors
       --no-markdown     print the model's replies as raw text
-      --plain           compatibility alias (scrollback is now the default)
-      --no-mouse        compatibility alias; native selection is always enabled
       --permission <m>  confirm | default | acceptEdits | plan | auto (shift-tab
                         switches between these), or bypass | dontAsk
       --permission-mode <m>
@@ -160,19 +159,19 @@ Options:
   -v, --version         print version
 
 Interactive keys:
-  enter                 send (queues while a turn is running)
+  enter                 send; while it works, it sees the message at its next step
   ctrl-j / alt-enter    newline
-  ctrl-l                clear and redraw the viewport
+  ctrl-l                redraw the screen
   ctrl-v                paste an image from the clipboard (also: @image.png)
   esc                   interrupt the current turn
-  /detail               retrieve full tool output from the session
+  /detail               show a tool call in full
   shift-tab             next permission mode
-  /                     command palette (/resume switches sessions)
+  /                     commands
   ctrl-c                clear input; twice on an empty line to exit
 
 Credentials:
-  ${me} auth login             save a provider (stored 0600 in your home dir)
-  ${me} auth list              show configured providers, keys masked
+  ${me} auth login             save a provider and its key
+  ${me} auth list              show the providers, keys masked
 
   Environment variables always override stored values:
     ANTHROPIC_API_KEY  [ANTHROPIC_BASE_URL]
@@ -180,6 +179,12 @@ Credentials:
     ALFA_KEY_<NAME>  [ALFA_BASE_URL_<NAME>]
     ALFA_MODEL
 `
+}
+
+/** A wrong command line stops here: nothing is read, sent or stored */
+function refuse(why: string): number {
+  process.stderr.write(theme.red(`${why}\n`) + theme.dim(`\n${programName()} --help\n`))
+  return 2
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
@@ -217,9 +222,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         //   typing it as shown gets an error — this project has been bitten once already.
         "no-color": { type: "boolean", default: false },
         // Same as above: every --no-xxx must be declared explicitly
+        // Without effect since the full-screen view went. Accepted, because old aliases have them
         "no-mouse": { type: "boolean", default: false },
-        "no-markdown": { type: "boolean", default: false },
         plain: { type: "boolean", default: false },
+        "no-markdown": { type: "boolean", default: false },
         // Both are long options only: -c is already --cwd, and making a -c mean --continue
         // would trade one letter for a whole class of "I thought it changed directory"
         // accidents
@@ -241,8 +247,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       allowPositionals: true,
     })
   } catch (error) {
-    process.stderr.write(theme.red(`${(error as Error).message}\n\n`) + usage())
-    return 2
+    // The rest of parseArgs' sentence is about positional arguments, which there are none of
+    return refuse((error as Error).message.split(". To specify")[0]!)
   }
 
   const flags = parsed.values
@@ -255,11 +261,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return 0
   }
 
-  /** A wrong command line stops here: nothing is read, sent or stored */
-  const refuse = (why: string): number => {
-    process.stderr.write(theme.red(`${why}\n`) + theme.dim(`\n${programName()} --help\n`))
-    return 2
-  }
   // ★ A stray word is no detail to skip over. `alfa hots probe` used to start a session, and
   //   what the caller piped in, a key included, went to the model as the first message
   if (parsed.positionals.length > 0) return refuse(`Unknown command "${parsed.positionals[0]}".`)
@@ -309,6 +310,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    * midway would leave the calling script hanging.
    */
   const canPrompt = (): boolean => !oneShot && !lines && process.stdin.isTTY === true && process.stdout.isTTY === true
+  // Usually a script whose variable is empty: going on in a new session would look like success
+  if (resume === "" && !canPrompt()) return refuse("--resume needs a session id here, because nobody can choose from the list. --continue takes the latest session.")
 
   // ── Model ──
   let config: import("../config/config.ts").Config
@@ -353,9 +356,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   let registry = buildRegistry({ config, auth })
   let spec = flags.model ?? defaultModelSpec({ config, auth })
   /** A person is told the command. A program gets a word it knows: it has a page of its own for this */
-  const notConfigured = (why: string, ...more: string[]): number => {
+  const notConfigured = (why: string, more = ""): number => {
     if (driven || outputFormat !== "text") process.stderr.write(`not_configured: ${why}\n`)
-    else process.stderr.write(theme.red(`${why}\n`) + theme.dim(`\n${more.join("\n")}\n`))
+    else process.stderr.write(theme.red(`${why}\n`) + (more ? theme.dim(`\n${more}`) : ""))
     return 1
   }
   /**
@@ -368,10 +371,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    *   on a prompt waiting for input is much harder to debug than an error message.
    */
   if (!spec) {
-    if (!canPrompt()) return notConfigured("No model configured.", `Run: ${programName()} auth login`)
+    if (!canPrompt()) return notConfigured(uiText("No model is set up yet.", "尚未设置模型。", "モデルがまだ設定されていません。"), manualSetupHint())
     const result = await onboard("no-model")
     if (!result.spec) {
-      if (!result.hinted) process.stdout.write(manualSetupHint())
+      if (!result.hinted) process.stdout.write(manualSetupHint(true))
       return result.cancelled ? 0 : 1
     }
     // Onboarding just wrote a provider and key to disk, so both must be reloaded — the
@@ -397,7 +400,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   try {
     // Resolve once up front: missing credentials must be spelled out before the user
     // types anything
-    model = { spec, ref: parseModelRef(spec), info: registry.resolve(spec).info }
+    model = modelNamed(registry, spec)
   } catch (error) {
     if (error instanceof NoCredentialsError || error instanceof UnknownModelError) {
       // A model is configured but there's no key for it — equally "not set up yet", equally
@@ -409,13 +412,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           spec = result.spec
           config = loadConfig()
           registry = buildRegistry({ config, auth: loadAuth() })
-          model = { spec, ref: parseModelRef(spec), info: registry.resolve(spec).info }
+          model = modelNamed(registry, spec)
         } else {
-          if (!result.hinted) process.stdout.write(manualSetupHint())
+          if (!result.hinted) process.stdout.write(manualSetupHint(true))
           return result.cancelled ? 0 : 1
         }
       } else {
-        return notConfigured(error.message, `Configured providers: ${registry.ids().join(", ") || "(none)"}`, `Add one with: ${programName()} auth login`)
+        // The other messages name a command or the providers there are
+        return notConfigured(error.message, error instanceof UnknownModelError && error.known.length === 0 ? manualSetupHint() : "")
       }
     } else {
       throw error
@@ -559,7 +563,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       ...(oneShot ? { output: process.stderr } : {}),
       region,
       ...(signal ? { signal } : {}),
-    }))
+    })).then((decision) => {
+      // Without a word about what was wrong the model would only guess again
+      if (request.cause === "plan" && decision === "reject") host.interrupt()
+      return decision
+    })
   /**
    * Questions get the live card when the live area can draw one, the scrollback otherwise
    * (see cli/ask.ts); the record left behind is the ask tool's own lines either way.
@@ -578,7 +586,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    * Receipts for user actions go into the transcript; auto's silent allows don't get a
    * receipt of their own.
    */
-  const receipt = (line: string): void => renderer.line(line)
+  const receipt = (line: string): void => renderer.notice(line)
   /**
    * Replies go into the same timeline as the model's text. While an interactive slash
    * command runs (asCommand), they hang under its echo instead of as bare lines — see
@@ -640,7 +648,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     modelsChanged: setModelChoices,
   }
 
-  const answer = new AnswerLast((text) => { renderer.newlineIfNeeded(); renderer.write(`${text}\n`) })
+  const answer = new AnswerStream(process.stdout, (text) => { renderer.newlineIfNeeded(); renderer.write(`${text}\n`) }, {
+    terminal: process.stdout.isTTY === true, markdown: process.stdout.isTTY === true && flags["no-markdown"] !== true,
+  })
   let host: HostSession
   try {
     host = await openSession(options, oneShot ? { ...view, event: (event) => { if (!answer.take(event)) view.event(event) } } : view)
@@ -676,10 +686,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
    */
   let pendingReset: ResetTarget[] = []
 
+  /** With the reader of a pipe, not only on the way there */
+  const written = (): Promise<void> => new Promise((resolve) => process.stdout.write("", () => resolve()))
   /** The time-boxed shutdown. The store may be held by a turn's unfinished write */
   const shutdownSoon = async (): Promise<void> => {
     const forced = new Promise<void>((resolve) => setTimeout(resolve, HANGUP_SHUTDOWN_MS).unref?.())
-    await Promise.race([shutdown(), forced])
+    await Promise.race([shutdown().then(written), forced])
   }
   /**
    * SIGTERM, SIGINT and the closed terminal, in every mode. The default action ends only
@@ -696,14 +708,17 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 
   // ── One-shot mode ──
   if (oneShot) {
+    beforeClose = () => answer.end()
+    // `alfa -p … | head`: nobody reads on. 128 + SIGPIPE, as for any program in a pipe
+    process.stdout.on("error", () => void shutdownSoon().finally(() => process.exit(141)))
     // The run is over with the last answer, so nothing is compacted behind it
     const queue = new TurnQueue(host, {}, { compactWhenIdle: false })
     const asked = expandOneShot(prompt, { root, receipt, reply })
     queue.submit(await skillTurn(host.skillSet(), asked) ?? { text: asked })
     const result = await queue.drain()
-    const text = result.error === undefined && !result.interrupted ? answerText(host.store.listLive(host.session.id)) : ""
+    answer.end()
     await shutdown()
-    if (text.length > 0) await new Promise<void>((resolve) => process.stdout.write(`${redact(text)}\n`, () => resolve()))
+    await written()
     return result.interrupted ? 130 : finished(result) ? 0 : 1
   }
 
@@ -770,29 +785,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 }
 
-/**
- * `-p` prints its answer and nothing else on stdout, once the run is over. What the model says
- * on the way goes to stderr. Which of the two a text is shows only when its message is over:
- * "Let me look at the file" is followed by a tool call.
- */
-class AnswerLast {
-  private texts: string[] = []
-
-  /** @param aside where text goes that turned out not to be the answer */
-  constructor(private readonly aside: (text: string) => void) {}
-
-  /** True = it is about the text of a message, which the view must not print itself */
-  take(event: UIEvent): boolean {
-    // The reply broke off and starts again
-    if (event.type === "message.restart") this.texts = []
-    if (event.type === "message.start" || (event.type === "tool.state" && this.texts.length > 0) || (event.type === "message.end" && event.message.error)) {
-      for (const text of this.texts.splice(0)) this.aside(text)
-    }
-    if (event.type !== "part.start" && event.type !== "part.delta" && event.type !== "part.end") return false
-    if (event.part.type !== "text") return false
-    if (event.type === "part.end" && event.part.text.trim().length > 0) this.texts.push(event.part.text)
-    return true
-  }
+const modelNamed = (registry: LLMRegistry, spec: string): { spec: string; ref: ModelRef; info: ModelInfo } => {
+  const { info } = registry.resolve(spec)
+  return { spec, ref: info.ref, info }
 }
 
 /** parseArgs knows options with a value and options without. These two may have one */
@@ -840,12 +835,6 @@ async function upgradeSubcommand(argv: string[]): Promise<number> {
       return 0
     case "blocked":
       process.stderr.write(theme.red(`  ✗ ${outcome.why}\n`))
-      return 1
-    // Nobody can cancel on the command-line path (no overlay, no signal passed). It's
-    // written here so the compiler keeps an eye on this switch — add a status later and
-    // this errors immediately
-    case "cancelled":
-      process.stderr.write(theme.yellow(`  ${t.upgradeCancelled}\n`))
       return 1
   }
 }
@@ -921,6 +910,7 @@ async function authSubcommand(argv: string[]): Promise<number> {
         // Same as above: must be declared explicitly; parseArgs doesn't understand
         // --no-verify's negation semantics
         "no-verify": { type: "boolean", default: false },
+        "no-key": { type: "boolean", default: false },
         "no-color": { type: "boolean", default: false },
       },
       allowPositionals: true,
@@ -936,6 +926,7 @@ async function authSubcommand(argv: string[]): Promise<number> {
     ...(values.type ? { type: values.type } : {}),
     ...(values["base-url"] ? { baseURL: values["base-url"] } : {}),
     ...(values.model ? { model: values.model } : {}),
+    noKey: values["no-key"] === true,
     verify: values["no-verify"] !== true,
   })
 }
@@ -969,19 +960,20 @@ function noticeUpdate(deps: InteractiveDeps): void {
 
 function banner(deps: InteractiveDeps): void {
   const { renderer } = deps
-  const label = (text: string) => theme.dim(`  ${text.padEnd(6)} `)
-  const warn = (line: string) => renderer.line(theme.yellow(`  ${line}`))
-  const danger = (line: string) => renderer.line(theme.red(`  ${line}`))
+  const column = Math.max(...[t.bannerModel, t.bannerWindow, t.bannerCwd, t.bannerRoot, t.bannerRules].map(displayWidth))
+  const label = (text: string) => theme.dim(`  ${padToWidth(text, column)} `)
+  const warn = (line: string) => renderer.notice(theme.yellow(`  ${line}`))
+  const danger = (line: string) => renderer.notice(theme.red(`  ${line}`))
   renderer.line(theme.bold(`alfa ${VERSION}`))
   renderer.line(label(t.bannerModel) + theme.dim(deps.spec()))
   // How big the window is should be known before starting work: it decides how long this
   // session can go on, and finding out halfway through that it's only 120k is too late
   const snapshot = deps.meter.snapshot
   renderer.line(
-    label(t.bannerWindow) + theme.dim(t.bannerWindowValue(compactNumber(snapshot.limit), compactNumber(snapshot.budget))),
+    label(t.bannerWindow) + theme.dim(t.bannerWindowValue(windowSize(snapshot.limit), compactNumber(snapshot.budget))),
   )
-  renderer.line(label(t.bannerCwd) + theme.dim(deps.cwd))
-  if (deps.root !== deps.cwd) renderer.line(label(t.bannerRoot) + theme.dim(deps.root))
+  renderer.line(label(t.bannerCwd) + theme.dim(homePath(deps.cwd)))
+  if (deps.root !== deps.cwd) renderer.line(label(t.bannerRoot) + theme.dim(homePath(deps.root)))
   renderer.line(label(t.bannerRules) + rulesLine(deps))
   // Falling back to PowerShell / cmd is an **invisible input**: it decides what syntax the
   // model should write and whether every command gets asked about separately, and if not a
@@ -1276,7 +1268,7 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
           startInBypass: () => rememberPermission("bypass"),
           models: () => deps.models.choices(),
           setLimit: limit => deps.models.setLimit(limit),
-          state: () => ({ sandbox: deps.access.sandboxEnabled, limit: deps.models.limit(), model: deps.spec(), classifier: deps.models.classifier(), classifierOff: !deps.models.classifierEnabled(), permission: deps.gate.permissionMode, trust: deps.trust.state(), interface: deps.language.interface, reply: deps.language.reply, check: deps.check.enabled(), thinking: deps.thinking(), effort: deps.effort(), agentflow: deps.agentflow(), autoCompact: deps.autoCompact(), theme: currentTheme(), toolOutput, animation, reasoning: reasoningDisplay }),
+          state: () => ({ sandbox: deps.access.sandboxEnabled, limit: deps.models.limit(), model: deps.spec(), classifier: deps.models.classifier(), classifierOff: !deps.models.classifierEnabled(), permission: deps.gate.permissionMode, trust: deps.trust.state(), interface: deps.language.interface, reply: deps.language.reply, check: deps.check.enabled(), thinking: deps.thinking() ?? deps.models.thinksUnasked(), effort: deps.effort(), agentflow: deps.agentflow(), autoCompact: deps.autoCompact(), theme: currentTheme(), toolOutput, animation, reasoning: reasoningDisplay }),
           appearance: (key, value) => {
             const config = loadConfig()
             config.appearance = { ...config.appearance, [key]: value }
@@ -1338,7 +1330,7 @@ async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<number>
     return deps.asCommand(() => slashCommand(text, deps, done).catch((error): SlashOutcome => {
       deps.reply(describe(error))
       return true
-    }))
+    })).finally(() => shell.paint())
   }
 
   /**

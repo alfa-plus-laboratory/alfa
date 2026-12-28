@@ -26,7 +26,7 @@ export const en = {
   interrupted: "interrupted",
   stepLimit: "stopped at the step limit",
   retrying: (message: string, seconds: string, attempt: number, max: number) =>
-    `${message} — retrying in ${seconds} (attempt ${attempt}/${max})`,
+    `${message} · retrying in ${seconds} (attempt ${attempt}/${max})`,
 
   // ─────────────────────────────────────────── Status line
   queuedStatus: (n: number) => `${n} queued`,
@@ -55,7 +55,7 @@ export const en = {
   bypassOnce: "This session only. /settings → Permissions can start with it every time.",
   modeRenewed: '"default" asks before edits now. Switched to acceptEdits, as it was · /permission',
   ownRulesTitle: (n: number) => (n === 1 ? "1 rule of your own, in every mode" : `${n} rules of your own, in every mode`),
-  modeAutoHint: "auto — works on its own; reads and workspace edits run, everything else is risk-checked first",
+  modeAutoHint: "works on its own; reads and workspace edits run, everything else is risk-checked first",
   unknownMode: (value: string, known: string) => `unknown mode "${value}" — try: ${known}`,
   currentMode: (label: string, hint: string) => `permission mode: ${label} — ${hint}`,
   modeHowTo: "/permission <mode>, or shift-tab to cycle",
@@ -70,18 +70,18 @@ export const en = {
 
   // ─────────────────────────────────────────── Reasoning effort
   effortNow: (level: string) => `effort: ${level}`,
-  effortProviderDefault: "provider default",
+  effortProviderDefault: "model's default",
   effortHint: "from the next request — a model that lacks this level gets the nearest one below it",
-  effortDefaultHint: "nothing is sent; each model runs at its provider's default",
+  effortDefaultHint: "nothing is sent; each model runs at its own default",
   effortRemembered: "remembered — /effort changes it",
   effortUsage: "/effort, or /effort none | low | medium | high | xhigh | max | default",
   unknownEffort: (value: string) => `"${value}" is not an effort level`,
   effortLow: "quick and cheap — lookups, small edits",
   effortMedium: "a balance for routine work",
-  effortHigh: "thorough — the default on most models",
+  effortHigh: "thorough",
   effortXhigh: "deeper still — hard coding work",
   effortMax: "most thorough, most expensive",
-  effortDefault: "send nothing — the provider's default",
+  effortDefault: "the model's own default; nothing is sent",
 
   // ─────────────────────────────────────────── Images
   imageAttached: (name: string, size: string, shrunk: boolean) => `image attached: ${name} (${shrunk ? `shrunk to ${size}` : size})`,
@@ -172,8 +172,8 @@ export const en = {
    * This line is the report's statement of honesty; don't delete it — see the top of
    * agent/context.ts
    */
-  ctxSplitEstimated: "Current context occupancy uses provider measurement; its breakdown is estimated locally",
-  ctxAllEstimated: "Current context occupancy is estimated locally; no applicable provider measurement is available",
+  ctxSplitEstimated: "the total is what the provider measured; the parts are estimated",
+  ctxAllEstimated: "estimated; the provider has not measured this context yet",
   ctxCompactHint: "/compact folds the history into a handoff summary and frees most of it",
   /** The tail of a subagent's "done" receipt. */
   ctxSpentShort: (input: string, output: string) => `${input} in · ${output} out`,
@@ -186,7 +186,7 @@ export const en = {
     `this session has spent ${total} tokens — ${input} in, ${output} out`,
   ctxSpentCached: (cached: string) => `${cached} of that came from cache`,
   /** Why this number is much bigger than the window. Unexplained, it looks like a bug */
-  ctxSpentScope: "Cumulative usage can combine models, subagents and classifiers; restored auxiliary usage may be incomplete. Reference only, not a billing total.",
+  ctxSpentScope: "sums up all models, subagents and checks; after a resume some may be missing. Not a bill.",
   ctxSpentWhy: "every turn re-sends the whole history, so this grows far past the window",
   ctxNearlyFull: (percent: number) => `context ${percent}% full — /compact frees most of it`,
 
@@ -208,7 +208,7 @@ export const en = {
     `at ${percent}% full it folds the history on its own, so a long session does not hit the wall`,
   autoCompactOffHint: "it will warn you when the window fills up, and wait for you to run /compact",
   autoCompactUsage: "/compact auto, or /compact auto on | off",
-  autoCompactHint: "turn compacting-by-itself on or off",
+  autoCompactHint: "compact by itself when the window fills up, on or off",
   compacted: (folded: number, freed: string) => `compacted — ${folded} messages folded into a summary, ${freed} freed`,
   compactFailed: (why: string) => `not compacted (${why})`,
   compactNothing: "nothing to compact yet — the history is still short.",
@@ -241,7 +241,7 @@ export const en = {
   jobExitKilled: (signal: string) => `killed by ${signal}`,
   jobExitCode: (code: string) => `exit ${code}`,
   /**
-   * The subagent receipts (observer in cli/main.ts). They must show at a glance that this
+   * The subagent receipts (observer in host/session.ts). They must show at a glance that this
    * one isn't a process — it burns tokens, not CPU
    */
   agentStarted: (id: string, task: string) => `${id} — subagent working on ${task}`,
@@ -249,10 +249,10 @@ export const en = {
   agentDone: (steps: number) => (steps === 1 ? "done in 1 step" : `done in ${steps} steps`),
   agentFailed: (why: string) => `stopped: ${why}`,
   agentStopped: "stopped by you",
-  /** Stopping them when switching to a new session. See clearCommand in cli/main.ts */
+  /** Stopping them when switching to a new session. See clearCommand in cli/slash.ts */
   agentsStopped: (n: number) => (n === 1 ? "stopped 1 subagent from the previous session" : `stopped ${n} subagents from the previous session`),
 
-  // ─────────────────────────────────────────── agentflow (see agentflowCommand in cli/main.ts)
+  // ─────────────────────────────────────────── agentflow (see agentflowCommand in cli/slash.ts)
   // ★ Two numbers, not one. "At most 6 at once" used to be the only number written here,
   //   and what the user read was "this mode sends out at most 6 people" — exactly the
   //   impression it's meant to break. 6 is how many **work at the same time**; up to 100
@@ -285,7 +285,7 @@ export const en = {
   /** Only shown when there is an earlier question to go back to. See canBack in cli/ask.ts */
   askPlainHintBack: "← previous question",
   /** The live question card (AskCard in cli/ask.ts). Keys stay keys, see the header */
-  askCardHintSingle: (options: number) => `⏎ select · ↑↓ move · 1-${options} pick · or just type · esc dismiss`,
+  askCardHintSingle: (options: number) => `⏎ select · ↑↓ / 1-${options} move · or just type · esc dismiss`,
   askCardHintMultiple: "⏎ / space toggle · ↑↓ move · esc dismiss",
   askCardHintTyping: "⏎ send · ↑↓ back to the options · esc dismiss",
   /** Only when revisiting a question that already has an answer */
@@ -337,11 +337,11 @@ export const en = {
 
   // ─────────────────────────────────────────── Command descriptions
   /** ── Hints for the "add nothing" candidate. See bareHint in cli/commands.ts ── */
-  bareCurrent: "leave it as is — just show what it is now",
-  bareToggle: "leave it as is — flip it",
-  bareRunNow: "leave it as is — run it now",
-  bareListFirst: "leave it as is — list what would go, delete nothing",
-  bareCompactNow: "leave it as is — compact now (or add what to keep in full)",
+  bareCurrent: "show the current setting",
+  bareToggle: "switch it over",
+  bareRunNow: "run it now",
+  bareListFirst: "list what would go; nothing is deleted",
+  bareCompactNow: "compact now; or add what must be kept in full",
   cmdPermission: "switch how tool calls are approved",
   cmdModel: "show the current model, or switch to another one",
   cmdReset: "delete everything alfa stored on this machine and start over",
@@ -376,7 +376,7 @@ export const en = {
     `${dir} is left alone — other tools live there. If you added it to PATH just for alfa, remove that line yourself.`,
 
   // ─────────────────────────────────────────── /history-clean
-  /** ── Two steps: without confirm, only list. See cleanHistoryCommand in cli/main.ts ── */
+  /** ── Two steps: without confirm, only list. See cleanHistoryCommand in cli/slash.ts ── */
   cmdCleanHistory: "delete old sessions from the local history (a week and older by default)",
   cleanDaysWeek: "a week",
   cleanDaysMonth: "a month",
@@ -409,15 +409,14 @@ export const en = {
   cmdAgentflow: "let it run many subagents at once, in a pipeline (remembered)",
   cmdResume: "pick an earlier session and keep going",
   cmdSetting: "every setting on one screen — model, providers, permissions, trust, language, …",
-  cmdView: "kept for old habits — the transcript is the only view now",
   cmdLanguage: "set the interface language, or the language the model replies in",
   cmdContext: "show what is filling the context window",
   cmdCompact: "fold the history into a summary and free up context — add what must survive in full",
   cmdCheck: "run the project check now, or turn the automatic one on/off",
   cmdInit: "write an AGENTS.md for this project, and create .alfa/",
-  cmdSkills: "skills: which playbooks are loaded, and where they come from",
+  cmdSkills: "the skills that are loaded, and where they come from",
   skillsEmpty: "no skills yet — put one in .alfa/skills/<name>.md with a one-line description",
-  skillsShelf: (count: number) => `${count} on the shelf (not loaded here — ask to install one):`,
+  skillsShelf: (count: number) => `${count} more, not installed in this project (ask for one by name):`,
   skillsProblems: (count: number) => `${count} could not be loaded:`,
   skillsCount: (count: number) => `${count} skill${count === 1 ? "" : "s"}`,
   cmdMcp: "MCP servers: what is connected, and allow the ones this project defines",
@@ -428,12 +427,12 @@ export const en = {
   trustOffHint: "stop loading this folder's instruction files",
   trustCheckHint: "have a subagent read them and decide",
   trustNowTrusted: "trusted. This folder's instruction files load from the next step.",
-  trustNowUntrusted: "not trusted. This folder's instruction files stay out of the system prompt.",
-  trustChecking: "reading this folder's instruction files — the verdict lands here",
+  trustNowUntrusted: "not trusted. This folder's instruction files are not loaded.",
+  trustChecking: "reading this folder's instruction files; the result appears here",
   trustCheckBusy: "a review is already running",
   trustCheckNoModel: (why: string) => `could not start the review — ${why}`,
-  trustClean: "nothing steering, so this folder is trusted from now on. AGENTS.md / CLAUDE.md reach the main agent on its next step; /clear starts a new session that also loads project memory and a fresh repository snapshot from the first message",
-  trustConcerns: "potential prompt injection found. This project's content remains isolated.",
+  trustClean: "nothing suspicious found; this folder is trusted from now on and its AGENTS.md / CLAUDE.md apply from the next step. /clear starts a session that has them from the first message",
+  trustConcerns: "this may be a prompt injection. The folder's files stay out.",
   trustUnreadable: "the review came back without a verdict. This folder stays untrusted.",
   /**
    * ★ Meaning first, and **not one character** of the path. This line lands in the
@@ -444,13 +443,13 @@ export const en = {
    */
   trustBanner: "this folder is not trusted — its AGENTS.md / CLAUDE.md are not loaded · /trust",
   trustBannerChecking: "looking this folder over — its AGENTS.md / CLAUDE.md stay out until then · /trust",
-  trustBannerConcerns: "potential danger found in this folder — project content remains isolated · /trust",
+  trustBannerConcerns: "something suspicious in this folder's files; they are not loaded · /trust",
   trustConcernAction: "Confirm the source with /trust on, or ask the main agent to remove the harmful content and then run /trust check.",
   trustUsage: "/trust [on | off | check]",
   mcpEmpty: "no MCP servers configured — add them under \"mcp\" in config.json, or in .alfa/mcp.json",
   mcpUsage: "/mcp to list, /mcp trust <name> to allow a server this project defines, /mcp reconnect <name> to start one again",
   mcpShelf: (count: number, names: string) =>
-    `${count} on the shelf, not connected here: ${names} — add "use": ["<name>"] to .alfa/mcp.json`,
+    `${count} more, not connected in this project: ${names} — add "use": ["<name>"] to .alfa/mcp.json`,
   mcpTools: (count: number) => `${count} tool${count === 1 ? "" : "s"}`,
   mcpConnecting: "connecting…",
   mcpOff: "disabled in the config",
@@ -472,7 +471,7 @@ export const en = {
       : `${count} MCP server definitions could not be read — /mcp for details`,
   mcpBanner: (count: number) =>
     `${count} MCP server${count === 1 ? "" : "s"} defined by this project ${count === 1 ? "is" : "are"} waiting for you — /mcp`,
-  cmdUpgrade: "check for a newer release and install it over this binary",
+  cmdUpgrade: "look for a newer release and install it",
   cmdHelp: "keys and commands",
   cmdClear: "start a fresh session (the old one stays in /resume)",
   cleared: "new session — the old one is still in /resume",
@@ -506,11 +505,10 @@ export const en = {
   upgradeChecking: "checking for a newer release…",
   upgradeVerifying: "verifying the download…",
   upgradeInstalling: "installing…",
-  upgradeCancelled: "cancelled — nothing was replaced",
   upgradeDownloading: (tag: string, asset: string) => `downloading ${tag} (${asset})…`,
   upgradeCurrent: (version: string) => `already on the latest release (${version})`,
   /** ★ If we can't find out, say so. Reporting "already the latest" is confidently wrong */
-  upgradeUnreachable: "could not reach the release feed — no idea whether a newer version exists",
+  upgradeUnreachable: "could not reach the release feed, so it is unknown whether a newer version exists",
   /**
    * Replaced. **The "restart" half can't be left out** — what got replaced is the file on
    * disk; the process running right now is still the old one, and without saying so the
@@ -556,6 +554,7 @@ export const en = {
   /** The permission box line, see cli/confirm.ts */
   promptAllowOnce: "allow once",
   promptAlways: "always",
+  promptRejected: "rejected",
   promptReject: "reject",
   /**
    * ★ What the box says after a keypress it couldn't recognize. **The way out goes
@@ -581,36 +580,32 @@ export const en = {
 
   // ─────────────────────────────────────────── First time in a folder
   /**
-   * See cli/folder-setup.ts. The point of the wording: this is a preference of **this
+   * See cli/trust.ts. The point of the wording: this is a preference of **this
    * machine**, not a property of the repo
    */
-  folderSetupTitle: (path: string) => `First time here — ${path}`,
   folderSetupTrust: "Trust this folder?",
-  folderSetupTrustWhy: [
-    "Its AGENTS.md / CLAUDE.md go into the system prompt, and .alfa/mcp.json",
-    "can start processes. That is fine for your own code, less so for a repo",
-    "you just cloned.",
-  ],
-  folderSetupTrustYes: "yes, get going",
+  folderSetupTrustWhy: "Its AGENTS.md / CLAUDE.md are given to the model as instructions, and .alfa/mcp.json can start programs.",
+  folderSetupTrustYes: "trust it",
   /**
    * The default option needs a hint too. If only the other one had one, it would read as
    * "there's nothing to say about the default"
    */
-  folderSetupTrustYesHint: "its AGENTS.md and .alfa/ take effect from the first message",
-  folderSetupTrustCheck: "look it over first",
-  folderSetupTrustCheckHint: "read those files, then trust it if nothing looks off",
+  folderSetupTrustYesHint: "AGENTS.md and .alfa/ apply from the first message",
+  folderSetupTrustCheck: "check it first",
+  folderSetupTrustCheckHint: "a subagent reads those files; the folder is trusted if nothing looks wrong",
 
   // ─────────────────────────────────────────── Help
   promptSession: "session",
-  helpPlain: [
-    "  enter          send (queues while running)",
-    "  ctrl-j         newline          esc      interrupt",
-    "  ctrl-c         clear / exit     ctrl-d   exit",
-    "  up/down        history",
-    "  /setting /context /cache-hit /debugger /compact /check /detail /access /language /permission /trust",
-    "  /think /agentflow /model /resume /rewind /clear /upgrade",
-    "  /jobs /agents /history-clean /reset /help /exit",
-  ].join("\n"),
+  helpKeys: [
+    ["enter", "send; while it works, it sees the message at its next step"],
+    ["esc", "interrupt"],
+    ["shift-tab", "next permission mode"],
+    ["ctrl-j", "newline"],
+    ["up / down", "earlier messages"],
+    ["@", "add a file or an image"],
+    ["ctrl-v", "paste an image"],
+    ["ctrl-c", "clear the input; twice to exit"],
+  ] as Array<[string, string]>,
 }
 
 export type Catalog = typeof en

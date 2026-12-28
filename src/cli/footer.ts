@@ -30,6 +30,7 @@
  * to the end: it's the one number that says whether the next message fits.
  */
 import { gradientGauge, rampPaint } from "./context.ts"
+import { uiText } from "../i18n/index.ts"
 import { compact } from "../util/format.ts"
 import { theme } from "./theme.ts"
 import { displayWidth, elideLeft } from "./width.ts"
@@ -47,8 +48,9 @@ export interface FooterInput {
   speed?: { rate: number; estimated: boolean }
   /** Tokens this session has spent in all; 0 or absent draws nothing */
   spent?: number
-  thinking: boolean
-  effort?: string
+  /** undefined = nothing chosen, the model decides */
+  thinking?: boolean | undefined
+  effort?: string | undefined
 }
 
 export function footerLines(input: FooterInput, width: number): string[] {
@@ -56,9 +58,9 @@ export function footerLines(input: FooterInput, width: number): string[] {
   const pct = rampPaint(input.ratio)(percent) + theme.muted(" ctx")
   const bar = gradientGauge(input.ratio, BAR)
   const cache = input.cache === undefined ? undefined
-    : theme.muted("cache ") + (input.cache === null ? theme.muted("—") : cacheColor(input.cache)(`${Math.round(input.cache * 100)}%`))
+    : theme.muted(uiText("cache ", "缓存 ", "キャッシュ ")) + (input.cache === null ? theme.muted("—") : cacheColor(input.cache)(`${Math.round(input.cache * 100)}%`))
   const speed = input.speed ? theme.muted(`${input.speed.estimated ? "~" : ""}${formatRate(input.speed.rate)} tok/s`) : undefined
-  const flags = [input.thinking ? "thinking" : "", input.effort ? `effort ${input.effort}` : ""].filter(Boolean).map(flag => theme.muted(flag))
+  const flags = [input.thinking === false ? uiText("thinking off", "思考已关", "思考オフ") : input.thinking ? uiText("thinking", "思考", "思考") : "", input.thinking !== false && input.effort ? uiText("effort ", "推理强度 ", "推論 ") + input.effort : ""].filter(Boolean).map(flag => theme.muted(flag))
 
   const spent = input.spent ? theme.muted(`${compact(input.spent)} tokens`) : undefined
 

@@ -66,9 +66,9 @@ alfa --resume
 
 配置使用五步向导：厂商 → 连接 → 凭据 → 模型 → 检查并连接。↑↓ 选择、Enter 确认，输入可搜索；模板预填端点和协议，高级鉴权设置按需展开，测试失败可返回修改草稿。日常对话保持单列简洁。
 
-首次启动直接引导：厂商模板或自定义 API → 协议 → 端点 → 隐藏输入凭据 → 发现模型或手输 ID → 真实请求测试 → 立即切换或设为默认。测试失败或取消不保存半份配置。
+首次启动直接引导：厂商模板或自定义 API → 协议 → 地址 → 隐藏输入密钥 → 从列表选择模型或输入 ID → 真实请求测试，通过后设为默认模型。Esc 回到第一步；测试成功之前不保存任何内容。
 
-`/setting` 的模型/厂商/凭据入口可添加（搜索框输入 `+`）、搜索、编辑、启用、禁用、删除厂商与模型记录、测试连接、切换模型。`/model provider/model` 保留，并在没有 `ALFA_MODEL` 覆盖时记住默认模型。不支持 `/models`、网络出错或列表不完整都不表示“没有模型”；始终支持手输 ID。本机或内网的端点可选择无密钥认证。
+`/setting` 的模型/厂商/凭据入口可添加、搜索、编辑、启用、禁用、删除厂商与模型记录、测试连接、切换模型。`/model provider/model` 保留，并在没有 `ALFA_MODEL` 覆盖时记住默认模型。不支持 `/models`、网络出错或列表不完整都不表示“没有模型”；始终支持手输 ID。本机或内网的端点可选择无密钥认证。
 
 具名厂商共用三种协议适配器：`anthropic`、`openai-responses`（OpenAI-compatible Responses API）、`openai-chat`（OpenAI-compatible Chat Completions）。新的自定义端点默认走 Responses；不支持 `/responses` 的旧网关需显式选择 Chat Completions。模板只是预填值；支持自定义鉴权头和关闭模型发现。
 
@@ -96,7 +96,7 @@ alfa --resume
 - `/setting` 同时覆盖权限、外部路径、项目信任、语言、检查、子代理并发、思考、推理强度和压缩。
 - 保留 `/context`、`/compact`、`/check`、`/trust`、`/language`、`/think`、`/effort`、`/agentflow`、`/resume`、`/clear`、`/skills`、`/mcp`、`/init`、`/history-clean`、`/reset`。
 
-`--plain`、`--no-mouse` 是兼容别名；`/view` 解释迁移。全屏面板、机器人、鼠标接管及布局设置已退役。旧 `view` / `panels` 配置被忽略，下次保存时移除。`-p` 和管道模式不会接管交互终端。
+旧全屏界面留下的 `view` / `panels` 配置会被忽略，下次保存时移除。`-p` 和管道模式不会接管交互终端。
 
 ## 权限
 

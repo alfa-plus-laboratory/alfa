@@ -229,7 +229,7 @@ test("★ a session that can't start for want of a model ends with a word a host
     const { dir } = home(config)
     const [host, prompt, person] = await Promise.all([run(dir, driven), run(dir, ["-p", "hi", "--output-format", "json"]), run(dir, ["-p", "hi"])])
     for (const { exit, stderr } of [host, prompt]) expect([exit, stderr.trim().split("\n")]).toEqual([1, [expect.stringMatching(/^not_configured: \S/)]])
-    expect([person.exit, person.stderr]).toEqual([1, expect.stringMatching(/auth login\n$/)])
+    expect([person.exit, person.stderr]).toEqual([1, expect.stringContaining("auth login")])
   }
 })
 
@@ -303,6 +303,8 @@ describe("sessions", () => {
     const bench = home(), path = `${old(bench.dir)}#${sessionUUID("ses_old")}`
     const { data: all } = await bench.op("read_transcript", { path })
     expect(all).toMatchObject({ start: 0, size: 12, has_more: false })
+    // How hosts ask for the newest page. It was an empty one, and every session looked blank
+    for (const before of [0, -1, null]) expect((await bench.op("read_transcript", { path, before }))["data"]).toEqual(all)
     expect(all["records"].filter((line: Wire) => line["type"] === "user").map((line: Wire) => line["message"].content[0].text)).toEqual(["What does this do?", "question 1", "question 2", "question 3", "question 4", "question 5"])
     for (const max_bytes of [1, 3_000]) {
       let before: number | undefined
@@ -326,6 +328,8 @@ describe("sessions", () => {
     const row = data["sessions"].find((one: Wire) => one["session_id"] === sessionUUID("ses_old"))
     // [hour, model, requests, input without the cached part, output, cache read, cache written]
     expect(row).toMatchObject({ title: "What does this do?", cwd: "/srv/project", entrypoint: "cli", last: 1_700_000_014 })
+    const titles = (list: Wire[]) => Object.fromEntries(list.map((one) => [one["session_id"], [one["title"], one["title_source"]]]))
+    expect(titles(data["sessions"])).toEqual(titles((await bench.op("list_sessions"))["data"]))
     expect(row["rows"]).toEqual([[hour, 0, 7 * 60, 7 * 20, 7 * 40, 0, 0, 0]])
     // What --fork-session stores: the same requests under another session
     const db = new Database(path)
@@ -342,7 +346,7 @@ describe("sessions", () => {
     const uuid = d.user("Say hello")
     await d.result()
     const [row] = (await op(bench.dir, "list_sessions", {}))["data"]
-    expect(row).toMatchObject({ session_id: id, entrypoint: "agentplus", cwd: bench.root, last_prompt: "Say hello" })
+    expect(row).toMatchObject({ session_id: id, entrypoint: "host", cwd: bench.root, last_prompt: "Say hello" })
     expect(await op(bench.dir, "delete_session", { session_id: id })).toEqual({ ok: false, error: expect.stringMatching(/^in_use: process \d+/) })
     const { data } = await op(bench.dir, "read_transcript", { path: row["path"] })
     // The history is the stream: same ids, same contents

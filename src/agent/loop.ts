@@ -689,7 +689,7 @@ function withoutCode(text: string): string {
  *
  * Condition ② is no longer trivially true: a subagent's report is a **synthetic user
  * message**, and it may come in halfway through this turn (see deliverReport in
- * cli/main.ts). At that point the last assistant answered the previous user message, so
+ * host/session.ts). At that point the last assistant answered the previous user message, so
  * parentID doesn't match — which is how the loop knows "there's new work", and it goes
  * another round to digest the report. Keeping this condition back then was the right call.
  *

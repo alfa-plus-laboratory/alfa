@@ -47,7 +47,7 @@ describe("the server's window in a session", () => {
     bench = hostBench(server)
     const host = await bench.open({ openAnyway: true }), small = "stub/m has a context window of 4096 tokens"
     expect(bench.notices.map((one) => one.text)).toEqual([expect.stringContaining(small)])
-    expect(await host.runTurn({ text: "one" })).toEqual({ verdict: "context-too-small", error: expect.stringContaining(small) })
+    expect(await host.runTurn({ text: "one" })).toEqual({ verdict: "context-too-small", errorKind: "context_overflow", error: expect.stringContaining(small) })
     expect(server.bodies).toHaveLength(0)
     context = 32_768
     expect(await host.runTurn({ text: "two" })).toEqual({ verdict: "answered" })
@@ -75,7 +75,7 @@ describe("the server's window in a session", () => {
     await host.runTurn({ text: "one" })
     await host.runTurn({ text: "two" })
     expect(bench.notices.map((one) => one.text)).toEqual(["The window of stub/m is not known, 32768 tokens are assumed. Set the real one in /settings → Model window."])
-    expect(renderContextReport(host.measure(), "stub/m")).toContain("so 33k is used")
+    expect(renderContextReport(host.measure(), "stub/m")).toContain("so 32k is used")
   })
 
   test("★ a server restarted with less: the refused prompt corrects the gauge in the same turn", async () => {
@@ -160,7 +160,7 @@ describe("what a person at a terminal sees of it", () => {
       expect([exit, stderr]).toEqual([1, expect.stringContaining(reason)])
       const out = below(await screen(space, { line: "/model stub/big", until: "default for next time" }))
       expect(out).toContain(reason)
-      expect(out).toContain("switched to stub/big · 66k window")
+      expect(out).toContain("switched to stub/big · 64k window")
       expect(JSON.parse(readFileSync(join(space.dir, "config", "alfa", "config.json"), "utf8")).model).toBe("stub/big")
     } finally { space.remove() }
   }, 30_000)

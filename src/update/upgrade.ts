@@ -21,7 +21,7 @@
  *    with alfa. That mistake can't be undone, so better to do nothing at all.
  *
  * ── Two entry points, one piece of code ──
- * `alfa upgrade` and the in-session `/upgrade` (see cli/main.ts) both go through this
+ * `alfa upgrade` and the in-session `/upgrade` (see cli/slash.ts) both go through this
  * function. What gets replaced is the file on disk; **the running process stays the old
  * one** — on POSIX it holds the inode, so the session can carry on to the end
  * unaffected, but running the new one takes a restart. Saying so is the displaying
@@ -56,15 +56,6 @@ export type UpgradeOutcome =
        */
       reason?: "unreachable"
     }
-  /**
-   * The user stopped it themselves with esc.
-   *
-   * Kept apart from blocked: that one is "something went wrong", this one is "I'm not
-   * downloading after all" — reported as a failure, the user would go hunting for an
-   * error that doesn't exist. And this path has to exist: if a download stuck at 3%
-   * can't be cancelled, that exclusive overlay becomes a room the user can't get out of
-   */
-  | { status: "cancelled" }
 
 /**
  * Progress events. **Deliberately not a ready-made line of text.**
@@ -74,7 +65,7 @@ export type UpgradeOutcome =
  * English) or via the in-session `/upgrade` (when the user may well have a Chinese or
  * Japanese UI open). Emitting events and letting the displaying side translate is the
  * only way the two paths don't end up one in Chinese and one in English (see
- * upgradeLine in cli/main.ts).
+ * upgradeLine in cli/slash.ts).
  */
 export type UpgradeEvent =
   | { phase: "checking" }
@@ -97,15 +88,10 @@ export interface UpgradeOptions {
   force?: boolean
   /** Step-by-step progress. Whoever displays it translates it */
   onProgress?: (event: UpgradeEvent) => void
-  /** Give up midway. The overlay in the UI exits through this (see cancelled in
-   *  UpgradeOutcome) */
-  signal?: AbortSignal
 }
 
 export async function upgrade(options: UpgradeOptions = {}): Promise<UpgradeOutcome> {
   const say = options.onProgress ?? (() => {})
-  const signal = options.signal
-  const cancelled = (): boolean => signal?.aborted === true
 
   const self = process.execPath
   // A single-file binary's execPath is itself; when bun runs the source it is bun. If
@@ -121,7 +107,6 @@ export async function upgrade(options: UpgradeOptions = {}): Promise<UpgradeOutc
 
   say({ phase: "checking" })
   const latest = await latestRelease()
-  if (cancelled()) return { status: "cancelled" }
   if (!latest) return { status: "blocked", why: "could not reach the release feed", reason: "unreachable" }
   if (!options.force && !isNewer(latest.version, VERSION)) {
     return { status: "current", version: VERSION }
@@ -130,8 +115,7 @@ export async function upgrade(options: UpgradeOptions = {}): Promise<UpgradeOutc
   const name = assetName(platform)
   const target = join(dirname(self), `.${name}.download`)
   try {
-    const fetched = await fetchBinary({ tag: latest.tag, name, target, say, ...(signal ? { signal } : {}) })
-    if (cancelled()) return { status: "cancelled" }
+    const fetched = await fetchBinary({ tag: latest.tag, name, target, say })
     if (!fetched.ok) return { status: "blocked", why: fetched.why, ...(fetched.reason ? { reason: fetched.reason } : {}) }
 
     say({ phase: "installing" })
@@ -162,8 +146,6 @@ export async function upgrade(options: UpgradeOptions = {}): Promise<UpgradeOutc
     }
     return { status: "updated", from: VERSION, to: latest.version, path: self }
   } catch (error) {
-    // An abort throws AbortError, which is not a failure — the user pressed it
-    if (cancelled()) return { status: "cancelled" }
     return { status: "blocked", why: (error as Error).message }
   } finally {
     // On the success path it has already been renamed away
@@ -190,7 +172,6 @@ export interface FetchBinaryInput {
   /** Where the verified, unpacked binary ends up */
   target: string
   say?: (event: UpgradeEvent) => void
-  signal?: AbortSignal
   /** For tests */
   fetchImpl?: typeof fetch
   stallMs?: number
@@ -262,7 +243,7 @@ async function download(url: string, target: string, input: FetchBinaryInput): P
       redirect: "follow",
       // The digest is of the published file; a proxy re-encoding it on the way would break that
       headers: { "accept-encoding": "identity" },
-      signal: input.signal ? AbortSignal.any([stall.signal, input.signal]) : stall.signal,
+      signal: stall.signal,
     })
     if (!response.ok || !response.body) return { ok: false, status: response.status }
 
@@ -332,7 +313,7 @@ async function fetchChecksums(input: FetchBinaryInput): Promise<ChecksumLookup> 
   try {
     const response = await (input.fetchImpl ?? fetch)(assetURL(input.tag, "checksums.txt"), {
       redirect: "follow",
-      signal: input.signal ? AbortSignal.any([limit, input.signal]) : limit,
+      signal: limit,
     })
     if (!response.ok) return { ok: false, why: `checksums.txt returned HTTP ${response.status}` }
     const digests = new Map<string, string>()

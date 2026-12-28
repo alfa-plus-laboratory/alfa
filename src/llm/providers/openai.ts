@@ -35,6 +35,7 @@ const DEFAULT_OUTPUT = 32_000
 
 export function openAIProvider(options: {
   noKey?: boolean
+  keyEnv?: string
   keyHeader?: string
   id?: string
   label?: string
@@ -57,7 +58,7 @@ export function openAIProvider(options: {
     label: options.label ?? "OpenAI",
     missingCredentials() {
       if (apiKey || options.noKey) return undefined
-      return "set OPENAI_API_KEY, or configure the OpenAI provider with an explicit key"
+      return options.keyEnv ?? "OPENAI_API_KEY"
     },
     models: () => Object.entries(options.models ?? {}).filter(([, model]) => !model.disabled).map(([modelID]) => modelID),
     resolve(modelID, { thinking, effort }): ResolvedModel {

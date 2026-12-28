@@ -17,7 +17,7 @@ import { HostRequests, asRecord, callOf, NobodyThereError, parseAnswers, permiss
 import { hostTools, hostToolsRequest } from "./host-tools.ts"
 import { TurnQueue } from "./queue.ts"
 import { skillCommands, skillTurn } from "./skill-command.ts"
-import { commandTaskID, compactPart, encodeLine, errorKind, errorLine, handBack, reportOf, sessionUUID, syntheticText, toolUseID, typedContent, userLine, userUUID, wireUsage, wireUUID, type ErrorKind, type Line, type WireUsage } from "./stream-json.ts"
+import { commandTaskID, compactPart, encodeLine, errorKind, errorLine, handBack, reportOf, sessionUUID, syntheticText, toolUseID, typedContent, userLine, userUUID, wireUsage, wireUUID, type Line, type WireUsage } from "./stream-json.ts"
 import { openSession } from "./session.ts"
 import { SessionStream } from "./stream-session.ts"
 import { outputFile, sweepTaskOutput, Tasks } from "./stream-tasks.ts"
@@ -29,6 +29,7 @@ import type { UIEvent } from "../agent/events.ts"
 import type { Attachment } from "../agent/user-message.ts"
 import { uiText } from "../i18n/index.ts"
 import { isReasoningEffort, REASONING_EFFORTS, type ModelInfo, type ReasoningEffort } from "../llm/types.ts"
+import { errorKind as llmErrorKind } from "../llm/errors.ts"
 import { observeUsage } from "../llm/usage.ts"
 import type { McpState } from "../mcp/manager.ts"
 import type { PromptRequest } from "../permission/gate.ts"
@@ -39,13 +40,13 @@ import type { AssistantMessage, ToolPart } from "../session/schema.ts"
 import { Store } from "../session/store.ts"
 import { kill as killCommand, list as listCommands, read as readCommand } from "../tool/bash/jobs.ts"
 import { brief, PermissionDeniedError, type Answer, type AskDecision, type Question } from "../tool/types.ts"
-import { compact as compactNumber } from "../util/format.ts"
+import { compact as compactNumber, windowSize } from "../util/format.ts"
 import { redact } from "../util/redact.ts"
 
 export const CAPABILITIES = ["ask_user_question_unanswered_v1", "msg_lifecycle_v1", "alfa_partial_v1", "rewind_files_v1", "interrupt_send_now_v1"]
 
 /** Terminal commands that make no sense here, or would change the session under the host */
-const TERMINAL_ONLY = new Set(["access", "agents", "jobs", "detail", "ssh", "permission", "view", "language", "think", "effort", "agentflow", "model", "setting", "settings", "resume", "cache-hit", "debugger", "mcp", "trust", "upgrade", "history-clean", "rewind", "reset", "clear", "exit", "quit", "help"])
+const TERMINAL_ONLY = new Set(["access", "agents", "jobs", "detail", "ssh", "permission", "language", "think", "effort", "agentflow", "model", "setting", "settings", "resume", "cache-hit", "debugger", "mcp", "trust", "upgrade", "history-clean", "rewind", "reset", "clear", "exit", "quit", "help"])
 
 export interface DriveOptions {
   /** What the command line and the configuration say. The host's first lines may add to it */
@@ -310,7 +311,7 @@ export class Driver {
       end: (_item, outcome) => this.finishTurn(outcome),
       settled: () => this.payResult(),
       failed: (error) => {
-        this.failTurn(describe(error))
+        this.failTurn(describe(error), llmErrorKind(error))
         this.payResult()
       },
     }, { compactWhenIdle: !("prompt" in this.options.input) })
@@ -436,7 +437,7 @@ export class Driver {
       return {
         value: spec,
         displayName: spec.slice(spec.indexOf("/") + 1),
-        description: info ? uiText(`${compactNumber(info.limit.context)} context`, `${compactNumber(info.limit.context)} 上下文`, `コンテキスト ${compactNumber(info.limit.context)}`) : "",
+        description: info ? uiText(`${windowSize(info.limit.context)} context`, `${windowSize(info.limit.context)} 上下文`, `コンテキスト ${windowSize(info.limit.context)}`) : "",
         supportedEffortLevels: [...(info?.efforts ?? REASONING_EFFORTS)],
         images: info?.images !== false,
       }
@@ -519,7 +520,7 @@ export class Driver {
       if (!known) throw new Error(`Unknown effort level "${String(level)}".`)
       const { session } = this.options
       if (this.host) setEffort(this.host, level ?? undefined)
-      else Object.assign(session, { effort: level ?? null, ...(level === "none" ? { thinking: false } : {}) })
+      else session.effort = level ?? null
     }
     const permissions = asRecord(settings["permissions"])
     if (["ask", "allow", "deny"].some((key) => Array.isArray(permissions[key]))) {
@@ -632,7 +633,7 @@ export class Driver {
     const { turn } = this, verdict = outcome.verdict ?? "answered"
     const failed = !outcome.interrupted && (outcome.error !== undefined || verdict !== "answered")
     if (failed && !turn.failed) {
-      this.failTurn(outcome.error ?? turn.notice ?? verdictText(verdict), verdict === "truncated" ? "max_output_tokens" : verdict === "context-too-small" ? "context_overflow" : undefined)
+      this.failTurn(outcome.error ?? turn.notice ?? uiText("The turn failed.", "这一轮失败了。", "このターンは失敗しました。"), verdict === "truncated" ? "max_output_tokens" : verdict === "context-too-small" ? "context_overflow" : outcome.errorKind)
     }
     // The last message alone may begin in the middle: a long answer goes on in the next one
     if (!turn.failed && !outcome.interrupted) turn.text = [answerText(this.host!.store.listLive(this.host!.session.id))]
@@ -643,10 +644,10 @@ export class Driver {
     })
   }
 
-  private failTurn(text: string, kind?: ErrorKind): void {
+  private failTurn(text: string, kind?: string): void {
     this.turn.failed = true
     this.turn.text = [text]
-    this.send(errorLine(crypto.randomUUID(), kind ?? errorKind({ message: text }), redact(text), Date.now()))
+    this.send(errorLine(crypto.randomUUID(), errorKind({ message: text, ...(kind ? { kind } : {}) }), redact(text), Date.now()))
     this.owesResult = true
   }
 
@@ -700,7 +701,7 @@ export class Driver {
             : uiText(`Compaction failed: ${outcome.reason}`, `压缩失败：${outcome.reason}`, `圧縮に失敗しました：${outcome.reason}`))
       } else if (name === "context") {
         const { slices, used, limit } = host.measure()
-        this.command.push([`${compactNumber(used)} / ${compactNumber(limit)}`, ...slices.filter((one) => one.tokens > 0).map((one) => `${one.key}: ${compactNumber(one.tokens)}`)].join("\n"))
+        this.command.push([`${compactNumber(used)} / ${windowSize(limit)}`, ...slices.filter((one) => one.tokens > 0).map((one) => `${one.key}: ${compactNumber(one.tokens)}`)].join("\n"))
       } else {
         this.command.push(uiText(`/${name} works in the terminal only.`, `/${name} 只能在终端里使用。`, `/${name} はターミナルでのみ使えます。`))
       }
@@ -739,10 +740,10 @@ export class Driver {
         const { message, parts } = event, typed = typedContent(parts)
         if (typed) this.send(userLine(message, this.echoes.get(message.clientID ?? "") ?? typed))
         else {
-          const text = syntheticText(parts), done = reportOf(text)
+          const done = reportOf(parts)
           // Hosts add a report to the end they have already heard of
           if (done) this.tasks.sync()
-          this.send({ ...userLine(message, done ? handBack(this.tasks.taskID(done.job) ?? done.job, done.report) : text), isSynthetic: true })
+          this.send({ ...userLine(message, done ? handBack(this.tasks.taskID(done.job) ?? done.job, done.text) : syntheticText(parts)), isSynthetic: true })
         }
         this.owesResult = true
         // Where it was started is what it stays: going on with it elsewhere changes nothing
@@ -942,11 +943,10 @@ export class Driver {
 
 // ─────────────────────────────────────────────── Helpers
 
-/** "none" turns thinking off; a level is a wish to think that hard; nothing = the default */
+/** Some models take a level as a wish to think, others have to be told */
 function setEffort(host: HostSession, level: ReasoningEffort | undefined): void {
   host.setEffort(level)
-  if (level === "none") host.setThinking(false)
-  else if (level && host.models.supportsThinking()) host.setThinking(true)
+  if (level && level !== "none" && host.models.supportsThinking()) host.setThinking(true)
 }
 
 export function contextUsage(host: HostSession): Json {
@@ -1002,18 +1002,6 @@ function parseLine(line: string): Json | undefined {
 }
 
 const denied = (request: PromptRequest, text: string): PermissionDeniedError => new PermissionDeniedError(request.permission, request.patterns[0] ?? "", text)
-
-function verdictText(verdict: string): string {
-  switch (verdict) {
-    case "step-limit": return uiText("Stopped: this turn has used all its steps.", "已停止：这一轮的步数用完了。", "停止しました：このターンのステップを使い切りました。")
-    case "empty": return uiText("The model gave no answer.", "模型没有给出回答。", "モデルが回答しませんでした。")
-    case "truncated": return uiText("The answer was cut off at the output limit.", "回答超出输出上限，被截断了。", "回答が出力上限で途切れました。")
-    case "leaked-tool-call": return uiText("The model wrote its tool calls as text, so nothing ran.", "模型把工具调用写成了文字，没有执行。", "モデルがツール呼び出しを文章として書いたため、実行されませんでした。")
-    case "loop": return uiText("Stopped: the model kept repeating itself.", "已停止：模型一直在重复。", "停止しました：モデルが同じことを繰り返しました。")
-    case "context-too-small": return uiText("The conversation no longer fits the model's window.", "对话已超出模型的上下文窗口。", "会話がモデルのコンテキストに収まりません。")
-    default: return uiText("The turn failed.", "这一轮失败了。", "このターンは失敗しました。")
-  }
-}
 
 /** stderr. Its end is what a host shows when the process is gone */
 function warn(text: string): void {

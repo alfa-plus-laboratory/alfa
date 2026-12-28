@@ -13,7 +13,7 @@
  * It happened once in a real run: while agentflow was running, a
  * TimeoutOverflowWarning plus its stack got smeared across the middle of the screen,
  * and the whole lower frame went askew (that warning has since been fixed at the source,
- * see MAX_TIMEOUT_MS in tool/bash.ts — but the next warning will always come from
+ * see MAX_TIMEOUT in tool/bash.ts — but the next warning will always come from
  * somewhere else, so this channel itself has to be plugged too).
  *
  * ── Two halves, and this file is only one of them ──

@@ -102,7 +102,7 @@ export interface Provider {
   id: string
   /** Human-readable name, used in error messages */
   label: string
-  /** Returns a hint text when credentials are missing; undefined when usable */
+  /** The variable that could hold its key, when it has none; undefined when usable */
   missingCredentials(): string | undefined
   resolve(modelID: string, options: ResolveOptions): ResolvedModel
   /**
@@ -160,9 +160,9 @@ export class LLMRegistry {
 
   /** Parses a spec string like "anthropic/claude-opus-5". */
   resolve(spec: string, options: ResolveOptions = {}): ResolvedModel {
+    const provider = this.providers.get(spec.slice(0, Math.max(0, spec.indexOf("/"))))
+    if (!provider) throw new UnknownModelError(spec, this.ids().filter((id) => !this.providers.get(id)!.missingCredentials()))
     const ref = parseModelRef(spec)
-    const provider = this.providers.get(ref.providerID)
-    if (!provider) throw new UnknownModelError(spec, this.ids())
 
     const missing = provider.missingCredentials()
     if (missing) throw new NoCredentialsError(provider.id, missing)
