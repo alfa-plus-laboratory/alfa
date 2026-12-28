@@ -18,13 +18,14 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join, relative, resolve } from "node:path"
-import { onlyLooks } from "../env/git.ts"
+import { filesInPatch, isBareFile, onlyLooks } from "../env/git.ts"
 import { canonicalPath, within } from "../fs/guard.ts"
 import { findWorkspaceRoot } from "../fs/workspace.ts"
 import { isProtectedPath } from "./auto/protected.ts"
 import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
 import { expand, filesBelow, follow, isFolder, leavesOut, MANY, ofTheSystem } from "./files.ts"
 import { FIND_WITH_VALUE, FIND_WORDS, GIT_LOOKING, LOOKING, PINS_VERSION, readOptions, VERSION_OF, type Known, type ReadOptions } from "./options.ts"
+import { printsContents } from "./touches.ts"
 
 /** `edits` = nothing but looking, and making, copying or moving files in the workspace */
 export type Harmless = "looks" | "edits"
@@ -40,6 +41,8 @@ export interface Judgement {
   outside: string[]
   /** Secret files that a search would come across */
   secrets: string[]
+  /** For a git command that prints a patch: the files in it, as far as git could tell */
+  patches: ReadonlyMap<number, string[]>
 }
 
 /** Thrown wherever the answer is no. ★ Any other error means the same, see judge() */
@@ -47,7 +50,7 @@ class NotQuiet extends Error {}
 function no(why: string): never { throw new NotQuiet(why) }
 
 export function judge(line: string, workdir: string, root: string): Judgement {
-  const judged: Judgement = { commands: [], outside: [], secrets: [] }
+  const judged: Judgement = { commands: [], outside: [], secrets: [], patches: new Map() }
   const whyNot = (error: unknown) => (error instanceof NotQuiet ? error.message : "alfa can't read it")
   let commands: Simple[]
   try { commands = split(line, workdir) } catch (error) { return { ...judged, why: whyNot(error) } }
@@ -64,7 +67,7 @@ export function judge(line: string, workdir: string, root: string): Judgement {
   const quiet = judged.commands.every((each) => each !== undefined)
   // Next to a command that needs its usual environment git has it as well, and starts what that names
   if (!quiet) judged.commands = judged.commands.map((each, at) => (commands[at]!.words[0]!.text === "git" ? undefined : each))
-  return { ...judged, ...(quiet ? { line: judged.commands.includes("edits") ? "edits" : "looks" } : {}), outside: [...reader.outside], secrets: [...reader.secrets] }
+  return { ...judged, ...(quiet ? { line: judged.commands.includes("edits") ? "edits" : "looks" } : {}), outside: [...reader.outside], secrets: [...reader.secrets], patches: reader.patches }
 }
 
 // ─────────────────────────────────────────── the grammar
@@ -172,6 +175,7 @@ const JQ_PATH = /^(?:\s|\||,|\.[\w-]*|\."[\w@\/. -]*"|\[\d*\]|\?|\b(?:keys|lengt
 class Judge {
   readonly outside = new Set<string>()
   readonly secrets = new Set<string>()
+  readonly patches = new Map<number, string[]>()
   private readonly home: string
   private dir: string
   private moved = false
@@ -197,7 +201,7 @@ class Judge {
       case "echo": return "looks"
       case "cd": return this.enter(args, then, at)
       case "mkdir": case "touch": case "cp": case "mv": return this.edit(name, args)
-      case "git": this.git(args); return "looks"
+      case "git": this.git(args, at); return "looks"
       case "find": this.find(texts); return "looks"
       case "sed":
         if (texts[0] !== "-n" || !/^(?:\d+|\$)(?:,(?:\d+|\$))?p$/.test(texts[1] ?? "") || texts.slice(2).some((text) => text.startsWith("-"))) no("of sed only `sed -n '10,20p' file` just prints")
@@ -326,7 +330,7 @@ class Judge {
   }
 
   /** ★ Git that looks is quiet only in a repository whose config starts nothing, see env/git.ts */
-  private git(args: Word[]): void {
+  private git(args: Word[], at: number): void {
     let dir = this.dir, rest = args
     if (rest.length === 1 && rest[0]!.text === "--version") return
     for (;;) {
@@ -347,6 +351,20 @@ class Judge {
       if (isSecretPath(follow(dir, path), this.root)) no(`it would show ${path}, which may hold a secret`)
     }
     if (!within(canonicalPath(dir), this.home) || !onlyLooks(dir, this.root)) no("git may start a program that this repository names, or the repository is not an ordinary one")
+    if (printsContents(sub, words.map((word) => word.text))) this.patch(dir, sub, words, read.operands, at)
+  }
+
+  /** ★ `git show` and `git log -p` name no file, and show every one that the commits have. `cat .env` asks, so this does */
+  private patch(dir: string, sub: string, words: Word[], operands: readonly number[], at: number): void {
+    const dash = words.findIndex((word, index) => word.text === "--" && !operands.includes(index)), named = new Set([...operands, dash])
+    // `HEAD:a.ts` is no patch, and was looked at above
+    const about = words.filter((word, index) => named.has(index) && !word.text.includes(":")), options = words.filter((_, index) => !named.has(index))
+    if (operands.length > 0 && about.every((word) => word.text === "--")) return
+    if (isBareFile(dir, about.filter((word) => word.text !== "--").map((word) => word.text))) no("git would show a file without saying which one it is")
+    const files = filesInPatch(dir, sub, options.map((word) => word.text), about.map((word) => word.text)) ?? no("git takes too long to say which files it would show")
+    this.patches.set(at, files)
+    const secret = files.find((file) => hasSecretName(file) && isSecretPath(file, this.root, file))
+    if (secret) no(`it would show ${relative(this.home, secret)}, which may hold a secret`)
   }
 
   // ─────────────────────────────────────────── changes, which count as edits

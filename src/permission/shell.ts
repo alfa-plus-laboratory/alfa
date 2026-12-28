@@ -7,16 +7,15 @@
  *   a line may run without a review is the opposite question, and quiet.ts answers it alone.
  */
 import { homedir } from "node:os"
-import { basename, isAbsolute, join, relative, resolve } from "node:path"
-import { gitThatLooks } from "../env/git.ts"
+import { basename, resolve } from "node:path"
 import { canonicalPath, within } from "../fs/guard.ts"
 import { baseName, harmlessRedirect, isPlain, plainCommand, scan, type ScanResult } from "../tool/bash/scan.ts"
 import type { Part, Redirect, ShellCommand, Word } from "../tool/bash/parse.ts"
 import type { AskInput } from "../tool/types.ts"
-import { expand, filesBelow, follow, isFolder, leavesOut, MANY, nameMatcher, ofTheSystem } from "./files.ts"
-import { FROM_STDIN, inside } from "./inside.ts"
-import { LOOKING, readOptions, type Known } from "./options.ts"
+import { expand, filesBelow, follow, isFolder, MANY, nameMatcher, ofTheSystem } from "./files.ts"
+import { FROM_STDIN, inputOf, inside } from "./inside.ts"
 import { judge, type Harmless } from "./quiet.ts"
+import { SOMETHING, touch, type LeavesOut, type Mode, type Through } from "./touches.ts"
 
 export interface CommandView {
   command: ShellCommand
@@ -24,10 +23,12 @@ export interface CommandView {
   harmless: Harmless | undefined
   /** Files whose contents it shows, at their real place. Folders if it goes through all of them */
   reads: string[]
-  /** Which of the files below a folder it searches it leaves out for certain */
-  leavesOut?: (file: string, folder: string) => boolean
   /** Files it writes, moves or deletes */
   writes: string[]
+  /** Which of the files below a folder among those it leaves out for certain */
+  leavesOut?: LeavesOut
+  /** Folders it goes through, and only when it runs it shows which of their files it touches */
+  through: Through[]
   /** Those among them that a redirect writes; undefined = can't be told */
   redirected: Array<string | undefined>
   /** It reads or writes something whose name can't be told from the text */
@@ -80,21 +81,20 @@ export function readShell(text: string, workdir: string, root: string, posix = t
   const commands = line.commands.map((command) => place.look(command))
   // Two readers that don't find the same commands: one of them is wrong
   const agreed = posix && line.complete && judged.commands.length === commands.length
-  if (agreed) commands.forEach((each, at) => { each.harmless = judged.commands[at] })
+  if (agreed) commands.forEach((each, at) => {
+    each.harmless = judged.commands[at]
+    const shown = judged.patches.get(at)
+    if (!shown) return
+    // Git itself has said which files are in the patch. ⚠ That was before `git add x` in front of it
+    each.reads.push(...shown)
+    if (at === 0 || judged.line === "looks") each.through = each.through.filter(({ mode }) => mode !== "read")
+  })
   return {
     text, posix, scan: line, commands, harmless: agreed ? judged.line : undefined,
     ...(judged.why ? { why: judged.why } : {}), outside: judged.outside, secrets: judged.secrets,
   }
 }
 
-/** Commands that change the files they are given; mv, cp and the like are in `files` below */
-const WRITERS: ReadonlySet<string> = new Set(["rm", "rmdir", "unlink", "shred", "touch", "mkdir", "truncate", "tee", "chmod", "chown", "chgrp", "sponge", "patch"])
-const COPIERS: ReadonlySet<string> = new Set(["mv", "cp", "ln", "install", "rsync", "scp"])
-const EDITORS: ReadonlySet<string> = new Set(["ed", "ex", "vi", "vim", "nvim", "nano", "emacs"])
-/** They take whole folders */
-const PACKERS: ReadonlySet<string> = new Set(["tar", "bsdtar", "zip", "7z"])
-/** They show what they are given, like the programs in options.ts */
-const READERS: ReadonlySet<string> = new Set(["awk", "gawk", "mawk", "nawk", "less", "more", "bat", "od", "hexdump", "xxd", "base64", "strings", "sed", "perl"])
 /** `X=…` behind them is an assignment too */
 const DECLARE: ReadonlySet<string> = new Set(["export", "declare", "typeset", "local", "readonly"])
 /** They give variables values that stand nowhere in the line */
@@ -119,7 +119,7 @@ class Place {
 
   look(command: ShellCommand, depth = 0): CommandView {
     const away = !this.dirs?.every((dir) => within(canonicalPath(dir), this.home)) || command.words.slice(1).some((word) => this.elsewhere(word))
-    const view: CommandView = { command, harmless: undefined, reads: [], writes: [], redirected: [], unclear: { read: false, write: false }, unread: false, files: false, away }
+    const view: CommandView = { command, harmless: undefined, reads: [], writes: [], through: [], redirected: [], unclear: { read: false, write: false }, unread: false, files: false, away }
     for (const redirect of command.redirects) this.redirect(redirect, view)
     const [name, ...rest] = plainCommand(command).words, { words, scripts, unread } = inside(command, depth)
     view.unread = unread
@@ -132,13 +132,17 @@ class Place {
       const inner = this.look(each, depth + 1)
       view.reads.push(...inner.reads)
       view.writes.push(...inner.writes)
+      view.through.push(...inner.through)
       view.unread ||= inner.unread
       view.unclear = { read: view.unclear.read || inner.unclear.read, write: view.unclear.write || inner.unclear.write }
     }
     this.dirs = dirs
     this.found = search ? this.finds(search) : undefined
-    if (name?.text === "cd") this.changeDirectory(rest)
+    if (name?.text === "cd") this.changeDirectory(rest, this.certainly(command))
     if (name?.text === "pushd" || name?.text === "popd") this.dirs = undefined
+    // Every ending of `sudo tool a b c` has named them again
+    view.reads = [...new Set(view.reads)]
+    view.writes = [...new Set(view.writes)]
     return view
   }
 
@@ -159,13 +163,26 @@ class Place {
     view.redirected.push(...(paths ?? [undefined]))
   }
 
-  private changeDirectory(rest: Word[]): void {
+  /**
+   * ★ Behind `cd src &&` nothing runs in the folder before it: src is there, and `cd` stands
+   *   first and by itself, so it can't be skipped or fail. Counting the old folder too
+   *   refused `cd src && grep -r x .` because of a file beside src.
+   */
+  private certainly(command: ShellCommand): boolean {
+    const { commands, forms } = this.line, at = commands.indexOf(command)
+    return at >= 0 && !command.nested && !(["control", "group", "function", "background"] as const).some((form) => forms.has(form)) &&
+      commands.slice(0, at + 1).every((each) => each.words[0]?.text === "cd" && each.assignments.length + each.redirects.length === 0 && /^(?:&&|;|\n|)$/.test(each.then ?? ""))
+  }
+
+  private changeDirectory(rest: Word[], certain: boolean): void {
     // `cd -`, `cd +1`, and `cd -P` without a folder goes home
     const known = rest.length === 1 ? this.value(rest[0]!) : rest.length === 0 ? [homedir()] : undefined
     if (known?.length !== 1 || /^[-+]/.test(known[0]!) || this.dirs === undefined) { this.dirs = undefined; return }
-    const next = new Set(this.dirs)
+    const next = new Set<string>()
     const go = (dir: string) => { next.add(canonicalPath(resolve(dir, known[0]!))); next.add(follow(dir, known[0]!)) }
     this.dirs.forEach(go)
+    if (certain && [...next].every(isFolder) && process.env["CDPATH"] === undefined) { this.dirs = [...next]; return }
+    for (const dir of this.dirs) next.add(dir)
     // In a loop it may go on from there
     if (this.line.forms.has("control")) for (const dir of next) if (next.size <= DIRS_LIMIT && isFolder(dir)) go(dir)
     this.dirs = next.size > DIRS_LIMIT ? undefined : [...next]
@@ -253,96 +270,29 @@ class Place {
 
   private files([first, ...rest]: Word[], view: CommandView): void {
     if (!first) return
-    const values = rest.map((word) => this.value(word)), args = values.flatMap((value) => value ?? []), at = (texts: string[]) => texts.flatMap((text) => this.places(text))
+    const values = rest.map((word) => this.value(word)), args = values.flatMap((value) => value ?? [SOMETHING])
+    const at = (names: readonly string[], dirs: readonly string[] = this.dirs ?? []) => names.flatMap((name) => dirs.map((dir) => follow(dir, name)))
     const hidden = this.dirs === undefined || values.some((value) => value === undefined)
-    const reads = (texts: string[]) => { view.reads.push(...at(texts)); view.unclear.read ||= hidden }
-    const writes = (texts: string[]) => { view.writes.push(...at(texts)); view.unclear.write ||= hidden }
-    const operands = args.flatMap((arg) => (arg.startsWith("-") ? (arg.includes("=") ? [arg.slice(arg.indexOf("=") + 1)] : []) : [arg]))
-    let filing = true
+    const unclear = (mode: Mode) => { view.unclear[mode] = true }
+    const used = new Set<Mode>()
+    const add = (mode: Mode, target: string[]) => (names: readonly string[], dirs?: readonly string[]) => { used.add(mode); target.push(...at(names, dirs)) }
+    const reads = add("read", view.reads), writes = add("write", view.writes)
     // `X=tee; $X file`: it may do anything with what is named
-    if (!isPlain(first)) { reads(operands); writes(operands); view.files = true; return }
-    const name = baseName(first.text), known = Object.hasOwn(LOOKING, name) ? LOOKING[name]! : undefined
-    if (COPIERS.has(name)) {
-      // `rsync -t` keeps the times
-      const into = name === "rsync" || name === "scp" ? [] : valuesOf(args, "t", "target-directory"), from = into.length > 0 ? operands.filter((each) => !into.includes(each)) : operands.slice(0, -1)
-      reads(from)
-      writes(name === "mv" ? from : [])
-      for (const path of at(into.length > 0 ? into : operands.slice(-1))) {
-        if (from.length === 0 || (into.length === 0 && !isFolder(path) && from.length === 1)) { view.writes.push(path); continue }
-        // Into a folder: what changes is the file of the same name in there, and `new/.` stands for all it has
-        for (const each of from) for (const source of at([each])) {
-          const target = /(?:^|\/)\.$/.test(each) || (name === "rsync" && each.endsWith("/")) ? path : join(path, basename(source))
-          view.writes.push(...(isFolder(source) ? (filesBelow(source)?.files ?? [source]).map((file) => join(target, relative(source, file))) : [target]))
-        }
-      }
-    } else if (WRITERS.has(name)) writes(operands)
-    else if (EDITORS.has(name)) { reads(operands); writes(operands) }
-    else if (READERS.has(name)) (/^(?:sed|perl)$/.test(name) && args.some((arg) => /^(?:-[a-zA-Z]*i|--in-place)/.test(arg)) ? writes : reads)(operands.map((each) => (name === "strings" ? each.replace(/^@/, "") : each)))
-    else if (name === "dd") {
-      reads(args.filter((arg) => arg.startsWith("if=")).map((arg) => arg.slice(3)))
-      writes(args.filter((arg) => arg.startsWith("of=")).map((arg) => arg.slice(3)))
-    } else if (name === "find") {
-      if (args.includes("-delete")) { view.writes.push(...(this.listed ?? [])); view.unclear.write ||= this.listed === undefined }
-    } else if (name === "git") this.gitFiles(args, view)
-    else if (PACKERS.has(name)) {
+    if (!isPlain(first)) {
+      const operands = args.filter((arg) => !arg.startsWith("-"))
       reads(operands)
-      if (name !== "zip") writes(valuesOf(args, name === "7z" ? "o" : "C", "directory"))
-    } else if (known) {
-      if (known.operands === "files" || known.operands === "pattern") this.shows(name, known, args, reads, view)
-      if (name === "sort") writes(valuesOf(args, "o", "output"))
-      if (name === "uniq") { reads(operands.slice(0, 1)); writes(operands.slice(1)) }
-    } else if (!["cd", "test", "[", "[["].includes(name)) {
-      filing = false
-      // Unknown: it reads what it is given, `-d @file` and `--env-file=.env` included. A folder
-      // says little; most tools are given `.`
-      const named = [...operands, ...args.flatMap((arg) => /(?:^|[=,;]|^-\w)@([^;,]+)/.exec(arg)?.[1] ?? [])]
-      view.reads.push(...at(named).filter((path) => !isFolder(path)))
-      if (/^(?:black|isort|rustfmt|split)$/.test(name) || args.some((arg) => /^--(?:write|fix|in-?place)$/.test(arg) || (arg === "-w" && /^(?:gofmt|goimports|shfmt|prettier)$/.test(name)) || (arg === "-i" && /^(?:clang-format|yq|ruby)$/.test(name)))) writes(operands)
-      view.writes.push(...at([...valuesOf(args, "o", "output"), ...(name === "wget" ? [...valuesOf(args, "O", "output-document"), ...valuesOf(args, "P", "directory-prefix")] : name === "unzip" ? valuesOf(args, "d", "") : [])]))
+      writes(operands)
+      view.files = true
+      if (hidden) { unclear("read"); unclear("write") }
+      return
     }
+    const filing = touch(baseName(first.text), args, {
+      dirs: this.dirs ?? [], home: this.home, listed: this.listed, input: inputOf(view.command)?.text ?? "", at, reads, writes, hidden, unclear,
+      through: (found) => { view.through.push(found) },
+      leavesOut: (rule) => { view.leavesOut = rule },
+    })
     view.files ||= filing
+    // What a program that nobody knows does with a name it is given isn't known either
+    if (hidden && filing && baseName(first.text) !== "git") used.forEach(unclear)
   }
-
-  /** Of a program that shows files: which. With an option that isn't in the table every word may be one */
-  private shows(name: string, known: Known, args: string[], reads: (texts: string[]) => void, view: CommandView): void {
-    const read = readOptions(known, args), searches = name === "rg" || (name.endsWith("grep") && args.some((arg) => /^(?:-[a-zA-Z]*[rRd]|--(?:dereference-)?rec|--dir)/.test(arg)))
-    const words = typeof read === "string" ? args.filter((arg) => !arg.startsWith("-")) : read.operands.map((at) => args[at]!)
-    const given = typeof read === "string" || ["e", "regexp", "files"].some((each) => read.options.has(each)), files = known.operands === "pattern" && !given ? words.slice(1) : words
-    reads([...files, ...(searches && files.length < (given ? 2 : 1) ? ["."] : [])])
-    if (searches && typeof read !== "string") view.leavesOut = leavesOut(name, read)
-  }
-
-  private gitFiles(args: string[], view: CommandView): void {
-    let at = 0, dirs = this.dirs ?? []
-    while (args[at]?.startsWith("-")) {
-      const into = args[at] === "-C" ? args[at + 1] : undefined
-      if (into !== undefined) dirs = dirs.map((dir) => follow(dir, into))
-      at += args[at] === "-C" || args[at] === "-c" ? 2 : 1
-    }
-    const sub = args[at] ?? "", rest = args.slice(at + 1), end = rest.indexOf("--"), named = rest.filter((arg) => !arg.startsWith("-"))
-    const paths = (values: string[]) => values.flatMap((value) => dirs.map((dir) => follow(dir, value)))
-    // `HEAD:src/a.ts`
-    view.reads.push(...paths(named.filter((arg) => arg.includes(":")).map((arg) => arg.slice(arg.indexOf(":") + 1))))
-    if (["diff", "blame", "hash-object"].includes(sub)) view.reads.push(...paths(named))
-    if (["checkout", "restore", "rm", "mv", "clean"].includes(sub)) view.writes.push(...paths(end >= 0 ? rest.slice(end + 1) : named))
-    view.writes.push(...paths(valuesOf(rest.filter((arg) => arg.startsWith("--") || !arg.startsWith("-")), "", "output")))
-    if (sub !== "grep") return
-    view.reads.push(...paths(named.length > 1 ? named.slice(1) : ["."]))
-    // Without this option it only opens what git knows
-    const tracked = rest.some((arg) => /^--(?:unt|no-i|no-e)/.test(arg)) ? undefined : gitThatLooks(this.home)
-    if (tracked) view.leavesOut = (file) => tracked(["ls-files", "--", relative(this.home, file)]) === ""
-  }
-}
-
-/** The values of an option, however they are attached: `-o x`, `-ox`, `-so x`, `--output=x`, `--outp x` */
-function valuesOf(args: readonly string[], letter: string, long: string): string[] {
-  return args.flatMap((arg, at) => {
-    const next = args[at + 1] ?? ""
-    if (arg.startsWith("--")) {
-      const [name = "", ...value] = arg.split("=")
-      return name.length > 3 && `--${long}`.startsWith(name) ? [value.length > 0 ? value.join("=") : next] : []
-    }
-    const from = arg.startsWith("-") && letter ? arg.indexOf(letter) : -1
-    return from > 0 ? [arg.slice(from + 1) || next] : []
-  }).filter(Boolean)
 }

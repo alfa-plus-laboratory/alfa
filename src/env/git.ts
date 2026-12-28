@@ -87,6 +87,29 @@ function submodulesStayOut(top: string, dir: string): boolean {
   return look(["cat-file", "--batch-check"], dir, ":.gitmodules\nHEAD:.gitmodules\n") === ":.gitmodules missing\nHEAD:.gitmodules missing\n"
 }
 
+/**
+ * The files whose contents a patch shows, by their full names. Git is asked, with the same
+ * words and `--name-only`: which files a commit has can't be told from the line.
+ *
+ * @param options and `operands` of `git <sub>`, apart, because an option behind a path is an error
+ * @returns undefined = can't be told. Words that git refuses show nothing
+ */
+export function filesInPatch(dir: string, sub: string, options: readonly string[], operands: readonly string[]): string[] | undefined {
+  const env = { ...plainEnv(), ...lookingGitEnv() }
+  const args = [sub, ...options, "--no-renames", "--no-relative", "--name-only", "--format=", "-z", ...operands].filter((each) => sub !== "diff" || each !== "--format=")
+  const proc = Bun.spawnSync(["git", ...args], { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: TIMEOUT_MS })
+  if (!proc.success) return proc.exitCode === null || proc.signalCode ? undefined : []
+  const top = look(["rev-parse", "--show-toplevel"], dir)?.trimEnd()
+  return top === undefined ? undefined : [...new Set(proc.stdout.toString().split(/[\0\n]/).filter(Boolean))].map((path) => join(top, path))
+}
+
+/** Is one of these names, `4b825dc` say, a file's contents by themselves? Then nothing tells which file it was */
+export function isBareFile(dir: string, names: readonly string[]): boolean {
+  if (names.length === 0) return false
+  const types = look(["cat-file", "--batch-check"], dir, names.map((name) => `${name}^{}\n`).join(""))
+  return types === undefined || /^\S+ blob \d+$/m.test(types)
+}
+
 /** The user has pressed Enter and waits: going without beats getting stuck in a huge repository */
 const TIMEOUT_MS = 2_000
 

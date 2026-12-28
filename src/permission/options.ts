@@ -75,7 +75,7 @@ const DIFF_FLAGS = "psuRrtwWzbM", LOG_FLAGS = `${DIFF_FLAGS}im`
 
 /** ★ And no others: what reads a language of its own, runs hooks or asks a server isn't among them */
 export const GIT_LOOKING: Record<string, Known> = {
-  status: { operands: "names", flags: "sbvu", long: "short branch porcelain? long verbose untracked-files? ignored? show-stash ahead-behind no-ahead-behind" },
+  status: { operands: "names", flags: "sbu", long: "short branch porcelain? long untracked-files? ignored? show-stash ahead-behind no-ahead-behind" },
   diff: { operands: "files", flags: DIFF_FLAGS, values: "UGSl", long: DIFF },
   log: { operands: "files", flags: LOG_FLAGS, values: "UGSln", count: true, long: LOG },
   show: { operands: "files", flags: LOG_FLAGS, values: "UGSln", count: true, long: LOG },
@@ -105,6 +105,24 @@ export interface ReadOptions {
   options: Map<string, string[]>
   /** Where the words without a dash stand among the arguments */
   operands: number[]
+}
+
+/** The values of an option, however they are attached: `-o x`, `-ox`, `-so x`, `--output=x`, `--outp x`. A word keeps what else is known about it */
+export function valuesOf<T extends { text: string }>(words: readonly T[], letter: string, long: string): T[] {
+  return words.flatMap((word, at) => {
+    const { text } = word, next = words[at + 1]
+    let own: string | undefined
+    if (text.startsWith("--")) {
+      const cut = text.indexOf("="), name = cut < 0 ? text : text.slice(0, cut)
+      if (name.length < 4 || !`--${long}`.startsWith(name)) return []
+      if (cut >= 0) own = text.slice(cut + 1)
+    } else {
+      const from = letter && text.startsWith("-") ? text.indexOf(letter) : -1
+      if (from <= 0) return []
+      own = text.slice(from + 1) || undefined
+    }
+    return own !== undefined ? [{ ...word, text: own }] : next ? [next] : []
+  }).filter(({ text }) => text !== "")
 }
 
 type Kind = "=" | "?" | ""

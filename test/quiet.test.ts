@@ -309,6 +309,35 @@ describe.skipIf(process.platform === "win32")("which repository git looks at", (
   })
 })
 
+describe.skipIf(process.platform === "win32")("what a patch shows", () => {
+  const repo = join(dir, "committed"), put = (path: string, text: string) => { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), text) }
+  const commit = () => { git(repo, "add", "-A"); git(repo, "commit", "-qm", "x") }
+  beforeAll(() => {
+    mkdirSync(repo)
+    git(repo, "init", "-q")
+    put(".env", "KEY=1\n"); put("src/a.ts", "a\n"); commit()
+    put("src/a.ts", "b\n"); commit()
+    put("src/a.ts", "c\n"); commit()
+  })
+  const lines = (...given: string[]) => given.map((line) => [line, judge(line, repo, repo).line])
+
+  test("★ a secret file that is in it makes it a question, whether the line names it or not", () => {
+    const names = git(repo, "ls-files", "-s", ".env").stdout.toString().split(" ")[1]!
+    const shows = ["git log -p", "git show HEAD~2", "git show $(git rev-parse HEAD)", "git log -p -- .env", "git log -p -- .", "git log -p -- '*.env'", "git show HEAD:.env", `git show ${names}`, `git show ${names.slice(0, 7)}`, "git status -v", "git status -vv", "cd src && git log -p"]
+    expect(lines(...shows)).toEqual(shows.map((line) => [line, undefined]))
+    expect(judge("git log -p", repo, repo).why).toContain(".env")
+  })
+
+  test("and where none is in it, or only names are shown, nothing asks", () => {
+    const fine = ["git show", "git show HEAD", "git log -p -1", "git log -p -2", "git log -p -- src", "git diff HEAD~2", "git diff HEAD~1 HEAD -- src/a.ts", "git log --stat", "git show --stat HEAD~2", "git show --name-only HEAD~2", "git show HEAD:src/a.ts", "git show nothing", "git diff"]
+    expect(lines(...fine)).toEqual(fine.map((line) => [line, "looks"]))
+    put(".env", "KEY=2\n")
+    expect(lines("git diff", "git diff --stat", "git diff -- src", "git diff HEAD")).toEqual([["git diff", undefined], ["git diff --stat", "looks"], ["git diff -- src", "looks"], ["git diff HEAD", undefined]])
+    git(repo, "add", "-A")
+    expect(lines("git diff", "git diff --cached")).toEqual([["git diff", "looks"], ["git diff --cached", undefined]])
+  })
+})
+
 describe("what the model hears", () => {
   const refusal = async (command: string, set: (gate: PermissionGate) => void) => {
     const gate = new PermissionGate(async () => "reject", { root })
