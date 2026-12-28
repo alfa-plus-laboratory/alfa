@@ -88,7 +88,7 @@ export interface AskInput {
  *   gate; this is "how do you want this handled", with options the model lists itself.
  *   The former is a security boundary, the latter part of the conversation — the only
  *   thing they share is that both have to stop and wait for a human, so both share the
- *   same modal queue in the UI (see `modal` in cli/main.ts).
+ *   same modal queue in the UI (see `modal` in cli/terminal-view.ts).
  */
 export interface Question {
   /** The question itself. One sentence, not a paragraph. */

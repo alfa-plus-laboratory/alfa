@@ -12,7 +12,7 @@ import { t, uiText } from "../i18n/index.ts"
 import { errorKind } from "../llm/errors.ts"
 import type { McpManager } from "../mcp/manager.ts"
 import type { Store } from "../session/store.ts"
-import { redact } from "../util/redact.ts"
+import { describeError } from "../util/redact.ts"
 import { dataDir } from "../util/xdg.ts"
 import { collectImages, hasDataImage, imageReferences, saveDataImages, type ImageProblem } from "./attachments.ts"
 import type { SessionModels } from "./session-models.ts"
@@ -129,7 +129,7 @@ export function createTurns({ options, settings, models, view, store, emitter, s
       // The error event already put it on screen; callers need it for the exit code and to
       // not resume. Without it `-p` exited 0, and an unanswered history was sent again at once
       if (result.error) {
-        outcome.error = describe(result.error)
+        outcome.error = describeError(result.error)
         outcome.errorKind = errorKind(result.error)
       }
       if (result.interrupted) {
@@ -144,7 +144,7 @@ export function createTurns({ options, settings, models, view, store, emitter, s
       const why = verdictLine(result.verdict)
       if (why) notice({ tone: "warn", mark: "⌁", text: why })
     } catch (error) {
-      outcome.error = describe(error)
+      outcome.error = describeError(error)
       outcome.errorKind = errorKind(error)
       notice({ tone: "bad", mark: "✗", text: outcome.error })
     } finally {
@@ -232,8 +232,4 @@ function imageProblem(problem: ImageProblem): string {
   if (problem.kind === "too-many") return t.imageTooMany(problem.limit)
   const name = basename(problem.path)
   return problem.kind === "not-image" ? t.imageNotImage(name) : t.imageTooLarge(name, formatBytes(problem.bytes))
-}
-
-function describe(error: unknown): string {
-  return redact(error instanceof Error ? error.message : String(error))
 }

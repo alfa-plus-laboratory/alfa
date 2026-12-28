@@ -82,7 +82,7 @@ export interface SlashCommand {
 /**
  * Candidates for `/model`.
  *
- * Injected by the host during wiring (see cli/main.ts), because this list has to ask the
+ * Injected by the host during wiring (see cli/terminal-view.ts), because this list has to ask the
  * registry — and this module doesn't know about providers, nor should it. Same approach as
  * i18n's setInterfaceLanguage: a pure-function module + data registered at runtime is
  * lighter than adding another parameter to complete() and threading it down layer by

@@ -6,9 +6,6 @@ import { PermissionGate, narrowAlways, type PromptRequest } from "../src/permiss
 import { scan } from "../src/tool/bash/scan.ts"
 import { buildChildEnv } from "../src/env/whitelist.ts"
 import { PermissionDeniedError } from "../src/tool/types.ts"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 
 describe("wildcard", () => {
   test("* is .* and crosses slashes (unlike glob intuition — deliberately)", () => {

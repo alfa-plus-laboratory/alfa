@@ -10,7 +10,6 @@
  * — doing so would only blur the cause of a failure.
  */
 import { describe, expect, test } from "bun:test"
-import { z } from "zod"
 import { SubagentJobs, MAX_AGENT_JOBS } from "../src/agent/subagent.ts"
 import { MAX_ALIVE_JOBS, MAX_FLOW_ALIVE_JOBS } from "../src/agent/flow.ts"
 import { MAX_STEPS } from "../src/prompt/max-steps.ts"

@@ -6,7 +6,7 @@
  * completion at all, and it grabs tab / up / down along the way.
  */
 import { afterEach, describe, expect, test } from "bun:test"
-import { helpText } from "../src/cli/slash.ts"
+import { helpText } from "../src/cli/help.ts"
 import { commandLines } from "../src/cli/render.ts"
 import { stripAnsi } from "../src/cli/width.ts"
 import { setInterfaceLanguage } from "../src/i18n/index.ts"

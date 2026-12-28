@@ -51,9 +51,6 @@ import { resultTokens } from "../src/tool/fit.ts"
 setColorEnabled(false)
 setInterfaceLanguage("en")
 
-/** An empty spend snapshot. The display tests don't care about it */
-const ZERO_SPENT = { total: 0, input: 0, output: 0 }
-
 const INFO: ModelInfo = {
   ref: { providerID: "anthropic", modelID: "test" },
   limit: { context: 1_000_000, output: 32_000 },

@@ -41,7 +41,7 @@ import { Store } from "../session/store.ts"
 import { kill as killCommand, list as listCommands, read as readCommand } from "../tool/bash/jobs.ts"
 import { brief, PermissionDeniedError, type Answer, type AskDecision, type Question } from "../tool/types.ts"
 import { compact as compactNumber, windowSize } from "../util/format.ts"
-import { redact } from "../util/redact.ts"
+import { describeError, redact } from "../util/redact.ts"
 
 export const CAPABILITIES = ["ask_user_question_unanswered_v1", "msg_lifecycle_v1", "alfa_partial_v1", "rewind_files_v1", "interrupt_send_now_v1"]
 
@@ -270,7 +270,7 @@ export class Driver {
         continue
       }
       order = order.then(() => this.receive(message)).catch((error: unknown) => {
-        this.failure ??= describe(error)
+        this.failure ??= describeError(error)
       }).then(() => { if (this.failure !== undefined) failed() })
     }
     await order
@@ -280,7 +280,7 @@ export class Driver {
 
   private open(): Promise<HostSession> {
     return (this.opening ??= this.start().catch((error: unknown) => {
-      this.failure = describe(error)
+      this.failure = describeError(error)
       throw error
     }))
   }
@@ -311,7 +311,7 @@ export class Driver {
       end: (_item, outcome) => this.finishTurn(outcome),
       settled: () => this.payResult(),
       failed: (error) => {
-        this.failTurn(describe(error), llmErrorKind(error))
+        this.failTurn(describeError(error), llmErrorKind(error))
         this.payResult()
       },
     }, { compactWhenIdle: !("prompt" in this.options.input) })
@@ -334,7 +334,7 @@ export class Driver {
       this.send({ type: "control_response", response: { subtype: "success", request_id: id, response: response ?? {} } })
       if (request["subtype"] === "initialize") this.init()
     } catch (error) {
-      this.send({ type: "control_response", response: { subtype: "error", request_id: id, error: describe(error) } })
+      this.send({ type: "control_response", response: { subtype: "error", request_id: id, error: describeError(error) } })
     }
   }
 
@@ -606,7 +606,7 @@ export class Driver {
     host.interrupt()
     // Subagents would go on, and wake the session again with their reports: that is not what
     // "stop" means. A command in the background is a server somebody may still be using
-    if (!sendNow && request["spare_background_tasks"] !== true) void host.killAgents().catch((error: unknown) => warn(describe(error)))
+    if (!sendNow && request["spare_background_tasks"] !== true) void host.killAgents().catch((error: unknown) => warn(describeError(error)))
     // A message the turn had taken but not answered yet
     if (sendNow && this.waiting.length === 0) this.queue?.wake()
   }
@@ -841,7 +841,7 @@ export class Driver {
     } catch (error) {
       if (signal?.aborted) return "reject"
       if (error instanceof NobodyThereError) throw new PermissionDeniedError(request.permission, target, undefined, { who: "nobody" })
-      throw denied(request, `Permission denied: the approval of ${request.permission} on "${brief(target)}" failed (${describe(error)}). It did not run. This is not a user rejection.`)
+      throw denied(request, `Permission denied: the approval of ${request.permission} on "${brief(target)}" failed (${describeError(error)}). It did not run. This is not a user rejection.`)
     }
     if (response["behavior"] !== "allow") {
       if (response["interrupt"] === true) this.host?.interrupt()
@@ -863,7 +863,7 @@ export class Driver {
     // steps run in the mode from before it
     if (request.permission === "exit_plan") {
       const mode = (Array.isArray(response["updatedPermissions"]) ? response["updatedPermissions"] : []).map(asRecord).find((one) => one["type"] === "setMode")?.["mode"]
-      if (mode !== undefined) await this.setMode(String(mode)).catch((error: unknown) => warn(describe(error)))
+      if (mode !== undefined) await this.setMode(String(mode)).catch((error: unknown) => warn(describeError(error)))
       return "once"
     }
     return this.granted(request, call.name, response["updatedPermissions"])
@@ -878,7 +878,7 @@ export class Driver {
       if (update["type"] === "setMode") {
         const wanted = fromWireMode(String(update["mode"] ?? ""))
         // Behind the answer: leaving auto stops the turn this very call belongs to
-        if (wanted) setTimeout(() => void this.setMode(String(update["mode"])).catch((error: unknown) => warn(describe(error))), 0)
+        if (wanted) setTimeout(() => void this.setMode(String(update["mode"])).catch((error: unknown) => warn(describeError(error))), 0)
       } else if (update["type"] === "addRules" && update["behavior"] === "allow") {
         if (JSON.stringify(update["rules"]) === offeredRules) widen(update["destination"])
         else this.rules.push(...toRules(update["rules"], "allow"))
@@ -1007,8 +1007,3 @@ const denied = (request: PromptRequest, text: string): PermissionDeniedError => 
 function warn(text: string): void {
   process.stderr.write(`${redact(text)}\n`)
 }
-
-function describe(error: unknown): string {
-  return redact(error instanceof Error ? error.message : String(error))
-}
-

@@ -7,7 +7,6 @@
  * that only shows up as "why does it keep losing context on its own".
  */
 import type { ModelInfo, Tokens } from "../llm/types.ts"
-import { usable } from "./limits.ts"
 
 /** Where the gauge turns yellow and the user is told once that the window is nearly full */
 export const WARN_AT = 0.8

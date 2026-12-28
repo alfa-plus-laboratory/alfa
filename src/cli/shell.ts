@@ -172,7 +172,7 @@ export class Shell {
     this.armed = false
     this.note = ""
     if (!busy) this.clearPreview()
-    // A turn's host ends the activity itself to get its receipt first (TurnQueue in main.ts);
+    // A turn's host ends the activity itself to get its receipt first (TurnQueue in interactive.ts);
     // other busy spells (compaction) are begun and ended here
     if (busy && this.deps.activity && !this.deps.activity.running) this.deps.activity.begin()
     if (!busy) this.deps.activity?.end()

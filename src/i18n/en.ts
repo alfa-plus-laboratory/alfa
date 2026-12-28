@@ -32,7 +32,7 @@ export const en = {
   queuedStatus: (n: number) => `${n} queued`,
   /**
    * Delivered into the turn that is already running (not queued until it ends). See
-   * onSubmitBusy: cli/shell.ts calls it, cli/main.ts wires it
+   * onSubmitBusy: cli/shell.ts calls it, cli/interactive.ts wires it
    */
   queuedLive: "sent — it will see it at its next step",
   pressCtrlCAgain: "press ctrl-c again to exit",
@@ -249,10 +249,10 @@ export const en = {
   agentDone: (steps: number) => (steps === 1 ? "done in 1 step" : `done in ${steps} steps`),
   agentFailed: (why: string) => `stopped: ${why}`,
   agentStopped: "stopped by you",
-  /** Stopping them when switching to a new session. See clearCommand in cli/slash.ts */
+  /** Stopping them when switching to a new session. See clearCommand in cli/slash-history.ts */
   agentsStopped: (n: number) => (n === 1 ? "stopped 1 subagent from the previous session" : `stopped ${n} subagents from the previous session`),
 
-  // ─────────────────────────────────────────── agentflow (see agentflowCommand in cli/slash.ts)
+  // ─────────────────────────────────────────── agentflow (see agentflowCommand in cli/slash-model.ts)
   // ★ Two numbers, not one. "At most 6 at once" used to be the only number written here,
   //   and what the user read was "this mode sends out at most 6 people" — exactly the
   //   impression it's meant to break. 6 is how many **work at the same time**; up to 100
@@ -376,7 +376,7 @@ export const en = {
     `${dir} is left alone — other tools live there. If you added it to PATH just for alfa, remove that line yourself.`,
 
   // ─────────────────────────────────────────── /history-clean
-  /** ── Two steps: without confirm, only list. See cleanHistoryCommand in cli/slash.ts ── */
+  /** ── Two steps: without confirm, only list. See cleanHistoryCommand in cli/slash-history.ts ── */
   cmdCleanHistory: "delete old sessions from the local history (a week and older by default)",
   cleanDaysWeek: "a week",
   cleanDaysMonth: "a month",

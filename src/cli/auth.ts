@@ -7,7 +7,7 @@
  * request made before saving — far more reliable than having the user eyeball it.
  */
 import { PROVIDER_TYPES, loadConfig, configPath, removeProvider, saveConfig, type Config, type ProviderType } from "../config/config.ts"
-import { authPath, loadAuth, saveAuth, maskKey, removeCredential, setCredential, type AuthStore } from "../config/auth.ts"
+import { authPath, loadAuth, saveAuth, maskKey, removeCredential, type AuthStore } from "../config/auth.ts"
 import { alternateAnthropicBaseURL } from "../llm/base-url.ts"
 import { isPrivateAddress } from "../llm/endpoint.ts"
 import { buildRegistry, resolveProviders } from "../llm/setup.ts"
@@ -410,12 +410,4 @@ function logout(id: string | undefined): number {
 function fail(message: string): number {
   process.stderr.write(theme.red(`  ✗ ${message}\n`))
   return 2
-}
-
-function firstLine(text: string): string {
-  return truncate(text.split("\n")[0] ?? text, 300)
-}
-
-function truncate(text: string, max: number): string {
-  return text.length <= max ? text : text.slice(0, max - 1) + "…"
 }

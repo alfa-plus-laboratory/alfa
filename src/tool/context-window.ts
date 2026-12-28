@@ -27,7 +27,7 @@
  * injected when the ToolContext is built (see host/session-tools.ts).
  */
 import { z } from "zod"
-import type { ContextView, ToolDef } from "./types.ts"
+import type { ToolDef } from "./types.ts"
 
 const Parameters = z.object({})
 

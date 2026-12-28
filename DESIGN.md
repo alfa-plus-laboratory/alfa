@@ -2974,7 +2974,7 @@ and once answered, only this stays in the transcript:
   that will never come is the worst way this kind of tool can fail: it looks like a freeze,
   and there's no error at all.
 - **It shares one queue with approvals.** Questions, approval cards and the settings forms
-  go through one modal queue (`modal` in `cli/main.ts`). A question and an approval are two
+  go through one modal queue (`modal` in `cli/terminal-view.ts`). A question and an approval are two
   different things (one is a security boundary, the other part of the conversation), but
   both take the keyboard and the bottom of the screen until they're answered. With separate
   queues, a single parallel tool call could put two of them up at once, and then nobody
@@ -3100,8 +3100,11 @@ piece you're in:
 
 | File | Responsibility |
 |---|---|
-| `cli/main.ts` | Entry point: flags, onboarding, the terminal's view of a session (`HostView`). The modal queue (`modal`) lives here |
-| `cli/slash.ts` | What the slash commands do, and which of them run during a turn |
+| `cli/main.ts` | Entry point: with which model and in which mode to start, and how it ends |
+| `cli/flags.ts`, `cli/subcommands.ts` | The command line and its help; `alfa auth`, `upgrade`, `uninstall` |
+| `cli/terminal-view.ts` | The terminal's view of a session (`HostView`). The modal queue (`modal`) lives here |
+| `cli/interactive.ts`, `cli/banner.ts` | A session somebody types into, with the box or line by line, and its first lines |
+| `cli/slash.ts`, `cli/slash-*.ts` | Which slash command is meant and which of them run during a turn; what they do, by subject: `model`, `history`, `project`, `upgrade` |
 | `host/types.ts` | What a front end and a session say to each other: `HostOptions`, `HostView`, `HostSession`, `TurnOutcome` |
 | `host/session.ts` | `openSession`: wires the parts together, the same for `-p`, terminal, pipe and a host program. Draws nothing |
 | `host/session-*.ts` | The parts, one responsibility each: `settings` (what the user chose, where it is kept), `models` (model and window), `prompt` (what is sent, what a note told), `trust`, `check`, `messages` (between agents, reports), `inbox` (notes to the model, waking it), `turn`, `tools` (what a tool can reach), `gauge` (how full), `receipts`, `report` |

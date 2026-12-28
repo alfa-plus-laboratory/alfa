@@ -3,7 +3,7 @@
  * replies. Proportional bars compare body text, tool output and cache; fill level and
  * share use different color semantics.
  */
-import type { ContextReport, ContextSnapshot, SliceKey } from "../agent/context.ts"
+import type { ContextReport, SliceKey } from "../agent/context.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { summarizeDiagnostics, groupDiagnosticsByModelEffort, type DiagnosticSnapshot } from "../llm/diagnostics.ts"
 import { WARN_AT } from "../agent/tokens.ts"

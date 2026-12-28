@@ -21,7 +21,7 @@
  *    with alfa. That mistake can't be undone, so better to do nothing at all.
  *
  * ── Two entry points, one piece of code ──
- * `alfa upgrade` and the in-session `/upgrade` (see cli/slash.ts) both go through this
+ * `alfa upgrade` and the in-session `/upgrade` (see cli/slash-upgrade.ts) both go through this
  * function. What gets replaced is the file on disk; **the running process stays the old
  * one** — on POSIX it holds the inode, so the session can carry on to the end
  * unaffected, but running the new one takes a restart. Saying so is the displaying
@@ -65,7 +65,7 @@ export type UpgradeOutcome =
  * English) or via the in-session `/upgrade` (when the user may well have a Chinese or
  * Japanese UI open). Emitting events and letting the displaying side translate is the
  * only way the two paths don't end up one in Chinese and one in English (see
- * upgradeLine in cli/slash.ts).
+ * upgradeLine in cli/slash-upgrade.ts).
  */
 export type UpgradeEvent =
   | { phase: "checking" }

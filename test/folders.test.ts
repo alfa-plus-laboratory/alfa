@@ -11,7 +11,7 @@ import { describe, expect, test, beforeEach, afterEach } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { loadConfig, saveConfig, type Config } from "../src/config/config.ts"
+import { loadConfig } from "../src/config/config.ts"
 import {
   isEmptyFolder,
   isFirstVisit,
@@ -22,7 +22,6 @@ import {
   today,
   trustFor,
 } from "../src/config/folders.ts"
-import { displayWidth } from "../src/cli/width.ts"
 import { buildSystem } from "../src/prompt/system.ts"
 import type { InstructionFile } from "../src/prompt/instructions.ts"
 import type { SkillSet } from "../src/prompt/skills.ts"
@@ -40,10 +39,6 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
-
-function write(config: Config): void {
-  saveConfig(config, configFile)
-}
 
 describe("folder with no record", () => {
   test("★ nothing the project says reaches the model until the user has been asked", () => {

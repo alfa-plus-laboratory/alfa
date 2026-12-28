@@ -183,7 +183,7 @@ export class Renderer {
       // The input box echoes what was typed, and synthetic text is not for the user
       case "message.user":
       case "message.end":
-      // The terminal's view of the session prints these (cli/main.ts)
+      // The terminal's view of the session prints these (cli/terminal-view.ts)
       case "compaction.start":
       case "compaction.end":
         break

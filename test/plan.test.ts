@@ -26,8 +26,6 @@ function ctx(): ToolContext {
   }
 }
 
-const items = (...text: string[]): TodoItem[] => text.map((one) => ({ text: one, status: "pending" as const }))
-
 describe("todo tool", () => {
   test("the output's first line is the progress for the board", async () => {
     const result = await TodoTool.execute(
