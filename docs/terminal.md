@@ -231,7 +231,7 @@ menu. Startup reports the setting only when enabled; it applies in auto mode too
 Changing it stops active commands and subagents first. Off runs shell commands with host filesystem access.
 Tool approvals and file-tool path authorization remain separate.
 
-Settings → Context & output limits edits the current model's context and maximum output
+Settings → Model window edits the current model's context and maximum output
 limits in tokens. Empty input retains the current effective value. Saving updates
 the context meter, compaction budget and subsequent requests immediately, and
 survives restart. A local server is asked for the window it runs with, and a larger

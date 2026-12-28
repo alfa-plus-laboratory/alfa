@@ -95,7 +95,7 @@ export async function settings(form: Form, host: SettingsHost, page?: string): P
     try {
       choice = page === "model" ? "model" : await menu(form, tr("Settings", "设置", "設定"), [
         { value: "model", label: tr("Model", "模型", "モデル"), current: s.model, description: tr("Switch the model for this conversation.", "切换当前对话使用的模型。", "会話のモデルを切り替えます。") },
-        { value: "limits", label: tr("Context & output limits", "上下文与输出上限", "コンテキストと出力上限"), current: `${s.limit.context} / ${s.limit.output}`, description: tr("Context / maximum output tokens for the current model.", "当前模型的上下文 / 最大输出 token 数。", "現在のモデルのコンテキスト / 最大出力 token 数。") },
+        { value: "limits", label: tr("Model window", "模型窗口", "モデル上限"), current: `${s.limit.context} / ${s.limit.output}`, description: tr("Context / maximum output tokens for the current model.", "当前模型的上下文 / 最大输出 token 数。", "現在のモデルのコンテキスト / 最大出力 token 数。") },
         { value: "providers", label: tr("Providers & keys", "厂商与密钥", "接続とキー"), current: "›", description: tr("Add, test or edit connections and their models.", "添加、测试或编辑连接与模型记录。", "接続とモデルを追加・テスト・編集。") },
         look("theme"),
         look("toolOutput", tr("Compact shows a preview; expanded prints full output.", "精简显示输出摘要；展开显示完整输出。", "要約または完全な出力を表示。")),

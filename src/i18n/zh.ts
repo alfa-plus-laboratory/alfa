@@ -127,7 +127,7 @@ export const zh: Catalog = {
   ctxCall: "工具调用",
   ctxResult: "工具结果",
   ctxFree: "可用空间",
-  ctxWindow: (window: string, full: string) => `窗口 ${window} —— 用到 ${full} 视为已满，其余留给回答和压缩`,
+  ctxWindow: (window: string, full: string) => `窗口 ${window} —— 使用到 ${full} 时视为已满，其余空间留给回答和压缩`,
   ctxWindowGuessed: "模型未提供窗口大小，当前按 256k 计算；可在 /setting → 上下文与输出上限中修改",
   ctxMessages: (n: number) => `上下文里有 ${n} 条消息`,
   ctxFolded: (n: number) => `另有 ${n} 条已压缩`,

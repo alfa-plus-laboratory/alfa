@@ -119,7 +119,7 @@ try:
     assert json.loads((config/'config.json').read_text())['sandbox'] is True
     send('/settings\r');wait_for('Settings')
     resize(40)
-    send('limits\r');wait_for('Context tokens')
+    send('window\r');wait_for('Context tokens')
     send('256000\r');wait_for('Maximum output tokens')
     send('64000\r');wait_for('Saved; active immediately.')
     send('\x1b');time.sleep(0.2)
