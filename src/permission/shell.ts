@@ -131,7 +131,7 @@ function filesOf(command: ShellCommand, words: readonly Word[], dir: string): Pi
 const NAMES = 50_000
 
 /** What a word names: itself, and the files that a wildcard in it finds. Nothing if a part of it shows only when it runs, but for `$HOME` and `$PWD` */
-function places(word: Word, dir: string): string[] {
+export function places(word: Word, dir: string): string[] {
   let text = ""
   for (const part of word.parts) {
     const value = "text" in part ? part.text : "variable" in part ? { HOME: homedir(), PWD: dir }[part.variable] : undefined

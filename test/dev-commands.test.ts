@@ -6,8 +6,8 @@
  */
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { homedir, tmpdir } from "node:os"
+import { dirname, join, relative } from "node:path"
 import { PermissionGate, type PromptRequest } from "../src/permission/gate.ts"
 import type { PermissionMode } from "../src/permission/mode.ts"
 import type { PermissionRules } from "../src/permission/user-rules.ts"
@@ -75,7 +75,7 @@ const EACH_TIME = [
   "git push", "git push --force", "git reset --hard", "git clean -fd", "git checkout -- .", "git stash clear", "npm publish", "cargo publish", "gem push x", "docker push x", "terraform apply", "terraform destroy", "kubectl delete pod x", "helm upgrade x y",
   "npm test && git push", "sudo git push", "npm test > out.txt", "npm test $(date)", "((i++)); npm test", "CI=1 npm publish", "timeout 5 git reset --hard", "find . -name '*.o' -delete", "gh release create v1", "go test -exec ./x ./...", "git fetch --upload-pack=./x origin", "cat .env", "cd ../other && make test", "ls-files *",
   // They open the file in ways that no list knows, or hand it on
-  "git add .env", "cd frontend && git add ../.env", "node script.js .env", "npx prettier --write .husky/pre-commit",
+  "git add .env", "cd frontend && git add ../.env", "node script.js .env", "git add .en*", "node --env-file=.env script.js", `node script.js ~/${relative(homedir(), ROOT)}/.env`, `node script.js "$HOME/${relative(homedir(), ROOT)}/.env"`, "npx prettier --write .husky/pre-commit",
 ]
 
 describe("a day of commands", () => {

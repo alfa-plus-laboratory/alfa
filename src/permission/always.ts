@@ -15,10 +15,10 @@ import type { ShellCommand, Word } from "../tool/bash/parse.ts"
 import { isPlain, plainCommand } from "../tool/bash/scan.ts"
 import { ofCommand } from "./auto/floors.ts"
 import { isGuarded } from "./auto/protected.ts"
-import type { CommandView, ShellView } from "./shell.ts"
+import { places, type CommandView, type ShellView } from "./shell.ts"
 
-/** Somewhere else the same words are about other files */
-const ELSEWHERE = /(?:^|[ =])(?:~|\/|(?:[^ ]*\/)?\.\.(?:\/| |$))/
+/** Somewhere else the same words are about other files. `:/` and `:(top)` are the top of the repository for git */
+const ELSEWHERE = /(?:^|[ =])(?:~|:?\/|:\(|(?:[^ ]*\/)?\.\.(?:\/| |$))/
 const NEVER = /(?!)/
 
 /** The first words, what behind them makes it another command, and what there is a text and no path */
@@ -75,7 +75,9 @@ const isGrave = (words: readonly Word[]): boolean => {
 
 /** `git add .env` is no yes to `git add *`, nor to the same with whatever is in there next time */
 const namesGuarded = ({ command, dir }: CommandView, root: string): boolean =>
-  command.words.some((word) => { const path = resolve(dir, word.text); return isPlain(word) && existsSync(path) && isGuarded(path, root) })
+  // `--env-file=.env` names one as well
+  command.words.flatMap((word) => [...places(word, dir), ...(word.text.startsWith("-") && word.text.includes("=") ? [resolve(dir, word.text.slice(word.text.indexOf("=") + 1))] : [])])
+    .some((path) => existsSync(path) && isGuarded(path, root))
 
 /**
  * The rules that an always for these commands of a line stores, every one of them. undefined =
