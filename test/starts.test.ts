@@ -43,7 +43,7 @@ const PLACES: Record<string, Place> = {
   "src/fs/ripgrep.ts": { uses: { "Bun.spawn": 2, "Bun.file": 1 }, decision: "ctx.ask(grep), which passes in every mode", env: "plainEnv", text: "the model's pattern, behind `--`, and names attached to their option" },
   "src/cli/mentions.ts": { uses: { "Bun.spawn": 1 }, decision: "none: the list behind `@`, when the terminal opens and after each turn", env: "plainEnv", text: "none" },
   "src/host/attachments.ts": { uses: { "Bun.spawn": 3, "Bun.write": 1, writeFileSync: 1, mkdirSync: 2, rmSync: 4 }, decision: "the user: ctrl-v, or an image in the line they sent", env: "plainEnv, and what leads to the user's screen", text: "the absolute path of the image, as one argument" },
-  "src/env/hangup.ts": { uses: { "Bun.spawnSync": 1 }, decision: "none: /bin/ps on macOS, once at the start", env: "nothing", text: "none" },
+  "src/env/hangup.ts": { uses: { "bun:ffi dlopen": 1 }, decision: "none: the system library of macOS, one question about a signal, once at the start", text: "none" },
   "src/security/sandbox.ts": { uses: { "Bun.spawnSync": 1, mkdirSync: 1 }, decision: "none: one trial run of bwrap, when the terminal opens or the sandbox is on. The folder is .git/hooks, to be mounted read-only", env: "plainEnv", text: "none" },
   "src/security/ssh.ts": { uses: { spawn: 1 }, decision: "gate.ask(ssh), then the user for each host (SshHostAccess)", env: "buildChildEnv and SSH_AUTH_SOCK; in auto and bypass everything", text: "a checked host name, and the model's command for the other side" },
   "src/mcp/transport.ts": { uses: { spawn: 1 }, decision: "the user's own config; for a server of the project `/mcp trust`, bound to its definition", env: "buildChildEnv and what the definition adds", text: "the definition" },

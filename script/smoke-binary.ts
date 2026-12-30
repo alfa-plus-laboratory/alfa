@@ -67,7 +67,10 @@ Object.assign(env, {
 })
 
 function start(...args: string[]) {
-  const child = Bun.spawn([binary, ...args], { cwd: work, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  return launch([binary, ...args])
+}
+function launch(command: string[]) {
+  const child = Bun.spawn(command, { cwd: work, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const timer = setTimeout(() => child.kill("SIGKILL"), LIMIT_MS)
   const done = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     .then(([out, err]) => ({ out, err, code: child.exitCode, signal: child.signalCode }))
@@ -128,6 +131,17 @@ try {
     const end = await done
     const ms = Math.round(performance.now() - stopped)
     check(`SIGTERM ends a waiting turn (${ms} ms)`, (end.signal === "SIGTERM" || end.code === 143) && ms < 5_000, end)
+
+    // How a program sees that it runs under nohup differs from system to system, and on macOS
+    // the compiled program calls the system library for it
+    const waitingAgain = new Promise<void>((resolve) => (hanging = resolve))
+    const kept = launch(["nohup", binary, "-m", "smoke/smoke", "-p", "please hang"])
+    await Promise.race([waitingAgain, kept.done])
+    kept.child.kill("SIGHUP")
+    await Bun.sleep(700)
+    const stays = kept.child.exitCode === null && kept.child.signalCode === null
+    kept.child.kill("SIGTERM")
+    check("under nohup a closed terminal doesn't end it", stays, await kept.done)
   }
   process.exitCode = 0
 } catch (error) {
