@@ -15,18 +15,22 @@
  *   which removed the one boundary that holds even when the classifier is fooled or an
  *   approved command does more than its name says. A user who turned the sandbox on
  *   keeps it in auto; the shell then stays inside the workspace and /access grants.
- * · The first file-tool read outside the workspace asks once whether auto may keep
- *   reading outside it. The answer can be remembered (config `autoOutsideReads`).
+ * · The first read outside the workspace, by a file tool or a shell command that shows a
+ *   file, asks once whether auto may keep reading outside it. The answer can be remembered (config `autoOutsideReads`).
  *   Without it, auto read anything the account could read, and nobody saw the moment the
  *   agent left the project.
  * Writes outside the workspace aren't asked here: in auto they go to the classifier as
- * edits outside the workspace (permission/auto/fastpath.ts).
+ * edits outside the workspace (permission/auto/fastpath.ts). bypass asks neither.
+ *
+ * The user's own rules about files come before all of this, in every mode: a deny refuses,
+ * an allow opens the file without a question.
  */
 import { tmpdir } from "node:os"
 import { configDir, dataDir } from "../util/xdg.ts"
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, renameSync, statSync } from "node:fs"
 import { dirname, resolve, join } from "node:path"
-import { canonicalPath, within } from "../fs/guard.ts"
+import { atPrompt } from "../env/reader.ts"
+import { canonicalPath, isNetworkPath, within } from "../fs/guard.ts"
 import { ensureDirSync } from "../fs/dir.ts"
 import { PermissionDeniedError } from "../tool/types.ts"
 import type { PromptFn } from "../permission/gate.ts"
@@ -37,6 +41,9 @@ export interface OutsideReads {
   allowed(): boolean
   remember(): void
 }
+
+/** The user's rules and plan mode; see PermissionGate.checkFile. The path as named: a rule may be about a link. Throws to refuse */
+export type FilePolicy = (path: string, mode: "read" | "write", owner?: string) => "allow" | undefined
 
 export interface Grant { path: string; mode: "read" | "write"; directory: boolean; persistent: boolean }
 export class AccessManager {
@@ -50,9 +57,11 @@ export class AccessManager {
   /** Allowed for this session by a "session" answer; see outsideRead */
   private outsideAllowed = false
   private outsideAsking?: Promise<void>
-  scratch(): string { return this.scratchPath ??= canonicalPath(mkdtempSync(join(tmpdir(), "alfa-shell-"))) }
+  /** Not below the /var/folders of macOS: a socket's path may have 104 letters there, and its name took 74 of them */
+  scratch(): string { return this.scratchPath ??= canonicalPath(mkdtempSync(join(tmpdir().includes("/var/folders/") ? "/private/tmp" : tmpdir(), "alfa-shell-"))) }
   dispose(): void { if (this.scratchPath) rmSync(this.scratchPath, { recursive: true, force: true }) }
-  constructor(readonly root: string, private prompt: PromptFn, private file?: string, private auto: () => boolean = () => false, private outside?: OutsideReads) {
+  constructor(readonly root: string, private prompt: PromptFn, private file?: string, private auto: () => boolean = () => false, private outside?: OutsideReads,
+    private policy?: FilePolicy, private options: { bypass?: () => boolean } = {}) {
     this.root = canonicalPath(root)
     if (file && existsSync(file)) {
       const entries: unknown = JSON.parse(readFileSync(file, "utf8"))
@@ -91,10 +100,10 @@ export class AccessManager {
   private check(path: string, mode: Grant["mode"]): void {
     if (this.unrestricted) return
     if (within(path, canonicalPath(configDir())) || (within(path, canonicalPath(dataDir())) && !within(path, canonicalPath(join(dataDir(), "tool-output"))))) {
-      throw new PermissionDeniedError(`path.${mode}`, path, "Alfa configuration, credentials and session database are protected.")
+      throw new PermissionDeniedError(`path.${mode}`, path, `Permission denied: ${path} holds alfa's own settings, keys or sessions, and tools may not touch it. Only the user changes settings${atPrompt(", with /settings", "")}.`)
     }
     if (mode === "write" && ["/", "/etc", "/System", "/usr", "/bin", "/sbin", "/Library"].some(p => p === "/" ? path === p : within(path, canonicalPath(p)))) {
-      throw new PermissionDeniedError("path.write", path, `System path is protected: ${path}`)
+      throw new PermissionDeniedError("path.write", path, `Permission denied: ${path} is a system path, and the file tools do not write there. If the user wants the change, show them the command to run themselves.`)
     }
   }
   private inScope(path: string, mode: Grant["mode"]): boolean {
@@ -112,16 +121,16 @@ export class AccessManager {
     if (this.outsideAllowed || this.outside?.allowed()) return
     const asking = (async () => {
       const decision = await this.prompt({
-        permission: "path.read", patterns: [path], alwaysPatterns: [path], forbidAlways: false, signal,
+        permission: "path.read", patterns: [path], alwaysPatterns: ["/"], forbidAlways: false, signal,
         reasons: [uiText(
-          "auto mode wants to read outside the workspace for the first time. Session or always lets auto keep reading outside it; once allows only this file.",
-          "auto 模式第一次要读取工作区外的文件。选「本会话」或「始终」后，auto 可以继续读取工作区外的文件；「仅此一次」只允许这个文件。",
-          "auto モードが初めてワークスペース外を読み取ろうとしています。セッションまたは常に許可すると以後も読み取りを続けます。1 回だけはこのファイルのみです。",
+          "the first file outside the workspace. Once opens only this file; the session or always lets auto read any other as well.",
+          "第一次读取工作区外的文件。「放行一次」只限这个文件；选会话或以后不再问，auto 就能读取工作区外的任何文件。",
+          "ワークスペース外の最初の読み取りです。1 回だけの許可はこのファイルのみ、セッションまたは以後の許可では auto が他のファイルも読めます。",
         )],
         metadata: { ...(owner ? { job: owner } : {}), filePath: path },
       })
       if (signal?.aborted || decision === "reject") {
-        throw new PermissionDeniedError("path.read", path, "The user declined this read outside the workspace. Work inside the workspace, or ask the user for what you need.")
+        throw new PermissionDeniedError("path.read", path, `Permission denied: the user declined reading ${path}, which is outside the workspace. Work inside the workspace, or say what you need from that file.`)
       }
       if (decision === "session" || decision === "always") this.outsideAllowed = true
       if (decision === "always") this.outside?.remember()
@@ -129,26 +138,37 @@ export class AccessManager {
     this.outsideAsking = asking
     try { await asking } finally { if (this.outsideAsking === asking) this.outsideAsking = undefined }
   }
+  /**
+   * May this file outside the workspace be read without a question? For commands that show one.
+   * alfa's own overflow logs always: bash tells the model to read them, so asking would be a
+   * question about alfa's plumbing, not about leaving the project
+   */
+  readable(path: string): boolean {
+    if (this.options.bypass?.() || within(path, canonicalPath(join(dataDir(), "tool-output"))) || this.inScope(path, "read")) return true
+    return this.unrestricted && (this.outsideAllowed || this.outside?.allowed() === true)
+  }
   async authorize(target: string, cwd: string, mode: Grant["mode"], signal?: AbortSignal, owner?: string): Promise<string> {
-    const path = canonicalPath(resolve(cwd, target))
+    const named = resolve(cwd, target), path = canonicalPath(named)
     if (signal?.aborted) throw new PermissionDeniedError(`path.${mode}`, path, "Cancelled")
+    const ruled = this.policy?.(named, mode, owner)
     if (this.unrestricted) {
-      // alfa's own overflow logs: bash tells the model to read them, so asking would be
-      // a question about alfa's plumbing, not about leaving the project
-      const ownOutput = within(path, canonicalPath(join(dataDir(), "tool-output")))
-      if (mode === "read" && !ownOutput && !this.inScope(path, mode)) await this.outsideRead(path, signal, owner)
+      if (mode === "read" && ruled !== "allow" && !this.readable(path)) await this.outsideRead(path, signal, owner)
       return path
     }
     this.check(path, mode)
+    if (ruled === "allow") return path
     if (this.inScope(path, mode)) return path
     const epoch = this.epoch
+    const directory = !isNetworkPath(path) && existsSync(path) && statSync(path).isDirectory()
     const decision = await this.prompt({
       permission: `path.${mode}`, patterns: [path], alwaysPatterns: [path], forbidAlways: false, signal,
-      reasons: ["This authorization changes filesystem scope, independently of tool approval."],
-      metadata: { ...(owner ? { job: owner } : {}), filePath: path, directory: existsSync(path) && statSync(path).isDirectory(), reasons: [existsSync(path) && statSync(path).isDirectory() ? "Outside initial workspace. Recursive directory access to this resolved directory; /access lists and revokes retained grants." : "Outside initial workspace. Exact file only; no parent directory access is granted."] },
+      reasons: [directory
+        ? uiText("outside the workspace; this opens the folder and everything in it", "在工作区之外；放行后，这个目录及其中所有内容都可访问", "ワークスペースの外です。このフォルダーとその中身すべてが対象になります")
+        : uiText("outside the workspace; this opens only this file", "在工作区之外；仅放行这一个文件", "ワークスペースの外です。このファイルだけが対象です")],
+      metadata: { ...(owner ? { job: owner } : {}), filePath: path, directory },
     })
-    if (signal?.aborted || epoch !== this.epoch || decision === "reject") throw new PermissionDeniedError(`path.${mode}`, path)
-    if (decision === "session" || decision === "always") this.add(path, mode, decision === "always", existsSync(path) && statSync(path).isDirectory())
+    if (signal?.aborted || epoch !== this.epoch || decision === "reject") throw new PermissionDeniedError(`path.${mode}`, path, undefined, { who: owner ? "main" : "user" })
+    if (decision === "session" || decision === "always") this.add(path, mode, decision === "always", directory)
     return path
   }
 }

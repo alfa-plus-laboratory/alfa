@@ -24,20 +24,21 @@
  * Even so, in a freshly cloned repo `node_modules/.bin/tsc` is still something someone else
  * wrote. So it **still goes through the permission gatekeeper** (like any bash command): the
  * first time it asks, and the user can choose "don't ask again". See the verify
- * implementation in cli/main.ts.
+ * implementation in host/session-check.ts.
  *
  * ── Keep the head, not the tail ──
  * The general rule for tool output is to keep the tail (the conclusion comes last);
  * compilers are **the other way around**: the first error is often the root cause, and the
  * dozens after it are its aftershocks. So here we keep the head.
  */
+import { note } from "../prompt/note.ts"
 import type { AccessManager } from "../security/access.ts"
-import { sandboxShell } from "../security/sandbox.ts"
+import { shellFor } from "../security/shell.ts"
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { resolveShell } from "../env/shell.ts"
-import { buildChildEnv } from "../env/whitelist.ts"
+import { killGroup } from "../tool/bash/kill.ts"
 import { streamDecoder } from "../util/decode.ts"
 
 export interface Checker {
@@ -145,7 +146,8 @@ export interface CheckOutcome {
 
 export async function runCheck(
   checker: Checker,
-  options: { root: string; access?: AccessManager; signal?: AbortSignal; timeoutMs?: number },
+  /** @param options.harmless The gate let it pass as a line that only looks */
+  options: { root: string; harmless?: boolean; access?: AccessManager; signal?: AbortSignal; timeoutMs?: number },
 ): Promise<CheckOutcome> {
   if (options.signal?.aborted) return { status: "unavailable", output: "", reason: "interrupted" }
 
@@ -156,11 +158,10 @@ export async function runCheck(
       // that path doesn't exist on Windows, so every end-of-turn check reported
       // "unavailable", and that reads like "this project has no usable check", not like
       // "we picked the wrong shell"
-      const shell = options.access ? sandboxShell(resolveShell(), options.access) : resolveShell()
+      const { shell } = shellFor({ cwd: options.root, root: options.root, harmless: options.harmless === true }, options.access)
       child = spawn(shell.file, shell.argsFor(checker.command), {
         cwd: options.root,
-        // Same allowlist as the bash tool: things like *_TOKEN / *_SECRET aren't passed down
-        env: { ...buildChildEnv().env, ...shell.env },
+        env: shell.env,
         stdio: ["ignore", "pipe", "pipe"],
         // Own process group: on timeout/interrupt the whole group is killed off, leaving no
         // orphans (same rule as the bash tool)
@@ -199,13 +200,8 @@ export async function runCheck(
       resolve(outcome)
     }
 
-    const kill = () => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL")
-      } catch {
-        // already gone
-      }
-    }
+    // Windows has no groups, so a negative number ended nothing there, and said nothing about it
+    const kill = () => void killGroup(child)
 
     const timer = setTimeout(() => {
       kill()
@@ -255,31 +251,22 @@ function clamp(raw: string): string {
 /**
  * The text fed back to the model.
  *
- * ── All three sentences are required ──
- * 1. This ran automatically; it isn't the user talking — otherwise it replies "OK, I'll
- *    change it the way you said", when the user never said a word.
- * 2. First judge whether your changes caused it — a repo that already didn't compile (which
- *    is exactly why many people open an agent) would send it diving in to fix a pile of
- *    things unrelated to this task.
- * 3. If you can't fix it, say so; don't force it — silently working around it is worse than
- *    reporting an error.
+ * Problems that were there before stay: a repository that already didn't compile, which is
+ * why many people open an agent, would otherwise send it off to fix things nobody asked for.
+ * It is asked for its whole answer again, because only the last message counts as the answer,
+ * and "fixed the two type errors" isn't one.
  */
 export function checkReminder(checker: Checker, output: string): string {
-  return [
-    "<system-reminder>",
-    `An automatic check ran after your edits and reported problems. This was run by the harness, not by the user —`,
-    `do not thank the user for it or treat it as a new request.`,
-    "",
+  return note([
+    "alfa ran this check after your edits, and it reports problems. The user has not seen it.",
     `$ ${checker.command}`,
     output,
     "",
-    "Before you answer: decide whether these problems come from the changes you just made.",
-    "- Caused by your changes: fix them, then finish the task.",
-    "- Pre-existing and unrelated: leave them alone and say so in one line, so the user knows the repo was",
-    "  already in that state.",
-    "Never silently work around a problem you cannot fix — say what it is and where.",
-    "</system-reminder>",
-  ].join("\n")
+    "- Problems from your changes: fix them.",
+    "- Problems that were there before: leave them, and name them in one line.",
+    "- A problem you cannot fix: say what it is and where. Do not hide it by switching the check off or silencing the error.",
+    "Then give your complete final answer again: only your last message counts as the answer.",
+  ].join("\n"))
 }
 
 function describe(error: unknown): string {

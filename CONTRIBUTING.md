@@ -5,20 +5,37 @@ where the reasons live, and the traps that don't announce themselves.
 
 ## Build and check
 
-alfa runs on **Bun ≥ 1.3**, not Node. CI pins 1.3.14. Text imports, `--compile` and
-`bun:test` all depend on Bun.
+alfa runs on **Bun ≥ 1.5**, not Node. Text imports, `--compile` and `bun:test` all depend on
+Bun. The exact version, for CI and for the runtime inside a release, is `packageManager` in
+`package.json`.
 
 ```sh
 bun install
 bun run dev          # run alfa from source
 bun run typecheck    # tsc --noEmit
-bun test             # about 45 seconds
+bun test             # about three minutes; run single files while you work
 bun run build        # single-file binary at bin/alfa-bin
+bun script/smoke-binary.ts bin/alfa-bin   # run that binary against a local model server
 ```
+
+`script/build.ts` is the only place with build flags. It compiles ahead of time (AOT) for the
+machine it runs on; `--target linux-arm64` for another platform, or `ALFA_AOT=0`, builds a
+bytecode binary instead. AOT stops at type errors, and `eval` or replacing built-in methods
+behaves differently there, so run the smoke test after touching the build, extensions or
+start-up. The suite runs the source and won't notice.
+
+A release builds each platform on its own GitHub runner (`.github/workflows/binaries.yml`).
+Before tagging after a change to the workflows, run `release` by hand from the Actions tab: it
+does everything except publishing.
+
+The suite works in a temporary home (`test/setup.ts`). A script of your own that starts alfa
+doesn't: give it `XDG_DATA_HOME` and `XDG_CONFIG_HOME`, or it uses your real sessions.
 
 Run `typecheck` and `test` before opening a pull request. There is no linter; please
 don't add one in the same change. CI also runs these on macOS, and on Linux it runs a few
-grep-based architecture guards (`.github/workflows/ci.yml` explains each one).
+grep-based architecture guards (`.github/workflows/ci.yml` explains each one). Tests that need
+ripgrep, zsh or a bubblewrap that works skip themselves where one is missing. The Linux runner
+has all three.
 
 ## Where the reasons are
 
@@ -35,8 +52,8 @@ in this repository; read it once.
   on `src/cli/**`.
 - The tool list must stay sorted (`src/tool/registry.ts`). It is the earliest prompt-cache
   prefix, so if the order jitters, every request misses the cache.
-- The system prompt's `parts[0]` holds only static content. Anything that varies per
-  session goes in `parts[1]`, otherwise caching is off.
+- The system prompt and the tool list are built once per session and never change in it, or
+  the cache is lost. What changes is told by a note (`src/prompt/session-note.ts`).
 - A new tool must be registered in `src/tool/builtin.ts`. A new built-in skill needs a
   line in `src/prompt/builtin-skills.ts` and in the list in `test/skills.test.ts`. Miss
   either step and it simply doesn't exist.
@@ -45,9 +62,10 @@ in this repository; read it once.
 
 ## Where changes land
 
-`src/cli/main.ts` is large (about 4,400 lines), and most features are wired through it.
-Put new logic in its own module, keep the edits in `main.ts` to the wiring, and expect
-merge conflicts there to be the common kind.
+What a session does belongs in `src/host/` (nothing there may import from `src/cli/`),
+how the terminal shows it in `src/cli/`. `src/host/session.ts` and `src/cli/main.ts`
+only wire the parts together; each part has a file beside them (`session-*.ts`). Put new
+logic in its own module and keep the edits in those two to the wiring.
 
 ## Tests
 
@@ -58,7 +76,8 @@ test is doing its job.
 
 ## Commits and pull requests
 
-Commit messages are in English and start with `feat:`, `fix:`, `docs:` or `release:`.
+Commit messages are in English and start with `feat:`, `fix:`, `docs:`, `test:`,
+`refactor:` or `release:`.
 The subject says what changed and why. A change users will notice also gets a line in
 [CHANGELOG.md](CHANGELOG.md).
 

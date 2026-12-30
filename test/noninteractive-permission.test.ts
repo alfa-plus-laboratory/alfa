@@ -12,6 +12,8 @@ test("noninteractive approval failure reaches the model as unavailable without r
   const dir = mkdtempSync(join(tmpdir(), "alfa-no-approval-")), root = join(dir, "workspace")
   const bodies: any[] = []
   const server = Bun.serve({ port: 0, async fetch(request) {
+    // A server on this machine is asked for its window first
+    if (request.method !== "POST") return new Response("", { status: 404 })
     const body: any = await request.json(); bodies.push(body)
     const done = body.messages.some((message: any) => message.role === "tool")
     const delta = done ? { content: "Fixture finished." } : { tool_calls: [{ index: 0, id: "call_fixture", type: "function", function: { name: "bash", arguments: JSON.stringify({ command: "printf blocked > marker" }) } }] }
@@ -33,15 +35,15 @@ test("noninteractive approval failure reaches the model as unavailable without r
     const stdout = new Response(child.stdout).text(), stderr = new Response(child.stderr).text()
     const timeout = setTimeout(() => child.kill(), 15_000)
     try {
-      expect({ exit: await child.exited, stderr: await stderr }).toEqual({ exit: 0, stderr: "" })
-      expect(await stdout).toContain("approval unavailable; operation not executed")
+      expect({ exit: await child.exited, answer: await stdout }).toEqual({ exit: 0, answer: "Fixture finished.\n" })
+      expect(await stderr).toContain("needs your approval, and nobody can be asked here")
     } finally { clearTimeout(timeout); if (child.exitCode === null) child.kill() }
     expect(existsSync(join(root, "marker"))).toBe(false)
     expect(bodies).toHaveLength(2)
     const result = bodies[1].messages.find((message: any) => message.role === "tool").content
-    expect(result).toContain("Approval unavailable for bash")
-    expect(result).toContain("no interactive input")
+    expect(result).toContain("Permission denied: bash on")
+    expect(result).toContain("nobody can give it in this run")
     expect(result).toContain("This is not a user rejection")
-    expect(result).not.toContain("The user rejected this action")
+    expect(result).not.toContain("the user rejected")
   } finally { await server.stop(true); rmSync(dir, { recursive: true, force: true }) }
 }, 20_000)

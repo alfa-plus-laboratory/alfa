@@ -13,8 +13,8 @@
  * module, and every place that does `import { t }` reads the new language on its next
  * access.
  *
- * ⚠ So **no destructuring**: `const { paneFiles } = t` pulls out the value at that moment
- *   and keeps it, and it won't follow later language switches. Write `t.paneFiles` and
+ * ⚠ So **no destructuring**: `const { noOutput } = t` pulls out the value at that moment
+ *   and keeps it, and it won't follow later language switches. Write `t.noOutput` and
  *   read it fresh every time.
  *
  * ── reply affects only the model, not the UI ──
@@ -148,18 +148,11 @@ export function replyInstructionFor(choice: LanguageChoice, sample: string): str
  * harder to clean up than the wrong language.
  */
 export function replyInstruction(choice: LanguageChoice): string {
-  const keep =
-    "Code, identifiers, file paths, command output, and quoted text stay exactly as they are — never translate them."
-  switch (choice) {
-    case "auto":
-      return `Reply in the same language the user writes in. ${keep}`
-    case "en":
-      return `Always reply in English, whatever language the user writes in. ${keep}`
-    case "zh":
-      return `Always reply in Simplified Chinese (简体中文), whatever language the user writes in. ${keep}`
-    case "ja":
-      return `Always reply in Japanese (日本語), whatever language the user writes in. ${keep}`
-  }
+  const keep = "Leave code, file paths, command output and quoted text as they are."
+  const name = { en: "English", zh: "Simplified Chinese (简体中文)", ja: "Japanese (日本語)" }
+  return choice === "auto"
+    ? `Reply in the language the user writes in. ${keep}`
+    : `Reply in ${name[choice]}, whatever language the user writes in. ${keep}`
 }
 
 /**

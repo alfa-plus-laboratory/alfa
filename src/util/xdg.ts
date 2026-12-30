@@ -1,7 +1,7 @@
 /**
  * Data directory resolution + GC for the on-disk tool output area.
  */
-import { readdirSync, statSync, unlinkSync } from "node:fs"
+import { chmodSync, readdirSync, statSync, unlinkSync } from "node:fs"
 import { ensureDirSync } from "../fs/dir.ts"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -24,6 +24,30 @@ export function dataDir(): string {
   return join(base, APP)
 }
 
+/**
+ * Create the data directory for its owner only, and close an existing one.
+ *
+ * Transcripts hold file contents and command output, and they were world-readable: the
+ * directory was created 0755 and the files in it 0644. Installs from before that need the
+ * chmod, so it runs whenever the bits are wrong, not only on creation.
+ */
+export function ensureDataDir(): string {
+  const dir = dataDir()
+  ensureDirSync(dir, { mode: 0o700 })
+  ownerOnly(dir, 0o700)
+  return dir
+}
+
+/** Take group and other off a path of ours. Where that can't be done, it stays as it is */
+export function ownerOnly(path: string, mode = 0o600): void {
+  if (process.platform === "win32") return
+  try {
+    if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, mode)
+  } catch {
+    // Not there, or not ours to change
+  }
+}
+
 /** ~/.config/alfa (or $XDG_CONFIG_HOME/alfa) */
 export function configDir(): string {
   const base = process.env["XDG_CONFIG_HOME"] || join(homedir(), ".config")
@@ -33,8 +57,8 @@ export function configDir(): string {
 /** Where oversized tool output is spilled to disk. Given the path, the model can keep
  *  reading with read/grep. */
 export function toolOutputDir(): string {
-  const dir = join(dataDir(), "tool-output")
-  ensureDirSync(dir)
+  const dir = join(ensureDataDir(), "tool-output")
+  ensureDirSync(dir, { mode: 0o700 })
   return dir
 }
 

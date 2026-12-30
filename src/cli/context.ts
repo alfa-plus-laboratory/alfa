@@ -3,19 +3,19 @@
  * replies. Proportional bars compare body text, tool output and cache; fill level and
  * share use different color semantics.
  */
-import type { ContextReport, ContextSnapshot, SliceKey } from "../agent/context.ts"
+import type { ContextReport, SliceKey } from "../agent/context.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
 import { summarizeDiagnostics, groupDiagnosticsByModelEffort, type DiagnosticSnapshot } from "../llm/diagnostics.ts"
+import { WARN_AT } from "../agent/tokens.ts"
 import { t, uiText as tr } from "../i18n/index.ts"
-import { compact } from "./render.ts"
+import { compact, windowSize } from "../util/format.ts"
 import { color256, theme } from "./theme.ts"
 import { displayWidth, padToWidth } from "./width.ts"
 
 /**
- * Yellow line / red line. At the yellow line you should know `/compact` exists; at the red
- * line it's time for it to happen
+ * Yellow line (WARN_AT) / red line. At the yellow line you should know `/compact` exists; at
+ * the red line it's time for it to happen
  */
-export const WARN_AT = 0.8
 export const DANGER_AT = 0.95
 
 /**
@@ -104,18 +104,16 @@ export function gradientGauge(ratio: number, width: number): string {
   return out
 }
 
-const LABEL_WIDTH = 20
 const BAR_WIDTH = 14
 
 /**
  * The body of `/context`.
  *
- * The width isn't supplied by the caller: a slash command's reply is a block of text
- * printed into the scrollback, at whatever width the terminal happens to be. So it's
- * drawn in a fixed layout that fits even a narrow terminal, so it never wraps — a table
- * mangled by wrapping is harder to read than a plain column of numbers.
+ * A table mangled by wrapping is harder to read than a plain column of numbers, so a
+ * narrow terminal gets the numbers without their bars.
  */
-export function renderContextReport(report: ContextReport, model: string): string {
+export function renderContextReport(report: ContextReport, model: string, columns = 80): string {
+  const narrow = columns < 66
   const paint = paintFor(report.ratio)
   const percent = Math.round(report.ratio * 100)
   const lines: string[] = []
@@ -124,15 +122,22 @@ export function renderContextReport(report: ContextReport, model: string): strin
     "  " +
       theme.bold(t.ctxTitle) +
       "  " +
-      gradientGauge(report.ratio, 24) +
-      "  " +
+      (narrow ? "" : gradientGauge(report.ratio, 24) + "  ") +
       // The percentage is **the same color as the end of the bar**: both say the same
       // thing, and mismatched colors read as saying two different things
       theme.bold(rampPaint(report.ratio)(`${report.estimated ? "~" : ""}${percent}%`)) +
-      theme.dim(`   ${compact(report.used)} / ${compact(report.budget)}`),
+      theme.dim(`  ${compact(report.used)} / ${compact(report.budget)}`),
   )
   lines.push("")
 
+  const labels = Math.max(18, ...report.slices.filter((slice) => slice.tokens > 0).map((slice) => displayWidth(sliceLabel(slice.key)))) + 1
+  const row = (label: string, tokens: number, share: number, paint: (text: string) => string): string => {
+    const percent = Math.round(share * 100)
+    // Taking up space yet showing 0% reads as "this item costs nothing". It does cost, just
+    // under one percent
+    const shown = percent === 0 && tokens > 0 ? "<1%" : `${percent}%`
+    return "  " + theme.dim(padToWidth(label, labels)) + padRight(compact(tokens), 6) + theme.dim(padRight(shown, 6)) + (narrow ? "" : "  " + paint(gauge(share, BAR_WIDTH)))
+  }
   for (const slice of report.slices) {
     // Items taking up nothing aren't listed. Leaving them out makes the items that really
     // take space stand out better than an extra 0 would
@@ -145,8 +150,8 @@ export function renderContextReport(report: ContextReport, model: string): strin
   // Model name and window go together: the window size is a property of **this model**;
   // written separately, someone who switched models would read this report with the
   // previous model in mind
-  lines.push(theme.dim(`  ${model} · ${t.ctxWindow(compact(report.limit), compact(report.budget))}`))
-  if (report.limitSource === "default") lines.push(theme.dim(`  ${t.ctxWindowGuessed}`))
+  lines.push(theme.dim(`  ${model} · ${t.ctxWindow(windowSize(report.limit), compact(report.budget))}`))
+  if (report.limitSource === "default") lines.push(theme.dim(`  ${t.ctxWindowGuessed(windowSize(report.limit))}`))
   lines.push(theme.dim(`  ${t.ctxMessages(report.messages)}${report.folded > 0 ? ` · ${t.ctxFolded(report.folded)}` : ""}`))
   // Spend: **not the same kind of thing** as the numbers above, so it gets its own line,
   // with an on-the-spot explanation of why it's so large. Without one, a number ten times
@@ -164,26 +169,11 @@ export function renderContextReport(report: ContextReport, model: string): strin
   // is estimated. Without them, the user takes a number like 251.0k as exact and makes
   // decisions on it
   lines.push(theme.dim(`  ${report.estimated ? t.ctxAllEstimated : t.ctxSplitEstimated}`))
-  lines.push(theme.dim("  " + tr("/cache-hit shows cache usage for recent LLM calls", "/cache-hit 查看近期 LLM 调用缓存情况", "/cache-hit で最近の LLM 呼び出しのキャッシュ状況を確認")))
+  lines.push(theme.dim("  " + tr("/cache-hit shows how much of it came from the cache", "/cache-hit 查看命中缓存的比例", "/cache-hit でキャッシュ利用率を確認")))
   if (report.ratio >= WARN_AT) lines.push(paint(`  ${t.ctxCompactHint}`))
   else lines.push(theme.dim(`  ${t.ctxCompactHint}`))
 
   return lines.join("\n")
-}
-
-function row(label: string, tokens: number, share: number, paint: (text: string) => string): string {
-  const percent = Math.round(share * 100)
-  // Taking up space yet showing 0% reads as "this item costs nothing". It does cost, just
-  // under one percent
-  const shown = percent === 0 && tokens > 0 ? "<1%" : `${percent}%`
-  return (
-    "  " +
-    theme.dim(padToWidth(label, LABEL_WIDTH)) +
-    padRight(compact(tokens), 8) +
-    theme.dim(padRight(shown, 6)) +
-    "  " +
-    paint(gauge(share, BAR_WIDTH))
-  )
 }
 
 /**
@@ -242,17 +232,17 @@ export function renderCacheMetrics(snapshot: DiagnosticSnapshot, scope: "tasks" 
     return "  " + theme.dim(padToWidth(label, 32)) + padRight(value, 8) +
       (ratio === null ? theme.dim("─".repeat(BAR_WIDTH)) : theme.cyan(gauge(ratio, BAR_WIDTH))) + coverage(known, total)
   }
-  const lines = ["  " + theme.bold(tr("Cache hits for this invocation", "本次调用的缓存命中情况", "今回の呼び出しのキャッシュヒット状況"))]
+  const lines = ["  " + theme.bold(tr("Prompt cache since alfa was started", "本次启动以来的缓存命中情况", "起動後のキャッシュ利用状況"))]
   for (const group of groupDiagnosticsByModelEffort(entries)) {
     const actual = summarizeDiagnostics(group.entries)
     const structural = aggregateCacheDiagnostics(group.entries.flatMap(entry => entry.usage.cache ? [entry.usage.cache] : []))
     const normalizedInput = group.entries.some(entry => entry.usage.cache?.inputTokenSource === "sdk-normalized")
     const effort = group.effort
-      ? group.effort.level ?? tr("provider default", "厂商默认", "プロバイダー既定")
+      ? group.effort.level ?? t.effortProviderDefault
       : tr("unknown", "未知", "不明")
     const thinking = group.effort?.thinking
     const budget = group.effort?.budgetTokens
-    lines.push("", "  " + theme.bold(`${group.model.providerID}/${group.model.modelID}`) + theme.dim(` · effort: ${effort}${thinking ? ` · thinking: ${thinking}` : ""}${budget != null ? ` · budget: ${budget}` : ""}`),
+    lines.push("", "  " + theme.bold(`${group.model.providerID}/${group.model.modelID}`) + theme.dim(` · ${tr("effort", "推理强度", "推論")}: ${effort}${thinking ? ` · ${tr("thinking", "思考", "思考")}: ${thinking}` : ""}${budget != null ? ` · budget: ${budget}` : ""}`),
       amount(tr("Total input", "总输入", "総入力"), actual.input.tokens, actual.input.known, actual.requests),
       amount(tr("Cached input", "缓存命中输入", "キャッシュ済み入力"), actual.read.tokens, actual.read.known, actual.requests),
       amount(tr("Total output", "总输出", "総出力"), actual.output.tokens, actual.output.known, actual.requests),
@@ -265,9 +255,9 @@ export function renderCacheMetrics(snapshot: DiagnosticSnapshot, scope: "tasks" 
     )
     if (normalizedInput) lines.push(theme.dim("  " + tr("Input total uses SDK normalization where cache-write usage is omitted", "未返回缓存写入量的请求，总输入采用 SDK 归一化值", "書込量が省略されたリクエストの総入力には SDK 正規化値を使用")))
   }
-  if (!entries.length) lines.push(theme.dim("  " + tr("No completed requests in this scope", "此范围内暂无已结束请求", "この範囲に完了リクエストはありません")))
+  if (!entries.length) return [...lines, theme.dim("  " + tr("No request has been completed yet.", "还没有已完成的请求。", "完了したリクエストはまだありません。"))].join("\n")
   lines.push("",
-    theme.dim("  " + tr(`Process · ${scope === "tasks" ? "main/subagents" : "all calls"}: ${entries.length} · latest ${snapshot.entries.length}/${snapshot.totalRequests} sampled requests`, `本进程 · ${scope === "tasks" ? "主/子 agent" : "全部调用"} ${entries.length} 次 · 最近 ${snapshot.entries.length}/${snapshot.totalRequests} 次采样`, `プロセス · ${scope === "tasks" ? "主/子 agent" : "全呼出"} ${entries.length} 件 · 直近 ${snapshot.entries.length}/${snapshot.totalRequests} 件を採集`)),
+    theme.dim("  " + tr(`Process · ${scope === "tasks" ? "main/subagents" : "all calls"}: ${entries.length} · latest ${snapshot.entries.length}/${snapshot.totalRequests} sampled requests`, `本进程 · ${scope === "tasks" ? "主代理和子代理" : "全部调用"} ${entries.length} 次 · 最近 ${snapshot.entries.length}/${snapshot.totalRequests} 次采样`, `プロセス · ${scope === "tasks" ? "メインとサブエージェント" : "全呼出"} ${entries.length} 件 · 直近 ${snapshot.entries.length}/${snapshot.totalRequests} 件を採集`)),
     theme.dim("  " + tr("~ estimated · — unknown · each row uses its available requests", "~ 估计 · — 未知 · 各行按有数据的请求统计", "~ 推定 · — 不明 · 各行は観測できたリクエストのみ集計")),
     theme.dim("  " + tr("Details: /debugger → Cache", "详情：/debugger → 缓存", "詳細：/debugger → キャッシュ")),
   )

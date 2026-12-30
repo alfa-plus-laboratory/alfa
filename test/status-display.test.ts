@@ -318,7 +318,7 @@ describe("thinking tail", () => {
 })
 
 describe("footer", () => {
-  const input = { path: "~/code/alfa", spec: "anthropic/claude-opus-5", ratio: 0.41, estimated: false, thinking: false }
+  const input = { path: "~/code/alfa", spec: "anthropic/claude-opus-5", ratio: 0.41, estimated: false }
 
   test("the context bar, the percentage, the actual cache rate and the speed share the model line", () => {
     const [, line] = footerLines({ ...input, cache: 0.96, speed: { rate: 48.2, estimated: false } }, 120).map(stripAnsi)
@@ -330,14 +330,29 @@ describe("footer", () => {
     expect(stripAnsi(footerLines({ ...input }, 120)[1]!)).not.toContain("cache")
   })
 
+  test("thinking and its level are one state: off has no level, and nothing chosen shows nothing", () => {
+    const line = (thinking?: boolean, effort?: string) => stripAnsi(footerLines({ ...input, thinking, effort }, 120)[1]!)
+    expect(line()).not.toContain("thinking")
+    expect(line(true, "high")).toContain(" · thinking · effort high · ")
+    expect(line(false, "none")).toContain(" · thinking off · ▓")
+    expect(line(undefined, "high")).toContain("5 · effort high · ")
+  })
+
+  test("the session's total spend sits between the cache rate and the speed, and nothing yet shows nothing", () => {
+    const line = stripAnsi(footerLines({ ...input, cache: 0.96, spent: 1_234_567, speed: { rate: 48.2, estimated: false } }, 120)[1]!)
+    expect(line).toBe("anthropic/claude-opus-5 · ▓▓▓░░░░░ 41% ctx · cache 96% · 1.2M tokens · 48 tok/s")
+    expect(stripAnsi(footerLines({ ...input, spent: 0 }, 120)[1]!)).not.toContain("tokens")
+  })
+
   test("a live estimate is marked", () => {
     expect(stripAnsi(footerLines({ ...input, speed: { rate: 7.25, estimated: true } }, 120)[1]!)).toContain("~7.3 tok/s")
   })
 
   test("★ on a narrow screen speed, cache and the bar give way; the percentage stays", () => {
-    const line = stripAnsi(footerLines({ ...input, cache: 0.9, speed: { rate: 40, estimated: false } }, 30)[1]!)
+    const line = stripAnsi(footerLines({ ...input, cache: 0.9, spent: 50_000, speed: { rate: 40, estimated: false } }, 30)[1]!)
     expect(line).toContain("41% ctx")
     expect(line).not.toContain("tok/s")
+    expect(line).not.toContain("tokens")
     expect(line).not.toContain("▓")
     expect(displayWidth(line)).toBeLessThanOrEqual(30)
   })
@@ -483,7 +498,7 @@ describe("todo in the transcript", () => {
   })
 
   test("★ a dropped plan leaves no pinned row, and no older list resurfaces from history", async () => {
-    const { latestPlan } = await import("../src/cli/plan.ts")
+    const { latestPlan } = await import("../src/agent/plan.ts")
     const todoPart = (id: string, metadata: Record<string, unknown>) =>
       ({ ...base, id, type: "tool", callID: id, tool: "todo", state: { status: "completed", input: {}, output: "", metadata, time: { start: 0, end: 1 } } }) as ToolPart
     const history = [{ info: { id: "m", role: "assistant" } as never, parts: [
@@ -577,7 +592,7 @@ describe("tips", () => {
       const shell = new Shell({ keyboard, region: term.region, editor: new Editor([]), placeholder: () => tips.current({ ratio: 0, staleSessions: 0 }), onSubmit() {}, onCancel() {}, onExit() {} })
       shell.start()
       try {
-        expect(term.all()).toContain("tips Type / for commands")
+        expect(term.all()).toContain("tip Type / for commands")
         // the label is coloured and the tip italic, so neither can pass for typed text
         expect(term.frames.join("")).toContain("\u001b[3m")
         tips.dismiss()

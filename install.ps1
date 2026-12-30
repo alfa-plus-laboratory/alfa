@@ -23,9 +23,11 @@
 #                                        the machines that can't install things are
 #                                        often exactly the ones that can't reach the
 #                                        network
+#   $env:ALFA_SKIP_CHECKSUM = '1'      install even when it can't be verified (your own
+#                                        mirror only)
 function Install-Alfa {
     $ErrorActionPreference = 'Stop'
-    # PS 5.1's progress bar slows a ninety-something MB download down to several minutes.
+    # PS 5.1's progress bar slows a download this size down to several minutes.
     # Turning it off isn't about looks
     $ProgressPreference = 'SilentlyContinue'
     # On older Windows, PS 5.1 still defaults to TLS 1.0, while GitHub has long accepted
@@ -71,17 +73,12 @@ function Install-Alfa {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('alfa-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     try {
-        Write-Host '  downloading ...'
+        $packed     = "$asset.gz"
         $downloaded = Join-Path $tmp $asset
-        try {
-            Invoke-WebRequest -Uri "$base/$asset" -OutFile $downloaded -UseBasicParsing
-        } catch {
-            throw "download failed: $base/$asset"
-        }
 
-        # ── Verify ──
-        # If checksums.txt can't be fetched, or has no line for this asset, $expected stays
-        # null and the install is refused below (see the ★) unless ALFA_SKIP_CHECKSUM=1.
+        # ── Which files does this release have ──
+        # If checksums.txt can't be fetched, or has no line for the file we take, the install
+        # is refused below (see the ★) unless ALFA_SKIP_CHECKSUM=1.
         #
         # ⚠ checksums.txt **must be written to disk and then read**, not taken from
         # `.Content`.
@@ -90,39 +87,76 @@ function Install-Alfa {
         #   for anything not text/*, Windows PowerShell 5.1's Invoke-WebRequest hands over
         #   `.Content` as a **Byte[]**, not a string. So `$sums -split "`n"` coerces each
         #   byte into a decimal string and then splits — what you get is a pile of "101"
-        #   "48", `$parts[1]` never matches the asset name, and $expected stays null.
-        #
-        #   What happened: the binary downloaded fine, immediately followed by "cannot
-        #   verify … refusing to install". In other words **every single Windows install was
-        #   bound to fail**, while the Linux side (curl to disk + sha256sum) was fine all
-        #   along — so of the two scripts, this hole only showed up in one.
+        #   "48", `$parts[1]` never matches the asset name, and every single Windows install
+        #   was bound to end in "cannot verify … refusing to install".
         #
         #   -OutFile goes the same way as the binary download, so content-type no longer
         #   plays any part.
-        $expected = $null
+        $sums = @{}
         try {
             $sumsFile = Join-Path $tmp 'checksums.txt'
             Invoke-WebRequest -Uri "$base/checksums.txt" -OutFile $sumsFile -UseBasicParsing
             foreach ($line in (Get-Content -LiteralPath $sumsFile)) {
                 $parts = $line.Trim() -split '\s+'
-                if ($parts.Count -ge 2 -and $parts[1] -eq $asset) { $expected = $parts[0].ToLower() }
+                if ($parts.Count -ge 2) { $sums[$parts[1]] = $parts[0].ToLower() }
             }
         } catch {
-            $expected = $null
+            $sums = @{}
         }
+
+        # ── Download ──
+        # The .gz is less than half the size. Releases up to 0.19 don't have one, and a
+        # mirror may not carry it, so the raw file is the fallback
+        $file = $asset
+        if ($sums[$packed]) {
+            Write-Host "  downloading $packed ..."
+            try {
+                Invoke-WebRequest -Uri "$base/$packed" -OutFile (Join-Path $tmp $packed) -UseBasicParsing
+                $file = $packed
+            } catch {
+                Write-Host "  ! no $packed there, taking the uncompressed file"
+            }
+        }
+        if ($file -eq $asset) {
+            Write-Host "  downloading $asset ..."
+            try {
+                Invoke-WebRequest -Uri "$base/$asset" -OutFile $downloaded -UseBasicParsing
+            } catch {
+                throw "download failed: $base/$asset"
+            }
+        }
+
+        # ── Verify, then unpack ──
         # ★ If it can't be verified, stop — not "mention it and install anyway". The reason
         #   is word for word the same as in install.sh: kill that one checksums.txt request
         #   and a verified install becomes an unverified one. The escape hatch
         #   ALFA_SKIP_CHECKSUM=1 must be typed out explicitly by a human (for internal
         #   mirrors).
+        $expected = $sums[$file]
         if ($expected) {
-            $actual = (Get-FileHash -Algorithm SHA256 -Path $downloaded).Hash.ToLower()
+            # Not Get-FileHash: Windows PowerShell 5.1 has it in a script module, and started by a
+            # program that runs under PowerShell 7 it finds the module of 7 and can't load it
+            $data = [IO.File]::OpenRead((Join-Path $tmp $file))
+            $sha  = [Security.Cryptography.SHA256]::Create()
+            try { $actual = ([BitConverter]::ToString($sha.ComputeHash($data)) -replace '-').ToLower() } finally {
+                $sha.Dispose(); $data.Dispose()
+            }
             if ($actual -ne $expected) { throw "checksum mismatch - expected $expected, got $actual" }
             Write-Host '  checksum ok'
         } elseif ($env:ALFA_SKIP_CHECKSUM -eq '1') {
             Write-Host '  ! ALFA_SKIP_CHECKSUM=1 - installing without verification'
         } else {
-            throw "cannot verify $asset against checksums.txt - refusing to install unverified (set ALFA_SKIP_CHECKSUM=1 to override)"
+            throw "cannot verify $file against checksums.txt - refusing to install unverified (set ALFA_SKIP_CHECKSUM=1 to override)"
+        }
+        if ($file -eq $packed) {
+            $from = [IO.File]::OpenRead((Join-Path $tmp $packed))
+            try {
+                $gzip = New-Object IO.Compression.GZipStream($from, [IO.Compression.CompressionMode]::Decompress)
+                $to = [IO.File]::Create($downloaded)
+                try { $gzip.CopyTo($to) } finally { $to.Dispose(); $gzip.Dispose() }
+            } finally {
+                $from.Dispose()
+            }
         }
 
         # ── Install ──
@@ -165,8 +199,8 @@ function Install-Alfa {
         Write-Host ''
         Write-Host "  run 'alfa' to set it up, or 'alfa upgrade' later to update in place"
     } finally {
-        # Every exit path must clean up — a failed install shouldn't leave ninety-something
-        # MB behind in temp
+        # Every exit path must clean up — a failed install shouldn't leave the download
+        # behind in temp
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

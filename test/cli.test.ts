@@ -7,9 +7,11 @@
  *   - the confirmation prompt **must** default to reject in any ambiguous situation
  */
 import { uiText } from "../src/i18n/index.ts"
+import type { PermissionMode } from "../src/permission/mode.ts"
 import { describe, expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
-import { Renderer, commandLines, compact, duration, firstLine, outcomeLine, relativize, shortenPaths, summarize, toolDetails, toolFailed } from "../src/cli/render.ts"
+import { compact, duration, firstLine, windowSize } from "../src/util/format.ts"
+import { Renderer, commandLines, outcomeLine, relativize, shortenPaths, summarize, toolDetails, toolFailed } from "../src/cli/render.ts"
 import { askingJob, confirm, looksLikeIme, optionsLine, renderRequest } from "../src/cli/confirm.ts"
 import { Editor } from "../src/cli/editor.ts"
 import { Keyboard } from "../src/cli/keyboard.ts"
@@ -20,9 +22,11 @@ import type { PromptRequest } from "../src/permission/gate.ts"
 import type { Key } from "../src/cli/keys.ts"
 import { displayWidth, stripAnsi } from "../src/cli/width.ts"
 import type { ToolPart } from "../src/session/schema.ts"
+import { LLMError } from "../src/llm/errors.ts"
 import type { UIEvent } from "../src/agent/events.ts"
 import { terminalText } from "../src/cli/terminal-text.ts"
-import { flowNote, isLiveCommand } from "../src/cli/main.ts"
+import { isLiveCommand } from "../src/cli/slash.ts"
+import { agentflowChange } from "../src/prompt/agentflow.ts"
 
 setColorEnabled(false) // assertions compare plain text
 
@@ -121,6 +125,8 @@ describe("render helpers", () => {
     expect(compact(1500)).toBe("1.5k")
     expect(compact(23_400)).toBe("23k")
     expect(compact(2_400_000)).toBe("2.4M")
+    // A window has a name, and the server's own page says 32K
+    expect([32_768, 131_072, 1_048_576, 128_000, 200_000, 256_000, 1_000_000, 30_001].map(windowSize)).toEqual(["32k", "128k", "1M", "128k", "200k", "256k", "1M", "30k"])
   })
 
   test("duration", () => {
@@ -396,6 +402,12 @@ describe("Renderer", () => {
     expect(text.split("● bash").length - 1).toBe(1)
   })
 
+  test("a refused key comes with the way to change it", () => {
+    const refused = new LLMError("Incorrect API key provided", "authentication_failed")
+    expect(render([{ type: "error", error: refused }])).toMatch(/✗ Incorrect API key provided\n.*auth login/)
+    expect(render([{ type: "error", error: new Error("bad") }])).toBe("  ✗ bad\n")
+  })
+
   test("pending is not drawn — the arguments aren't complete, drawing it would only flicker", () => {
     expect(render([{ type: "tool.state", part: toolPart({ status: "pending" }) }])).toBe("")
   })
@@ -483,16 +495,29 @@ describe("permission confirmation", () => {
     expect(renderRequest(request({ alwaysPatterns: ["src/*"] }))).toContain("(src/*)")
   })
 
+  // Its card is a question that goes away; the plan itself is part of the transcript
+  test("a plan is shown whole, live and in a resumed session, and a check that failed says so", () => {
+    const state = { input: { plan: "# Goal\n1. src/a.ts\n2. test" }, time: { start: 1, end: 2 } }
+    const decided = { ...state, status: "completed", output: "The user approved the plan.", metadata: { decision: "approved" } }
+    for (const states of [[{ ...state, status: "running" }, decided], [decided], [{ ...state, status: "error", error: "for the model", metadata: { interrupted: true } }]]) {
+      const out = textSink(), renderer = new Renderer({ sink: out })
+      for (const one of states) renderer.handle({ type: "tool.state", part: toolPart(one as never, "exit_plan") })
+      for (const line of ["# Goal", "1. src/a.ts", "2. test"]) expect(out.text().split(line)).toHaveLength(2)
+      expect(out.text()).not.toMatch(/The user|for the model|exit_plan/)
+    }
+    expect(renderRequest(request({ cause: "auto-failed", reasons: ["timed out after 20s"] }))).toMatch(/twice in a row.*timed out after 20s/s)
+  })
+
   test("★ non-TTY blocks execution without attributing a rejection to the user", async () => {
     const out = sink()
     const { keyboard } = fakeKeyboard({ isTTY: false })
-    await expect(confirm(request(), { keyboard, output: out.stream })).rejects.toThrow("Approval unavailable")
+    await expect(confirm(request(), { keyboard, output: out.stream })).rejects.toThrow("nobody can give it in this run")
     expect(out.text()).toContain("operation not executed")
   })
 
   test("★ no keyboard in -p mode reports unavailable approval", async () => {
     const out = sink()
-    await expect(confirm(request(), { output: out.stream })).rejects.toThrow("no interactive input")
+    await expect(confirm(request(), { output: out.stream })).rejects.toThrow("This is not a user rejection")
   })
 
   test("★ returns reject immediately when aborted", async () => {
@@ -551,7 +576,7 @@ describe("permission confirmation", () => {
   test("reports unavailable when raw mode fails instead of degrading to line reads", async () => {
     const out = sink()
     const { keyboard } = fakeKeyboard({ rawFails: true })
-    await expect(confirm(request(), { keyboard, output: out.stream })).rejects.toThrow("Approval unavailable")
+    await expect(confirm(request(), { keyboard, output: out.stream })).rejects.toThrow("nobody can give it in this run")
     expect(out.text()).toContain("cannot read a key")
   })
 
@@ -559,7 +584,7 @@ describe("permission confirmation", () => {
     const out = sink()
     const calls: string[] = []
     const region = { suspend: () => calls.push("suspend"), resume: () => calls.push("resume") }
-    await expect(confirm(request(), { output: out.stream, region })).rejects.toThrow("Approval unavailable")
+    await expect(confirm(request(), { output: out.stream, region })).rejects.toThrow("nobody can give it in this run")
     expect(calls).toEqual(["suspend", "resume"])
   })
 })
@@ -706,9 +731,30 @@ describe("when the IME swallows the y", () => {
     expect(line).not.toContain("[Y]")
   })
 
-  test("★ scope truncation — what gets squeezed out must not be the 'how to reject' half on the right", () => {
-    const long = { ...request, alwaysPatterns: ["bash:" + "x".repeat(200)] } as unknown as PromptRequest
-    expect(stripAnsi(optionsLine(long))).toContain("[esc n]")
+  // "always (cd *)" once stood there for a line that stored `rm *` as well
+  test("★ every rule an always stores is on screen, or it isn't offered and its key does nothing", async () => {
+    const several = { ...request, alwaysPatterns: ["git add *", "git commit *", "docker compose up *"] } as PromptRequest
+    for (const pattern of several.alwaysPatterns) expect(stripAnsi(optionsLine(several))).toContain(pattern)
+    const card = async (one: PromptRequest, keys: string[]) => {
+      const kb = fakeKeyboard()
+      let lines: string[] = []
+      const region = { suspend() {}, resume() {}, active: true, write() {}, refresh() {}, overlay: (render: (width: number, height: number) => { lines: string[] }) => { lines = render(120, 40).lines.map(stripAnsi); return () => {} } }
+      const answer = confirm(one, { keyboard: kb.keyboard, region })
+      await Bun.sleep(5)
+      for (const key of keys) kb.press(key)
+      return { text: lines.join("\n"), answer: await answer }
+    }
+    const shown = await card(several, ["a"])
+    expect(shown.answer).toBe("always")
+    for (const pattern of several.alwaysPatterns) expect(shown.text.split(pattern)).toHaveLength(3)
+
+    const many = { ...several, alwaysPatterns: Array.from({ length: 20 }, (_, at) => `program-${at} build *`) } as PromptRequest
+    expect(stripAnsi(optionsLine(many))).not.toContain("[a]")
+    expect(await card(many, ["a", "s", "n"])).toMatchObject({ answer: "reject", text: expect.not.stringContaining("program-0") })
+    expect(stripAnsi(optionsLine(many))).toContain("[esc n]")
+    // A path is the question itself, however long
+    const path = `/srv/${"x".repeat(300)}`
+    expect(stripAnsi(optionsLine({ ...request, permission: "path.read", patterns: [path], alwaysPatterns: [path] } as PromptRequest))).toContain(`(${path})`)
   })
 
   test("★ the criterion is non-ASCII: kanji/kana can only come from an IME commit, a stray z is just a typo", () => {
@@ -724,18 +770,18 @@ describe("when the IME swallows the y", () => {
 })
 
 describe("the agentflow toggle takes effect immediately", () => {
-  test("★ the note handed to the model: not from the user, what the state is now, nothing to redo", () => {
-    const on = flowNote(6)
-    expect(on).toStartWith("Automated message, not from the user.")
+  test("★ the note handed to the model: what the state is now, nothing to redo", () => {
+    const on = agentflowChange({ window: 6, total: 100, profile: "full" }, 4)
     // Both numbers have to be stated. With only the window, the model would split the
     // work to fit 6 — exactly the scale this mode is meant to break
-    expect(on).toContain("6 of them running at once")
+    expect(on).toContain("6 of them running at any moment")
     expect(on).toMatch(/\d+ subagents in flight/)
-    expect(on).toContain("nothing already finished needs redoing")
+    expect(on).toContain("nothing that is finished needs redoing")
 
-    const off = flowNote(false)
+    const off = agentflowChange(false, 4)
     expect(off).toContain("switched agentflow off")
-    expect(off).toContain("nothing needs redoing")
+    expect(off).toContain("at most 4 subagents")
+    expect(off).toContain("Nothing that is finished needs redoing")
   })
 
   /**
@@ -746,7 +792,7 @@ describe("the agentflow toggle takes effect immediately", () => {
    *   own**.
    */
   test("★ settings-only commands run at once, ones touching history / the model still queue", () => {
-    for (const live of ["/agentflow", "/agentflow on", "/think", "/permission auto", "/view stream", "  /language reply ja  "]) {
+    for (const live of ["/agentflow", "/agentflow on", "/think", "/permission auto", "  /language reply ja  "]) {
       expect(isLiveCommand(live)).toBe(true)
     }
     for (const queued of ["/setting", "/clear", "/compact", "/resume", "/model anthropic/x", "/reset", "/init", "/check", "hello"]) {
@@ -818,7 +864,7 @@ test("Ctrl-L clears and redraws the viewport while reasserting keyboard modes", 
 
 test("the status indicator below the input follows Shift-Tab", async () => {
   const kb = fakeKeyboard(), frames: string[][] = []
-  let mode: "confirm" | "default" | "auto" = "auto"
+  let mode: PermissionMode = "auto"
   const region = { active: true, width: 80, rows: 20, set: (lines: string[]) => frames.push(lines), clear() {} } as unknown as LiveRegion
   const shell = new Shell({
     keyboard: kb.keyboard,
@@ -965,6 +1011,28 @@ test("★ on the card ⏎ alone still allows once — the cursor starts on the n
     kb.press("\r")
     expect(await moved).toBe("always")
   } finally { term.region.close(); kb.keyboard.close() }
+})
+
+test("a plan's card: ⏎ starts, y and n mean what they mean elsewhere, and a draft in progress starts nothing", async () => {
+  const plan: PromptRequest = { permission: "exit_plan", patterns: ["# Goal"], alwaysPatterns: [], forbidAlways: true, cause: "plan" }
+  const ask = async (keys: string, draft = "") => {
+    const kb = fakeKeyboard(), term = approvalTerminal(), editor = new Editor([])
+    // The input box had it first
+    kb.keyboard.push(() => {})
+    if (draft) editor.setText(draft)
+    try {
+      const answer = confirm(plan, { keyboard: kb.keyboard, region: term.region, draft: { editor, restore() {} } }).catch((error: { comment?: string }) => error.comment)
+      kb.press(keys)
+      return await answer
+    } finally { term.region.close(); kb.keyboard.close() }
+  }
+  expect(await ask("\r")).toBe("once")
+  expect(await ask("y\r")).toBe("once")
+  expect(await ask("n\r")).toBe("reject")
+  expect(await ask("2\r")).toBe("reject")
+  expect(await ask("yes, but in Go\r")).toBe("yes, but in Go")
+  // The ⏎ that was meant for the draft
+  expect(await ask("\rlater\r", "half a sentence")).toBe("later")
 })
 
 test("★ with forbidAlways the always row is gone, and so are its digit and its letter", async () => {

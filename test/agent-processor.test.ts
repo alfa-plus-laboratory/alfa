@@ -10,7 +10,8 @@ import { describe, expect, test } from "bun:test"
 import { Processor } from "../src/agent/processor.ts"
 import { Emitter, type UIEvent } from "../src/agent/events.ts"
 import { findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
-import { contextTokens, usable, usageRatio, accumulateBilled, COMPACTION_BUFFER } from "../src/agent/tokens.ts"
+import { COMPACTION_BUFFER, usable } from "../src/agent/limits.ts"
+import { contextTokens, accumulateBilled } from "../src/agent/tokens.ts"
 import { Store } from "../src/session/store.ts"
 import { newMessageID, newPartID, newSessionID } from "../src/session/id.ts"
 import type { AssistantMessage, MessageWithParts, Part, ToolPart } from "../src/session/schema.ts"
@@ -390,6 +391,16 @@ describe("toLLMMessages", () => {
       expect(reasoningIn(messages, 3)).toBe(true)
     })
 
+    test("★ a reply of nothing but thinking is not sent, wherever it stands and whatever the model keeps", () => {
+      const only = assistantMessage("a1", [part("a1", { type: "reasoning", text: "hm", signature: "sig" })])
+      const history = [userMessage("u1", "go"), only, think("a2"), userMessage("u2", "on"), only]
+      for (const keepReasoning of ["all", undefined] as const) {
+        const messages = toLLMMessages(history, { keepReasoning })
+        expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "user"])
+        expect(messages[1]!.content.at(-1)).toMatchObject({ type: "text", text: "said-a2" })
+      }
+    })
+
     test("doesn't break when the last message is user (the moment before replying)", () => {
       const messages = toLLMMessages([userMessage("u1", "go"), think("a1"), userMessage("u2", "wait")])
       expect(reasoningIn(messages, 1)).toBe(false)
@@ -465,11 +476,6 @@ describe("tokens", () => {
 
   test("usable subtracts the output budget and compaction buffer", () => {
     expect(usable({ context: 200_000, output: 32_000 })).toBe(200_000 - 32_000 - COMPACTION_BUFFER)
-  })
-
-  test("usageRatio caps at 1", () => {
-    expect(usageRatio(tokens(usable(INFO.limit) * 2), INFO)).toBe(1)
-    expect(usageRatio(undefined, INFO)).toBe(0)
   })
 
   test("garbage data (NaN/negative/undefined) counts as 0", () => {

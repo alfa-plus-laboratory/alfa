@@ -69,7 +69,7 @@ function harness(options: { effort?: () => ReasoningEffort | undefined; resolveM
       cwd: "/repo", root: "/repo", sessionID: job.sessionID, messageID: call.messageID, callID: call.callID,
       abortSignal: call.abortSignal, ask: async () => {}, onProgress: () => {}, metadata: () => {},
     }),
-    // Like deliverReport in cli/main.ts: the host claims whatever report it is told about
+    // Like deliverReport in host/session-messages.ts: the host claims whatever report it is told about
     ...(options.claimOnExit ? { observer: (event: { kind: string; job: { id: string } }) => { if (event.kind === "exited") delivered.push(agents.claimReport(event.job.id)) } } : {}),
     stream(request) {
       requests.push(request)
@@ -145,7 +145,7 @@ describe("tools", () => {
 
   test("task and ask can't be granted, and an empty list is refused rather than read as 'all'", async () => {
     const h = harness()
-    await expect(h.agents.start({ name: "a", prompt: "x", tools: ["read", "task"] })).rejects.toThrow(/never gets task/)
+    await expect(h.agents.start({ name: "a", prompt: "x", tools: ["read", "task"] })).rejects.toThrow(/a subagent cannot have task/)
     await expect(h.agents.start({ name: "a", prompt: "x", tools: [] })).rejects.toThrow(/at least one tool/)
   })
 

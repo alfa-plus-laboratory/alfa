@@ -10,13 +10,13 @@
  * — doing so would only blur the cause of a failure.
  */
 import { describe, expect, test } from "bun:test"
-import { z } from "zod"
 import { SubagentJobs, MAX_AGENT_JOBS } from "../src/agent/subagent.ts"
 import { MAX_ALIVE_JOBS, MAX_FLOW_ALIVE_JOBS } from "../src/agent/flow.ts"
 import { MAX_STEPS } from "../src/prompt/max-steps.ts"
 import { Store } from "../src/session/store.ts"
 import { newSessionID } from "../src/session/id.ts"
-import { __resetNamesForTest, reserveName } from "../src/tool/background.ts"
+import { reserveName } from "../src/tool/background.ts"
+import { __resetForTest } from "../src/tool/bash/jobs.ts"
 import type { LLMEvent, LLMRequest, ModelInfo } from "../src/llm/types.ts"
 import type { ToolContext } from "../src/tool/types.ts"
 import { JobTool } from "../src/tool/job.ts"
@@ -72,10 +72,13 @@ interface HarnessOptions {
   hold?: boolean
   /** The agentflow window. false = off (the default) */
   flow?: number | false
+  /** Requests the main model's server answers at the same time. Model "q/m" is on another, without a limit */
+  slots?: number
 }
 
 function harness(options: HarnessOptions = {}) {
-  __resetNamesForTest()
+  // Commands of a file that ran before this one are still in the table
+  __resetForTest()
   let letGo = () => {}
   const held = new Promise<void>((resolve) => {
     letGo = resolve
@@ -92,7 +95,8 @@ function harness(options: HarnessOptions = {}) {
   const agents = new SubagentJobs({
     store,
     model: () => ({ providerID: "p", modelID: "m" }),
-    info: () => INFO,
+    info: () => ({ ...INFO, ...(options.slots ? { slots: options.slots } : {}) }),
+    resolveModel: (spec) => ({ spec, ref: { providerID: "q", modelID: "m" }, info: { ...INFO, ref: { providerID: "q", modelID: "m" } } }),
     tools: () => [],
     system: () => ["TEMPLATE", "SUBAGENT"],
     directory: "/repo",
@@ -223,7 +227,7 @@ describe("waking up a finished one", () => {
 
   test("an unknown name is reported as such", async () => {
     const h = harness()
-    await expect(h.agents.resume("nobody", "喂")).rejects.toThrow(/No subagent named/)
+    await expect(h.agents.resume("nobody", "喂")).rejects.toThrow(/There is no job/)
   })
 
   test("an empty brief is rejected — waking an agent and saying nothing leaves it guessing", async () => {
@@ -253,7 +257,7 @@ describe("waking up a finished one", () => {
     await settled(h.agents, job.id)
 
     h.session.id = "另一场"
-    await expect(h.agents.resume(job.id, "再看")).rejects.toThrow(/No subagent named/)
+    await expect(h.agents.resume(job.id, "再看")).rejects.toThrow(/There is no job/)
     // ownership wasn't rewritten: back in the original session, it still belongs there
     expect(h.agents.parentOf(job.id)).toBe(h.parent)
     h.session.id = h.parent
@@ -294,7 +298,7 @@ describe("stopping keeps it; only the host can discard one", () => {
     const result = await h.agents.discard(job.id)
     expect(result.removed).toBe(true)
     expect(h.agents.list()).toEqual([])
-    await expect(h.agents.message(job.id, "再看")).rejects.toThrow(/No subagent named/)
+    await expect(h.agents.message(job.id, "再看")).rejects.toThrow(/There is no job/)
   })
 })
 
@@ -366,9 +370,9 @@ describe("follows the session that dispatched it", () => {
     expect(h.agents.has(job.id)).toBe(false)
     // read, stop, and claiming the report all treat it as nonexistent — saying "hands off"
     // only sends the model looking for a way around
-    await expect(h.agents.read(job.id, 0)).rejects.toThrow(/No subagent named/)
-    await expect(h.agents.message(job.id, "再看")).rejects.toThrow(/No subagent named/)
-    await expect(h.agents.suspend(job.id)).rejects.toThrow(/No subagent named/)
+    await expect(h.agents.read(job.id, 0)).rejects.toThrow(/There is no job/)
+    await expect(h.agents.message(job.id, "再看")).rejects.toThrow(/There is no job/)
+    await expect(h.agents.suspend(job.id)).rejects.toThrow(/There is no job/)
     expect(h.agents.report(job.id)).toBeUndefined()
     expect(h.agents.claimReport(job.id)).toBeUndefined()
   })
@@ -437,7 +441,11 @@ describe("dispatching one", () => {
       for (const [index, id] of [first.id, second.id, first.id].entries()) {
         const request = h.requests[index]!
         expect(request.system).toEqual(["TEMPLATE", "SUBAGENT"])
-        expect(JSON.stringify(request.messages)).toContain(JSON.stringify(`Your assigned job ID is "${id}"`).slice(1, -1))
+        // Its name comes from the program, and the job stands outside that note: it is what
+        // the auto classifier takes as the reason for the subagent's calls
+        const texts = request.messages.flatMap((message) => message.content as Array<{ type: string; text?: string }>).flatMap((part) => part.text ?? [])
+        expect(texts.some((text) => text.startsWith("<alfa-note>") && text.includes(`Your name in this session is "${id}".`))).toBe(true)
+        expect(texts).toContain("Report your own name.")
       }
     } finally {
       await h.agents.killAll()
@@ -504,9 +512,21 @@ describe("dispatching one", () => {
       await h.agents.start({ name: `job ${n}`, prompt: "wait" })
     }
     await expect(h.agents.start({ name: "one more", prompt: "wait" })).rejects.toThrow(
-      /Too many subagents already queued or running/,
+      /Not started: \d+ subagents are queued or running, and that is the limit/,
     )
     await h.agents.killAll()
+  })
+
+  test("★ no more run than their server answers at once; one on another server doesn't wait for them", async () => {
+    const h = harness({ hold: true, slots: 2, flow: 6 })
+    const started = [
+      await h.agents.start({ name: "a", prompt: "x" }), await h.agents.start({ name: "b", prompt: "x" }), await h.agents.start({ name: "c", prompt: "x" }),
+      await h.agents.start({ name: "d", prompt: "x", model: "q/m" }),
+    ]
+    expect(started.map((job) => job.status)).toEqual(["running", "running", "queued", "running"])
+    h.release()
+    for (const { id } of started) await settled(h.agents, id)
+    expect(h.requests).toHaveLength(4)
   })
 
   test("★ in flow mode the total is **far larger** than the window — capping at twenty-odd would tell it not to split work finely", async () => {
@@ -563,6 +583,9 @@ describe("pipelines (after)", () => {
     const brief = JSON.stringify(h.requests[1]?.messages ?? [])
     expect(brief).toContain("scout 的结论")
     expect(brief).toContain("核对上面那份")
+    // A report is something to know, not a part of the job
+    const [first] = h.store.listAll(h.agents.list().find((job) => job.id === "verify")!.sessionID!)
+    expect(first!.parts.flatMap((part) => part.type === "text" && !part.synthetic ? [part.text] : [])).toEqual(["核对上面那份"])
   })
 
   test("once a dependency finishes, its report is **not sent to the main conversation** — it already went downstream", async () => {
@@ -574,7 +597,7 @@ describe("pipelines (after)", () => {
     await h.agents.start({ name: "verify", prompt: "核对", after: ["scout"] })
     h.release()
     await settled(h.agents, "scout")
-    // feeds is non-empty, so the cli side doesn't deliver it (see deliverReport in main.ts)
+    // feeds is non-empty, so the cli side doesn't deliver it (see deliverReport in host/session-messages.ts)
     const scout = h.events.find((event) => event.kind === "exited" && event.id === "scout")
     expect(scout?.feeds).toEqual(["verify"])
     // while the last one (nobody waiting on it) still gets reported up
@@ -585,7 +608,7 @@ describe("pipelines (after)", () => {
   test("an unknown name errors at once instead of counting as satisfied", async () => {
     const h = harness()
     await expect(h.agents.start({ name: "verify", prompt: "核对", after: ["nobody"] })).rejects.toThrow(
-      /No subagent named "nobody"/,
+      /There is no job "nobody"/,
     )
     // ★ the name shouldn't get burned either: the next verify is still verify, not verify-2
     const job = await h.agents.start({ name: "verify", prompt: "核对" })
@@ -619,7 +642,7 @@ describe("pipelines (after)", () => {
     expect(h.requests).toHaveLength(2)
     // the failure and its reason both reach verify's brief
     const brief = JSON.stringify(h.requests[1]!.messages)
-    expect(brief).toContain("THIS ONE FAILED")
+    expect(brief).toContain("## scout (failed, take that into account)")
     expect(brief).toContain("我没找到那个文件")
   })
 })
@@ -684,7 +707,7 @@ describe("reading what it said", () => {
 
   test("an unknown name gets an actionable message, not an empty result", async () => {
     const h = harness()
-    await expect(h.agents.read("nope", 0)).rejects.toThrow(/No subagent named/)
+    await expect(h.agents.read("nope", 0)).rejects.toThrow(/There is no job/)
   })
 })
 
@@ -799,8 +822,7 @@ describe("job tool manages both processes and subagents", () => {
     expect(Date.now() - started).toBeLessThan(1_000)
     // and it must be told the wait didn't happen — otherwise it thinks it waited, and so
     // waits again
-    expect(result.output).toContain("wait does not apply to a subagent")
-    expect(result.output).toMatch(/delivered to you/i)
+    expect(result.output).toContain("wait works only for commands. The subagent's report comes to you as a message")
     await h.agents.killAll()
   })
 
@@ -811,14 +833,14 @@ describe("job tool manages both processes and subagents", () => {
     // in the change above
     await expect(
       JobTool.execute({ action: "output", id: "dev", wait: 1 }, context(h.agents)),
-    ).rejects.toThrow(/No background job named/)
+    ).rejects.toThrow(/There is no job "dev"/)
     expect(Date.now() - started).toBeLessThan(1_000)
   })
 
   test("a name nobody knows gets an actionable message", async () => {
     const h = harness()
     await expect(JobTool.execute({ action: "output", id: "ghost" }, context(h.agents))).rejects.toThrow(
-      /No background job named/,
+      /There is no job "ghost"\. You have: none\./,
     )
   })
 
@@ -866,8 +888,8 @@ describe("task tool", () => {
    */
   test("the description carries its own guidance instead of sending the model to a skill", () => {
     expect(TaskTool.description).not.toContain("alfa-subagents")
-    // where a chained answer goes is the one thing the after parameter can't say
-    expect(TaskTool.description).toContain("delivers its answer to that one, not to you")
+    // Now said where it is needed, on the parameter itself
+    expect((TaskTool.parameters as unknown as { shape: { after: { description?: string } } }).shape.after.description).toContain("delivers its answer to that one, not to you")
   })
 
   /**
@@ -877,7 +899,7 @@ describe("task tool", () => {
    *   the instruction and the absence of the cost line.
    */
   test("following up is presented as the ordinary way to continue, with no cost warning", () => {
-    expect(TaskTool.description).toContain("when the user wants to continue with one, message it.")
+    expect(TaskTool.description).toContain("To continue with a finished subagent, send it a `message`: it still knows everything it did.")
     expect(TaskTool.description).not.toMatch(/re-sends?/)
   })
 
@@ -902,8 +924,7 @@ describe("task tool", () => {
       context(h.agents),
     )
     expect(result.output).toContain("is working on")
-    expect(result.output).toMatch(/delivered to you/i)
-    expect(result.output).toMatch(/do not poll/i)
+    expect(result.output).toContain("Its report arrives as a message; do not poll for it.")
     expect(result.metadata["started"]).toBe(true)
     await h.agents.killAll()
   })
@@ -933,7 +954,7 @@ describe("task tool", () => {
       context(h.agents),
     )
     expect(result.metadata["queued"]).toBe(true)
-    expect(result.output).toContain("waiting for scout")
+    expect(result.output).toContain("when scout has finished, with its report in its brief")
     // ★ This sentence must be there: without it, the model sees the job sitting still and
     //   goes `job output` fishing on a job that hasn't done anything yet, or just does the
     //   work over again itself
@@ -945,7 +966,7 @@ describe("task tool", () => {
   //   the model choose between them
   test("task only starts: there is no resume parameter any more", () => {
     expect(Object.keys((TaskTool.parameters as unknown as { shape: object }).shape)).not.toContain("resume")
-    expect(TaskTool.description).toContain("`message` to it wakes it")
+    expect(TaskTool.description).toContain("send it a `message`")
   })
 
   test("a host that can't start subagents says so, so the model does the work itself", async () => {

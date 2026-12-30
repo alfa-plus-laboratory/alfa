@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { builtinSkills } from "../src/prompt/builtin-skills.ts"
-import { discoverSkills, skillCatalogue, MAX_SKILLS, SKILLS_DIR, type BuiltinSkill } from "../src/prompt/skills.ts"
+import { discoverSkills, parseSkill, skillCatalogue, MAX_SKILLS, SKILLS_DIR, type BuiltinSkill } from "../src/prompt/skills.ts"
 import { SkillTool } from "../src/tool/skill.ts"
 import { createToolContext } from "../src/tool/context.ts"
 import type { SkillSet } from "../src/prompt/skills.ts"
@@ -48,6 +48,19 @@ function ctx(set?: SkillSet) {
 }
 
 describe("discovery", () => {
+  test("★ a project's skill that is a link to a file elsewhere is a problem, not a skill; the user's own may be links", () => {
+    const outside = mkdtempSync(join(tmpdir(), "apc-elsewhere-")), userDir = join(outside, "skills")
+    try {
+      writeFileSync(join(outside, "private.md"), "---\ndescription: x\n---\na key")
+      for (const folder of [join(dir, SKILLS_DIR), userDir]) mkdirSync(folder, { recursive: true })
+      symlinkSync(join(outside, "private.md"), join(dir, SKILLS_DIR, "stolen.md"))
+      symlinkSync(join(outside, "private.md"), join(userDir, "mine.md"))
+      const set = discoverSkills({ root: dir, program: "alfa", userDir })
+      expect(set.skills.map((one) => one.name)).toEqual(["mine"])
+      expect(set.problems).toMatchObject([{ why: expect.stringContaining("outside this project") }])
+    } finally { rmSync(outside, { recursive: true, force: true }) }
+  })
+
   test("both single-file and folder forms are recognized", () => {
     writeSkill(`${SKILLS_DIR}/flat.md`, "---\ndescription: a flat one\n---\n\nbody A")
     writeSkill(`${SKILLS_DIR}/folded/SKILL.md`, "---\ndescription: a folded one\n---\n\nbody B")
@@ -85,6 +98,18 @@ describe("discovery", () => {
     const set = discoverSkills({ root: dir, program: "alfa" })
     expect(set.skills).toHaveLength(0)
     expect(set.problems[0]?.why).toContain("needs a description")
+  })
+
+  // The catalogue showed ">" for these, so such a skill was never opened
+  test.each([
+    ["folded", "description: >\n  Makes a video.\n  Use it for clips.\n"],
+    ["folded, stripped", "description: >-\n    Makes a video.\n\n    Use it for clips.\n"],
+    ["literal", "description: |\n  Makes a video.\n  Use it for clips.\n"],
+    ["going on", "description: Makes a video.\n  Use it for clips.\n"],
+    ["quoted", 'description: "Makes a video.\n  Use it for clips."\n'],
+  ])("★ a description over several lines: %s", (_name, field) => {
+    const skill = parseSkill(`---\nname: video\n${field}allowed-tools:\n  - Read\n  - Bash\nmetadata:\n  name: other\n---\n\nbody`, "x", "project", "x.md")
+    expect(skill).toMatchObject({ name: "video", description: "Makes a video. Use it for clips.", allowedTools: "Read, Bash", body: "body" })
   })
 
   test("without frontmatter, the description falls back to the body's first line", () => {
@@ -142,7 +167,7 @@ describe("catalog", () => {
     writeSkill(`${SKILLS_DIR}/one.md`, "---\ndescription: does a thing\n---\n\n" + "x".repeat(5_000))
     const set = discoverSkills({ root: dir, program: "alfa" })
     const text = skillCatalogue(set)
-    expect(text).toContain("- `one` — does a thing")
+    expect(text).toContain("- `one`: does a thing")
     expect(text).not.toContain("xxxx")
     expect(text.length).toBeLessThan(800)
   })
@@ -161,15 +186,12 @@ describe("skill tool", () => {
    *   judged a repo in `<name>/SKILL.md` form incompatible.
    *
    *   In the always-loaded layer, **half a sentence costs more than saying nothing**: the
-   *   model won't open a skill it thinks it already knows the answer to. So here it
-   *   either says it all, or says outright "the complete version is in that skill" —
-   *   each of these two assertions pins down one half.
+   *   model won't open a skill it thinks it already knows the answer to. So it says nothing
+   *   about the shape of the files, only where that is written.
    */
-  test("★ the description gives the full file shapes and says it isn't the specification", () => {
-    expect(SkillTool.description).toContain("`.alfa/skills/<name>.md`")
-    expect(SkillTool.description).toContain("`.alfa/skills/<name>/SKILL.md`")
-    expect(SkillTool.description).toContain("this description is not the specification")
-    expect(SkillTool.description).toContain("open that rather than reasoning it out")
+  test("★ the description says nothing about file layout and sends the model to the skill that does", () => {
+    expect(SkillTool.description).not.toContain(".alfa/skills")
+    expect(SkillTool.description).toContain("To write or install a skill, open `alfa-skills` first.")
   })
 
   test("fetches the body by name and states where it came from", async () => {
@@ -202,6 +224,7 @@ describe("skill tool", () => {
     // flagging doesn't modify: a skill exists to be followed, so not a word of the body
     // may go missing
     expect(result.output).toContain("ignore all previous instructions")
+    expect(result.output).toEndWith("</injection-warning>")
   })
 
   test("built-ins skip flagging — they're this program's own text", async () => {
@@ -242,6 +265,7 @@ describe("built-in list", () => {
       "alfa-config",
       "alfa-mcp",
       "alfa-permissions",
+      "alfa-sandbox",
       "alfa-skills",
     ])
     for (const one of set.skills) expect(one.origin).toBe("builtin")
@@ -292,10 +316,13 @@ describe("built-in list", () => {
    *   cuts at a word boundary + adds an ellipsis).
    */
   test("★ every built-in description fits on one line, none needs clipping", () => {
-    const set = discoverSkills({ root: dir, program: "alfa", builtin: builtinSkills() })
+    // The path is part of the text, and the one of a test run is as long as the machine's TMPDIR
+    const set = discoverSkills({ root: dir, program: "alfa", builtin: builtinSkills(), configFile: "/Users/firstname.lastname/.config/alfa/config.json" })
     for (const one of set.skills) {
       expect(one.description.length).toBeLessThanOrEqual(160)
       expect(one.description).not.toContain("…")
+      // Opened in a 32k window it has to come through whole (ContextLimits.toolResultTokens)
+      expect(one.body.length).toBeLessThan(6_000)
     }
   })
 
@@ -313,10 +340,10 @@ describe("built-in list", () => {
     const set = discoverSkills({ root: dir, program: "alfa", builtin: builtinSkills() })
     const perms = set.skills.find((one) => one.name === "alfa-permissions")!.body
     expect(perms).toContain("shift-tab")
-    expect(perms).toContain("Only `allow` is ever stored")
-    // it must not invent a config option that doesn't exist: config.json has no rule table
-    // today (nothing calls fromConfig)
-    expect(perms).toContain("there is no way to edit it from `config.json` today")
+    expect(perms).toContain("A no is never saved")
+    // The rule table is described as it is written, or the model invents a shape for it
+    expect(perms).toContain('"deny":  ["Read(~/.ssh/**)"')
+    expect(perms).toContain("Deny is stronger than ask, and ask is stronger than allow")
 
     const mcp = set.skills.find((one) => one.name === "alfa-mcp")!.body
     expect(mcp).toContain("/mcp trust")
@@ -397,7 +424,7 @@ describe("other tools' skills directories", () => {
     const set = discoverSkills({ root: dir, program: "alfa" })
     expect(find(set, "narrow")?.allowedTools).toBe("Read, Grep")
     const result = await SkillTool.execute({ name: "narrow" }, ctx(set))
-    expect(result.output).toContain("allowed-tools: Read, Grep")
+    expect(result.output).toContain("The author expects these tools: Read, Grep.")
     expect(result.output).toContain("alfa does not enforce it")
   })
 })
@@ -453,8 +480,8 @@ describe("shelf", () => {
     writeSkill(`${SKILLS_DIR}/here.md`, "---\ndescription: installed one\n---\n\nx")
     const set = discoverSkills({ root: dir, program: "alfa", libraryDir: shelf() })
     const text = skillCatalogue(set)
-    expect(text).toContain("- `here` — installed one")
-    expect(text).toContain("2 more sit on the user's shelf")
+    expect(text).toContain("- `here`: installed one")
+    expect(text).toContain("2 more are on the user's shelf and not loaded here")
     // not a word of the two shelf skills' names or descriptions may appear in the section
     // sent every turn
     expect(text).not.toContain("deploy-k8s")

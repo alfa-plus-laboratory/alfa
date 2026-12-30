@@ -1,6 +1,6 @@
 /** Guards real cross-directory behavior, not just the string of some rule. */
 import { test, expect } from "bun:test"
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs"
+import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AccessManager } from "../src/security/access.ts"
@@ -11,7 +11,7 @@ import { createToolContext } from "../src/tool/context.ts"
 import type { AskDecision } from "../src/tool/types.ts"
 
 function fixture(decision: AskDecision = "session") {
-  const dir = mkdtempSync(join(tmpdir(), "alfa-access-"))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "alfa-access-")))
   const root = join(dir, "a"), other = join(dir, "b")
   mkdirSync(root); mkdirSync(other)
   writeFileSync(join(other, "file.ts"), "export const value = 1\n")
@@ -88,7 +88,25 @@ test("a one-time grant isn't kept; revoking invalidates a pending authorization"
 test("system paths stay write-protected after alias resolution", async () => {
   const f = fixture()
   try {
-    await expect(f.access.authorize("/etc/alfa-test-file", f.root, "write")).rejects.toThrow("System path is protected")
+    await expect(f.access.authorize("/etc/alfa-test-file", f.root, "write")).rejects.toThrow("is a system path")
     expect(f.requests).toHaveLength(0)
+  } finally { f.close() }
+})
+
+test("the user's rules about files come first: a deny refuses in every mode, an allow opens without a question", async () => {
+  const f = fixture()
+  try {
+    let asked = 0, auto = false
+    const refused = join(f.other, "refused"), open = join(f.other, "open")
+    const access = new AccessManager(f.root, async () => { asked++; return "reject" }, undefined, () => auto, { allowed: () => false, remember: () => {} },
+      (path) => { if (path.startsWith(refused)) throw new Error("denied by a rule"); return path.startsWith(open) ? "allow" : undefined })
+    for (auto of [false, true]) {
+      await expect(access.authorize(refused, f.root, "read")).rejects.toThrow("denied by a rule")
+      expect(await access.authorize(open, f.root, "read")).toBe(open)
+    }
+    expect(asked).toBe(0)
+    await expect(access.authorize(join(f.other, "third"), f.root, "read")).rejects.toThrow("declined reading")
+    expect(asked).toBe(1)
+    access.dispose()
   } finally { f.close() }
 })

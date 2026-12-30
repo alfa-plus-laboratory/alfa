@@ -23,8 +23,9 @@ export function findWorkspaceRoot(start: string): string {
   }
 }
 
+/** `dir` or a folder above it has a `.git`: a folder, or the file of a worktree or submodule */
 export function isGitRepo(dir: string): boolean {
-  return existsSync(join(resolve(dir), ".git"))
+  return existsSync(join(findWorkspaceRoot(dir), ".git"))
 }
 
 /**
@@ -34,7 +35,7 @@ export function isGitRepo(dir: string): boolean {
  * the conversation pushes it off screen. With three terminals open at once, "which repo
  * is this message going to land on" becomes pure guesswork, and a wrong guess means the
  * agent acting in the wrong repo. So `path` is the first footer line under the input box
- * (the Shell footer in cli/main.ts).
+ * (the Shell footer in cli/interactive.ts).
  */
 export interface WorkspaceLabel {
   /**

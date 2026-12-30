@@ -18,11 +18,14 @@
  * unaffected.
  *
  * ── The price: it goes stale, and it's the model's own actions that make it stale ──
- * So the very first sentence of the block has to say plainly "this is a snapshot; if it
- * needs to be accurate, run git yourself". Without that sentence, the model will answer
- * "am I done with my changes" using the status from the moment of startup — a status
- * that doesn't even contain the files it just wrote.
+ * So the first sentence says that it is not updated. Without it the model answers "am I
+ * done with my changes" from the status at startup, which doesn't even contain the files it
+ * just wrote.
+ *
+ * What only this block knows, also later on, is which changes were there before alfa began:
+ * those are the user's, and they are named as such.
  */
+import { gitThatLooks } from "../env/git.ts"
 import { isGitRepo } from "../fs/workspace.ts"
 
 /**
@@ -34,16 +37,6 @@ const MAX_STATUS = 20
 const MAX_COMMITS = 5
 /** Per-line cap. Commit titles can get very long, and each line here is only a hint */
 const MAX_LINE = 120
-/**
- * Time limit for a single git command.
- *
- * In a huge repo `git status` can take several seconds, and this code runs after the
- * user presses enter and before the request goes out — every second stuck here is a
- * second the user spends staring at an unresponsive UI.
- * A timeout counts as nothing: missing one piece of background won't stop it working;
- * getting stuck will.
- */
-const TIMEOUT_MS = 2000
 
 export interface GitSnapshot {
   /** Branch name; the short sha when detached */
@@ -69,22 +62,24 @@ export function collectGitSnapshot(root: string): GitSnapshot | undefined {
   // Glance at .git before doing anything: in a non-repo directory, running four git
   // commands just gets four failures, and alfa starting in a non-repo directory is
   // common (see the fallback in fs/workspace.ts)
-  if (!isGitRepo(root)) return undefined
+  const git = isGitRepo(root) ? gitThatLooks(root) : undefined
+  if (git === undefined) return undefined
+  const run = (args: string[]) => tidy(git(args))
 
   // symbolic-ref rather than rev-parse --abbrev-ref: the latter errors out in a fresh
   // repo with no commits yet, and "just ran git init" is exactly the moment someone most
   // needs the current state spelled out
-  const branch = run(["symbolic-ref", "--quiet", "--short", "HEAD"], root)
+  const branch = run(["symbolic-ref", "--quiet", "--short", "HEAD"])
   const detached = branch === undefined
-  const head = branch ?? run(["rev-parse", "--short", "HEAD"], root)
+  const head = branch ?? run(["rev-parse", "--short", "HEAD"])
   if (head === undefined) return undefined // both failed = not a usable repo here
 
-  const raw = run(["status", "--porcelain"], root) ?? ""
+  const raw = run(["status", "--porcelain", "--ignore-submodules=all"]) ?? ""
   const all = raw.split("\n").map(clip).filter((line) => line.length > 0)
 
-  const log = run(["log", `--format=%h %s`, "-n", String(MAX_COMMITS)], root) ?? ""
+  const log = run(["log", `--format=%h %s`, "-n", String(MAX_COMMITS)]) ?? ""
 
-  const main = mainBranch(root)
+  const main = mainBranch(run)
   return {
     head,
     detached,
@@ -104,11 +99,11 @@ export function collectGitSnapshot(root: string): GitSnapshot | undefined {
  * If neither works, this line isn't written: a guessed target branch would have the
  * model open the PR in the wrong place.
  */
-function mainBranch(root: string): string | undefined {
-  const remote = run(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], root)
+function mainBranch(run: Run): string | undefined {
+  const remote = run(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
   if (remote) return remote.replace(/^origin\//, "")
   for (const name of ["main", "master"]) {
-    if (run(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`], root)) return name
+    if (run(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`])) return name
   }
   return undefined
 }
@@ -116,80 +111,47 @@ function mainBranch(root: string): string | undefined {
 /**
  * Assemble the section attached to the first message.
  *
- * The opening two sentences are **the most important part of the whole block**: it's a
- * snapshot, it goes stale, and if accuracy matters, run it yourself. Everything else is
- * a fact git can be asked for again; only those two sentences are not.
+ * What is cut has to be stated: a status that looks like 20 changes but is really 300 leads
+ * to "that's all of it, commit it together".
  */
-export function renderGitSnapshot(snapshot: GitSnapshot): string {
-  const lines = [
+export function renderGitSnapshot(snapshot: GitSnapshot, options: { commits?: boolean } = {}): string {
+  const hidden = snapshot.statusTotal - snapshot.status.length
+  return [
     "<git-status>",
-    "A snapshot of this repository, taken when the session started. It is never refreshed —",
-    "your own edits and commits go straight past it. Run git yourself whenever the current",
-    "state matters.",
+    "The repository when this session started. It is not updated; run git when the current state matters.",
     "",
-    snapshot.detached
-      ? `Current branch: (detached HEAD at ${snapshot.head})`
-      : `Current branch: ${snapshot.head}`,
-  ]
-  if (snapshot.mainBranch) lines.push(`Main branch: ${snapshot.mainBranch}`)
-
-  lines.push("")
-  if (snapshot.statusTotal === 0) {
-    lines.push("Working tree clean at that moment.")
-  } else {
-    lines.push(`Uncommitted changes (${snapshot.statusTotal}):`, ...snapshot.status)
-    // What's cut must be stated. A status that looks like 20 changes but is really 300
-    // is more likely to lead it to a wrong call than no status at all ("that's all of
-    // it, let's commit it together")
-    const hidden = snapshot.statusTotal - snapshot.status.length
-    if (hidden > 0) lines.push(`[... ${hidden} more file${hidden === 1 ? "" : "s"} not listed]`)
-  }
-
-  if (snapshot.commits.length > 0) {
-    lines.push("", "Recent commits:", ...snapshot.commits)
-  }
-  lines.push("</git-status>")
-  return lines.join("\n")
-}
-
-/** Take one and assemble it. No repo → undefined — the caller leaves the whole block out */
-export function gitContextBlock(root: string): string | undefined {
-  const snapshot = collectGitSnapshot(root)
-  return snapshot ? renderGitSnapshot(snapshot) : undefined
+    `Current branch: ${snapshot.detached ? `(detached HEAD at ${snapshot.head})` : snapshot.head}`,
+    ...(snapshot.mainBranch ? [`Main branch: ${snapshot.mainBranch}`] : []),
+    "",
+    ...(snapshot.statusTotal === 0
+      ? ["Working tree clean at that moment."]
+      : [`Uncommitted changes from before this session (${snapshot.statusTotal}). They belong to the user:`, ...snapshot.status]),
+    ...(hidden > 0 ? [`[... ${hidden} more file${hidden === 1 ? "" : "s"} not listed]`] : []),
+    ...(options.commits !== false && snapshot.commits.length > 0 ? ["", "Recent commits:", ...snapshot.commits] : []),
+    "</git-status>",
+  ].join("\n")
 }
 
 /**
- * Run one read-only git command and get its trimmed stdout. Non-zero exit, timeout, git
- * not installed — all undefined. This whole block is a bonus; no single failure should
- * keep a session from starting.
- *
- * ★ GIT_OPTIONAL_LOCKS=0: by default `git status` refreshes the index along the way,
- *   which takes .git/index.lock. The user may well be in the middle of a rebase in
- *   another terminal, while we've only come to take a look — a read-only glance
- *   shouldn't fight anyone for a lock, let alone write into their repo.
+ * Take one and assemble it. No repo → undefined — the caller leaves the whole block out.
+ * commits: false leaves out the recent commits, for a small window
  */
-function run(args: string[], cwd: string): string | undefined {
-  try {
-    const proc = Bun.spawnSync(["git", ...args], {
-      cwd,
-      stdout: "pipe",
-      stderr: "ignore",
-      stdin: "ignore",
-      timeout: TIMEOUT_MS,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-    })
-    if (!proc.success) return undefined
-    // ★ Trim only the tail, **never** the head. porcelain's first two columns are status
-    //   codes, and " M" and "M " are two different things (modified but not staged /
-    //   staged) — trim the whole string and the first line's leading space is gone, so
-    //   the first file in the list always shows as staged. That mistake throws no error;
-    //   it just has it go ahead and commit a file it believes it has already added
-    const text = proc.stdout.toString().trimEnd()
-    return text.trim().length > 0 ? text : undefined
-  } catch {
-    return undefined
-  }
+export function gitContextBlock(root: string, options: { commits?: boolean } = {}): string | undefined {
+  const snapshot = collectGitSnapshot(root)
+  return snapshot ? renderGitSnapshot(snapshot, options) : undefined
 }
+
+/**
+ * One git command's output, or undefined: a bonus, and no single failure should keep a session
+ * from starting.
+ *
+ * ★ Trim only the tail, **never** the head. porcelain's first two columns are status codes, and
+ *   " M" and "M " are two different things (modified but not staged / staged). Trim the whole
+ *   and the first file in the list always shows as staged, so the model commits a file it
+ *   believes it has already added.
+ */
+const tidy = (output: string | undefined): string | undefined => output?.trimEnd() || undefined
+type Run = (args: string[]) => string | undefined
 
 function clip(line: string): string {
   const text = line.trimEnd()

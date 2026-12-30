@@ -63,9 +63,3 @@ export function preview(text: string, maxChars: number): string {
   if (flat.length <= maxChars) return flat
   return flat.slice(0, Math.max(0, maxChars - 1)) + "…"
 }
-
-/** Hard truncation of a single line, for overlong lines in the read tool. */
-export function clampLine(line: string, maxChars: number): string {
-  if (line.length <= maxChars) return line
-  return line.slice(0, maxChars) + `... (line truncated, ${line.length} chars total)`
-}

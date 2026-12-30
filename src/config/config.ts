@@ -11,14 +11,15 @@
  * is.
  */
 import type { ExtensionEntry } from "../extension/api.ts"
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
 import { ensureDirSync } from "../fs/dir.ts"
 import { dirname, join } from "node:path"
 import { FLOW_WINDOW, FLOW_WINDOW_MAX, FLOW_WINDOW_MIN, isFlowWindow } from "../agent/flow.ts"
 import { isLanguageChoice, LANGUAGE_CHOICES, type LanguageChoice } from "../i18n/index.ts"
-import { MODES, normalizeMode, type PermissionMode } from "../permission/mode.ts"
+import { ALL_MODES, normalizeMode, UNKNOWN_MODE, type PermissionMode } from "../permission/mode.ts"
+import { checkRules, type PermissionRules } from "../permission/user-rules.ts"
 import { configDir } from "../util/xdg.ts"
-import { isReasoningEffort, REASONING_EFFORTS, type ReasoningEffort } from "../llm/types.ts"
+import { isReasoningEffort, REASONING_EFFORTS, type ModelProfile, type ReasoningEffort, type Sampling } from "../llm/types.ts"
 
 /** The three built-in integration shapes. Extend this when adding a provider type. */
 export const PROVIDER_TYPES = ["anthropic", "openai-responses", "openai-chat"] as const
@@ -60,7 +61,7 @@ export class InvalidProviderTypeError extends Error {
  *               prompt
  *   checking  — the user chose "take a look first". A subagent is dispatched to read
  *               through those files and, if they are clean, turns it trusted by itself
- *               (see cli/trust.ts). Until then it is treated as untrusted
+ *               (see host/trust.ts). Until then it is treated as untrusted
  *   concerns  — the review explicitly found potential injection. Project text stays
  *               quarantined, but the finding is kept for the user and the main agent to
  *               clean up; only the user confirming the source or a clean re-check turns
@@ -107,9 +108,10 @@ export interface LanguageConfig {
   reply?: LanguageChoice
 }
 
+/** Each half may stand alone: the output of a model whose server reports the window, or the reverse */
 export interface ModelLimit {
-  context: number
-  output: number
+  context?: number
+  output?: number
 }
 
 export interface ModelConfig {
@@ -138,10 +140,17 @@ export interface ModelConfig {
    * images, and a wrong **no** fails silently: the image is replaced by a note and the
    * model answers "I can't see it" about a picture it could have read. A wrong yes at
    * least fails loudly, and the failed turn says which switch to flip (see runTurn in
-   * cli/main.ts). With false the image is kept but sent as a one-line note (see
+   * host/session.ts). With false the image is kept but sent as a one-line note (see
    * toModelMessages in llm/to-model-messages.ts), so flipping it later loses nothing.
    */
   images?: boolean
+  sampling?: Sampling
+  /** Tokens the model may think per reply, where the server can limit it */
+  thinkingBudget?: number
+  /** Sent as is with every request, for what this server knows and alfa doesn't */
+  extraBody?: Record<string, unknown>
+  /** Unset = "auto": compact for a model on a local server or with a small window */
+  profile?: "auto" | ModelProfile
 }
 
 export interface ProviderConfig {
@@ -194,6 +203,8 @@ export interface ProviderConfig {
   replayReasoning?: boolean
   /** Default for this provider's models. See ModelConfig.images */
   images?: boolean
+  /** Runs on the user's own hardware. Unset = told from the address */
+  local?: boolean
 }
 
 export interface Config {
@@ -226,7 +237,12 @@ export interface Config {
    * `enabled: false` = the user turned it off (Settings → Auto classifier → Off, after a
    * warning): auto then runs everything unscored. Absent = on; true is never written.
    */
-  classifier?: { model?: string; enabled?: boolean }
+  classifier?: {
+    model?: string
+    enabled?: boolean
+    /** Seconds to wait for one check. Unset = 20, and 60 for a local model */
+    timeout?: number
+  }
   providers?: Record<string, ProviderConfig>
   /**
    * Per-folder settings, keyed by the **absolute path of the workspace root**.
@@ -240,7 +256,7 @@ export interface Config {
   folders?: Record<string, FolderConfig>
   language?: LanguageConfig
   /**
-   * Is extended thinking on (`/think`). Off by default.
+   * Is extended thinking on (`/think`). Absent = nothing is sent, and the model decides.
    *
    * It is persisted because it **isn't a one-off choice**: someone who wants to see how
    * the model thinks wants to see it every turn, and `--thinking` is a switch you'd have
@@ -249,13 +265,12 @@ export interface Config {
   thinking?: boolean
   /**
    * How hard the model thinks (`/effort`). Absent = send nothing, each provider's default
-   * applies. Kept apart from `thinking` because the two answer different questions —
-   * "do I get to see it think" vs "how much should it think" — and on Responses and
-   * Chat Completions only the second one reaches the model at all.
+   * applies. It holds only while `thinking` isn't false: a level kept from before thinking
+   * was turned off comes back when it is turned on again.
    */
   effort?: ReasoningEffort
   /**
-   * Compact on its own when the window is nearly full (see AUTO_COMPACT_AT in main.ts).
+   * Compact on its own when the window is nearly full (see ContextLimits.compactAt).
    * **On by default.**
    *
    * On by default is a considered decision: with it off, a long session ends by hitting
@@ -299,14 +314,18 @@ export interface Config {
   agentflow?: number | false
   /**
    * The permission mode used last time (`/permission`, shift-tab). With nothing saved,
-   * startup picks auto (see cli/main.ts).
+   * startup picks auto (see host/session.ts).
    *
    * ★ This key was once **deliberately not saved**: it is a security boundary, and "the
    *   auto I turned on last week is still on this week" is exactly invisible automation.
    *   Now it is saved, and the price must be paid back on the spot — an active non-default
    *   mode **must be spelled out** on the startup banner together with how to change it.
+   * ⚠ bypass is the exception: a mode switch never saves it, only the settings page does,
+   *   after a warning.
    */
   permission?: PermissionMode
+  /** `{ "allow": [], "ask": [], "deny": [] }`, in force in every permission mode. See permission/user-rules.ts */
+  permissions?: PermissionRules
   /**
    * The automatic check before wrapping up (see agent/check.ts).
    *
@@ -355,9 +374,11 @@ export function loadConfig(path = configPath()): Config {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path}: "classifier" must be an object like { "model": "provider/model" }.`)
     if (value.model !== undefined && (typeof value.model !== "string" || !value.model.includes("/"))) throw new Error(`${path}: "classifier.model" must be a string like "anthropic/claude-haiku-4-5".`)
     if (value.enabled !== undefined && typeof value.enabled !== "boolean") throw new Error(`${path}: "classifier.enabled" must be true or false.`)
+    if (value.timeout !== undefined && (typeof value.timeout !== "number" || !(value.timeout >= 1 && value.timeout <= 600))) throw new Error(`${path}: "classifier.timeout" must be a number of seconds from 1 to 600.`)
     config.classifier = {
       ...(value.model === undefined ? {} : { model: value.model as string }),
       ...(value.enabled === false ? { enabled: false } : {}),
+      ...(value.timeout === undefined ? {} : { timeout: value.timeout as number }),
     }
   }
 
@@ -422,7 +443,7 @@ export function loadConfig(path = configPath()): Config {
   if (source["effort"] !== undefined) {
     const effort = source["effort"]
     if (!isReasoningEffort(effort)) {
-      throw new Error(`${path}: "effort" must be one of ${REASONING_EFFORTS.join(", ")}.`)
+      throw new Error(`${path}: "effort" must be one of ${REASONING_EFFORTS.join(", ")}, none.`)
     }
     config.effort = effort
   }
@@ -470,15 +491,21 @@ export function loadConfig(path = configPath()): Config {
 
   if (source["permission"] !== undefined) {
     const mode = source["permission"]
-    // ★ Unknown old names in a string are all migrated to auto. The permission modes
-    //   were renamed, and an old config must not stop the program from starting because
-    //   of that; auto is the main path of this product line. A non-string is still
-    //   broken.
+    // An unknown name doesn't stop the program, and doesn't loosen anything either: see
+    // UNKNOWN_MODE. A non-string is still broken.
     if (typeof mode !== "string") {
-      throw new Error(`${path}: "permission" must be one of ${MODES.map((m) => `"${m}"`).join(" | ")}.`)
+      throw new Error(`${path}: "permission" must be one of ${ALL_MODES.map((m) => `"${m}"`).join(" | ")}.`)
     }
-    config.permission = normalizeMode(mode) ?? "auto"
+    config.permission = normalizeMode(mode) ?? UNKNOWN_MODE
+    if (isOldDefault(source)) config.permission = "acceptEdits"
   }
+  if (source["permissions"] !== undefined) {
+    const rules = checkRules(source["permissions"])
+    if (typeof rules === "string") throw new Error(`${path}: "permissions" ${rules}${/[.?]$/.test(rules) ? "" : "."}`)
+    config.permissions = rules
+  }
+  const misplaced = misplacedRules(source)
+  if (misplaced) throw new Error(`${path}: ${misplaced}`)
 
   if (source["check"] !== undefined) {
     const check = source["check"]
@@ -493,6 +520,18 @@ export function loadConfig(path = configPath()): Config {
   }
 
   return config
+}
+
+/**
+ * An unknown key does nothing, which is right for one of a newer version. ★ Not for rules
+ * under a wrong name: whoever wrote `permisions` or put `deny` at the top believes they hold.
+ */
+function misplacedRules(source: Record<string, unknown>): string | undefined {
+  for (const [key, value] of Object.entries(source)) {
+    if (/^(?:allow|ask|deny)$/i.test(key) && Array.isArray(value)) return `"${key}" belongs into "permissions": { "${key.toLowerCase()}": [ … ] }`
+    if (key !== "permissions" && value !== null && typeof value === "object" && !Array.isArray(value) && ["allow", "ask", "deny"].some((one) => Array.isArray((value as Record<string, unknown>)[one]))) return `"${key}" is not a setting. The one with "allow", "ask" and "deny" is called "permissions"`
+  }
+  return undefined
 }
 
 function parseLanguage(path: string, value: unknown): LanguageConfig {
@@ -560,7 +599,7 @@ function parseProvider(path: string, id: string, value: unknown): ProviderConfig
   }
 
   const config: ProviderConfig = { type: type as ProviderType }
-  for (const key of ["disabled", "noKey"] as const) {
+  for (const key of ["disabled", "noKey", "local"] as const) {
     if (source[key] !== undefined) {
       if (typeof source[key] !== "boolean") throw new Error(`${path}: ${key} must be boolean`)
       config[key] = source[key]
@@ -652,27 +691,97 @@ function parseModels(path: string, id: string, value: unknown): Record<string, M
       if (typeof images !== "boolean") throw new Error(`${where}."${name}".images must be true or false`)
       out[name]!.images = images
     }
+    Object.assign(out[name]!, parseTuning(raw as Record<string, unknown>, `${where}."${name}"`))
   }
   return out
 }
 
+function parseTuning(source: Record<string, unknown>, where: string): Pick<ModelConfig, "sampling" | "thinkingBudget" | "extraBody" | "profile"> {
+  const { sampling, thinkingBudget, extraBody, profile } = source
+  const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
+  if (sampling !== undefined) {
+    // A misspelt name would otherwise be a setting that silently does nothing
+    if (!record(sampling) || Object.entries(sampling).some(([key, value]) => !SAMPLING_KEYS.includes(key) || typeof value !== "number" || !Number.isFinite(value))) {
+      throw new Error(`${where}.sampling must be an object with numbers for ${SAMPLING_KEYS.join(", ")}`)
+    }
+  }
+  if (thinkingBudget !== undefined && !(Number.isSafeInteger(thinkingBudget) && (thinkingBudget as number) > 0)) throw new Error(`${where}.thinkingBudget must be a positive integer`)
+  if (extraBody !== undefined && !record(extraBody)) throw new Error(`${where}.extraBody must be an object`)
+  if (profile !== undefined && profile !== "auto" && profile !== "full" && profile !== "compact") throw new Error(`${where}.profile must be "auto", "full" or "compact"`)
+  return {
+    ...(sampling !== undefined ? { sampling: sampling as Sampling } : {}),
+    ...(thinkingBudget !== undefined ? { thinkingBudget: thinkingBudget as number } : {}),
+    ...(extraBody !== undefined ? { extraBody: extraBody as Record<string, unknown> } : {}),
+    ...(profile !== undefined ? { profile } : {}),
+  }
+}
+const SAMPLING_KEYS: readonly string[] = ["temperature", "topP", "topK", "minP", "presencePenalty"] satisfies Array<keyof Sampling>
+
 function parseLimit(value: unknown, where: string): ModelLimit {
-  const record = value as Record<string, unknown>
-  if (!value || typeof value !== "object" || typeof record["context"] !== "number" || typeof record["output"] !== "number") {
+  const { context, output } = (value ?? {}) as Record<string, unknown>
+  const size = (one: unknown): one is number | undefined => one === undefined || typeof one === "number"
+  if (!value || typeof value !== "object" || !size(context) || !size(output) || (context === undefined && output === undefined)) {
     throw new Error(`${where} must be { "context": number, "output": number }.`)
   }
-  return { context: record["context"], output: record["output"] }
+  return { ...(context !== undefined ? { context } : {}), ...(output !== undefined ? { output } : {}) }
 }
 
 export function saveConfig(config: Config, path = configPath()): void {
-  saveJSON(config, path)
+  // ★ `alfa host configure` saves a model, and nobody reads what it says. Written with the mark
+  //   the "default" of a hand-written file would be `acceptEdits` for good, without the line that
+  //   tells its author about it. Only a start in the terminal does that, see renewPermissionMode
+  if (config.permission === "acceptEdits" && hasOldDefault(path)) saveJSON({ ...config, permission: "default" }, path)
+  else saveJSON({ ...config, permissionModes: MODES_AS_OF }, path)
 }
 
 function saveJSON(value: unknown, path: string): void {
   ensureDirSync(dirname(path))
-  const tmp = `${path}.tmp-${process.pid}`
+  // The file may be a link into somebody's dotfiles, and stays one
+  const target = existsSync(path) ? realpathSync(path) : path
+  const tmp = `${target}.tmp-${process.pid}`
   writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n")
-  renameSync(tmp, path)
+  renameSync(tmp, target)
+}
+
+/**
+ * Up to 0.19 `default` let edits through. Since then it asks before each, and what it used to
+ * be is `acceptEdits`, so a file without this mark means that by it.
+ */
+const MODES_AS_OF = 2
+const isOldDefault = (saved: Record<string, unknown>): boolean =>
+  saved["permissionModes"] !== MODES_AS_OF && typeof saved["permission"] === "string" && normalizeMode(saved["permission"]) === "default"
+
+/** For runs without a banner, which leave the file alone: somebody who wrote it by hand from today's manual gets less asking than they wanted */
+export function hasOldDefault(path = configPath()): boolean {
+  try { return isOldDefault(JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>) } catch { return false }
+}
+
+/**
+ * A config.json of the project with rules in it. alfa has none (see mcp/config.ts), so they
+ * don't apply. ★ Somebody who denied `.env` in there would find that out from the damage
+ */
+export function ignoredRules(folders: readonly string[]): string | undefined {
+  return folders.map((folder) => join(folder, ".alfa", "config.json")).find((path) => {
+    try { return path !== configPath() && /"permissions?"\s*:/.test(readFileSync(path, "utf8")) } catch { return false }
+  })
+}
+
+/**
+ * Once after such an update, as the program starts: from here on `"default"` in this file is
+ * the one of today. Changes nothing else in it.
+ * @returns whether the saved mode has another name now
+ */
+export function renewPermissionMode(path = configPath()): boolean {
+  try {
+    const saved = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+    if (saved["permissionModes"] === MODES_AS_OF) return false
+    const renamed = isOldDefault(saved)
+    saveJSON({ ...saved, ...(renamed ? { permission: "acceptEdits" } : {}), permissionModes: MODES_AS_OF }, path)
+    return renamed
+  } catch {
+    // Not there, not readable or not writable: then it is read the same way next time
+    return false
+  }
 }
 
 /**
@@ -690,14 +799,6 @@ export function repairProviderType(id: string, type: ProviderType, path = config
   }
   providers![id] = { ...(provider as Record<string, unknown>), type }
   saveJSON(parsed, path)
-}
-
-/** Put one entry into providers and write it to disk. */
-export function setProvider(id: string, provider: ProviderConfig, path = configPath()): Config {
-  const config = loadConfig(path)
-  config.providers = { ...config.providers, [id]: provider }
-  saveConfig(config, path)
-  return config
 }
 
 export function removeProvider(id: string, path = configPath()): boolean {
@@ -747,9 +848,10 @@ export function rememberAutoOutsideReads(path = configPath()): void {
   })
 }
 
-export function rememberThinking(value: boolean, path = configPath()): void {
+export function rememberThinking(value: boolean | undefined, path = configPath()): void {
   update(path, (config) => {
-    config.thinking = value
+    if (value === undefined) delete config.thinking
+    else config.thinking = value
   })
 }
 

@@ -131,9 +131,8 @@ describe("renderGitSnapshot", () => {
 
   test("★ the first sentence says it's a snapshot, and to run git yourself for accurate state", () => {
     const text = renderGitSnapshot(base)
-    expect(text).toContain("snapshot")
-    expect(text).toContain("never refreshed")
-    expect(text).toMatch(/Run git yourself/)
+    expect(text).toContain("when this session started")
+    expect(text).toContain("It is not updated; run git when the current state matters.")
   })
 
   test("a clean working tree says clean", () => {
@@ -142,7 +141,8 @@ describe("renderGitSnapshot", () => {
 
   test("★ the cut count must be stated — seeing 20 changes when there are 300 invites 'just commit it all'", () => {
     const text = renderGitSnapshot({ ...base, status: [" M a.ts", " M b.ts"], statusTotal: 42 })
-    expect(text).toContain("Uncommitted changes (42):")
+    // Whose they are is what nothing later in the session can tell
+    expect(text).toContain("Uncommitted changes from before this session (42). They belong to the user:")
     expect(text).toContain("[... 40 more files not listed]")
   })
 
@@ -164,7 +164,7 @@ describe("★ it stays out of the system prompt", () => {
     expect(system).not.toContain("Current branch")
     expect(system).not.toContain("a.txt")
     // only the one static fact stays — it follows the directory, not the changes
-    expect(system).toContain("Is directory a git repo: yes")
+    expect(system).toContain("Git repository: yes")
   })
 
   test("the model name in system comes free: the cache is already stored per model", () => {

@@ -13,12 +13,14 @@ import { ApplyPatchTool } from "./apply-patch.ts"
 import { BashTool } from "./bash.ts"
 import { ContextTool } from "./context-window.ts"
 import { EditTool } from "./edit.ts"
+import { ExitPlanTool } from "./exit-plan.ts"
 import { GlobTool } from "./glob.ts"
 import { GrepTool } from "./grep.ts"
 import { JobTool } from "./job.ts"
 import { MemoryTool } from "./memory.ts"
 import { MessageTool } from "./message.ts"
 import { ReadTool } from "./read.ts"
+import { RecallTool } from "./recall.ts"
 import { SkillTool } from "./skill.ts"
 import type { ToolRegistry } from "./registry.ts"
 import { TaskTool } from "./task.ts"
@@ -46,6 +48,8 @@ export function registerBuiltins(registry: ToolRegistry): ToolRegistry {
     .register(TaskTool)
     // Stop at a fork in the road and ask. See tool/ask.ts
     .register(AskTool)
+    // Ends plan mode with the user's yes. See tool/exit-plan.ts
+    .register(ExitPlanTool)
     // Talk to a subagent, the dispatching agent, or another live session. See
     // tool/message.ts
     .register(MessageTool)
@@ -53,6 +57,8 @@ export function registerBuiltins(registry: ToolRegistry): ToolRegistry {
     .register(MemoryTool)
     // Lets it check for itself how much context is left. See tool/context-window.ts
     .register(ContextTool)
+    // Reads back history a compaction folded away. See tool/recall.ts
+    .register(RecallTool)
     .register(EnvironmentTool)
     .register(SshTool)
     // Open a playbook on demand. The catalogue is in the system prompt; the body is fetched

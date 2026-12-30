@@ -10,6 +10,7 @@
  * execution environment completely different from local tools. If tools grew directly on
  * the SDK's tool(), every new kind of tool would mean touching the loop.
  */
+import type { ContextLimits } from "../agent/limits.ts"
 import type { AccessManager } from "../security/access.ts"
 import type { ZodType } from "zod"
 import type { SkillSet } from "../prompt/skills.ts"
@@ -29,23 +30,12 @@ export interface AskInput {
   /** Extra information for the UI to render, e.g. edit's diff. */
   metadata?: Record<string, unknown>
   /**
-   * When true, the user may not pick "always" (e.g. the command contains a subshell, so
-   * the reduction can't be trusted).
+   * The bash tool reads its command. Called once, when the gate decides, and the tool runs the
+   * line by the same reading. ★ Not before: a line may wait minutes behind another question,
+   * and `cat notes.txt` was let through by what notes.txt had been by then.
+   * @param mayRead The gate's rules about files; null where whose files they are doesn't matter
    */
-  forbidAlways?: boolean
-  /**
-   * Override allow rules and force a prompt.
-   *
-   * For the case "the rules seem to allow it, but this call itself is risky": when the bash
-   * splitter finds a subshell / redirect / privilege elevation / network egress, it must
-   * ask even if `git *` is configured as allow — because the danger isn't in the command
-   * name, it is in the structure around it.
-   * (Pipes are **not** on this list: each segment goes through the rule table on its own,
-   * see the note in bash/scan.ts.)
-   * Note: force **cannot** turn a deny into an ask; under default/confirm, deny
-   * short-circuits; auto allows everything wholesale, ahead of the rules.
-   */
-  force?: boolean
+  shell?: (mayRead?: import("../permission/quiet.ts").MayRead | null) => import("../permission/shell.ts").ShellView
   /**
    * Which tool call this prompt belongs to.
    *
@@ -87,7 +77,7 @@ export interface AskInput {
  *   gate; this is "how do you want this handled", with options the model lists itself.
  *   The former is a security boundary, the latter part of the conversation — the only
  *   thing they share is that both have to stop and wait for a human, so both share the
- *   same modal queue in the UI (see `modal` in cli/main.ts).
+ *   same modal queue in the UI (see `modal` in cli/terminal-view.ts).
  */
 export interface Question {
   /** The question itself. One sentence, not a paragraph. */
@@ -164,6 +154,13 @@ export type Answer =
    */
   | { kind: "back" }
 
+export type PlanDecision =
+  /** Plan mode isn't on */
+  | { kind: "off" }
+  /** Plan mode is over; `mode` is the one that holds now */
+  | { kind: "approved"; mode: string }
+  | { kind: "rejected"; comment?: string }
+
 export interface ToolContext {
   runtime?(): import("../security/runtime.ts").RuntimeSnapshot
   ssh?(input: import("../security/ssh.ts").SshRequest, signal: AbortSignal, onProgress: (text: string) => void): Promise<import("../security/ssh.ts").SshResult>
@@ -190,6 +187,11 @@ export interface ToolContext {
    * result, so it tries a different approach.
    */
   ask(input: AskInput): Promise<void>
+  /**
+   * For a place that shows only while the call runs, such as the target of a redirect: throws if
+   * a rule of the user forbids it, and asks if one wants that. Not wired = no rules on this path.
+   */
+  askRules?(input: AskInput): Promise<void>
   /**
    * Stop and ask the user something (see tool/ask.ts).
    *
@@ -230,6 +232,34 @@ export interface ToolContext {
    * undefined. Only the main agent's context has one (see PlanNudge in tool/todo.ts).
    */
   nudge?(toolId: string): string | undefined
+  /**
+   * This session's whole stored history, compacted parts included (see tool/recall.ts).
+   * Not wired = no store on this path.
+   */
+  history?(): import("../session/schema.ts").MessageWithParts[]
+  /**
+   * Show the user a plan and ask to begin (see tool/exit-plan.ts). Not wired = there is nobody
+   * who could approve one on this path.
+   */
+  exitPlan?(plan: string): Promise<PlanDecision>
+  /**
+   * May this file (absolute path) be read without a question? False when a rule forbids it or
+   * it may hold secrets. For tools that go through many files, which skip such a file and name
+   * it: one `.env` used to be enough to refuse a whole search. Not wired = only the built-in
+   * list of secret names decides.
+   *
+   * @param real Where the file really is, if the tool knows: finding out takes longer than the rest
+   */
+  mayRead?: import("../permission/quiet.ts").MayRead
+  /** The user's rule against naming or loading this file, as written. See PermissionGate.closedBy */
+  closedBy?(path: string): string | undefined
+  /**
+   * To be called with the absolute path right before a tool changes a file, so the change can
+   * be undone (see session/checkpoint.ts). Not wired = nothing keeps copies on this path.
+   */
+  checkpoint?(path: string): Promise<void>
+  /** What the model's window allows. Absent = the numbers of a large window; read it through limitsOf */
+  limits?: ContextLimits
   /** Push intermediate progress to the UI (never enters the model's context). */
   onProgress(text: string): void
   /** Accumulate into this call's metadata; visible to both the UI and storage. */
@@ -289,16 +319,28 @@ export interface ToolResult {
   title?: string
 }
 
+/**
+ * What a description may depend on. All of it holds for a whole session with one model: a
+ * text that changed between two calls would change the start of the prompt, and the cache
+ * with it.
+ */
+export interface ToolSetup {
+  limits: ContextLimits
+}
+
+/** Fixed, or rendered for the model. Without a setup: a large window */
+export type ToolText = string | ((setup?: ToolSetup) => string)
+
+/** The texts of a tool. Who gets which is decided in tool/present.ts */
+export interface ToolTexts {
+  description: ToolText
+  /** Only what the model is shown. The arguments are checked against ToolDef.parameters */
+  parameters?: ZodType | ((setup?: ToolSetup) => ZodType)
+}
+
 export interface ToolDef<Args = unknown> {
   id: string
-  /**
-   * The tool description the model sees. May be a lazy function — bash has to render it
-   * dynamically from the current shell and its limit constants. Deliberately not given the
-   * ToolContext: the description is **one per request**, while the context is **one per
-   * call**; tying the two together would make the description change with each call and
-   * wreck the prompt cache outright.
-   */
-  description: string | (() => string)
+  description: ToolText
   parameters: ZodType<Args>
   /**
    * JSON Schema handed straight to the provider. For tools whose **parameter shape isn't
@@ -319,37 +361,85 @@ export interface ToolDef<Args = unknown> {
   rawSchema?: unknown
   /**
    * The output is text nobody vetted (command output, file matches, a job's log), so the
-   * registry runs it through `inspectLocalText` and puts any warning in front of it. See
+   * registry runs it through `inspectLocalText` and puts any warning behind it. See
    * the ★ on inspectLocalText. Tools that already handle their own untrusted content
    * (read, webfetch, MCP) leave this unset so the warning isn't given twice.
    */
   outputSource?: "command"
+  /** Which end of an over-long result is kept (tool/registry.ts). Default: the start */
+  keep?: "start" | "end"
+  /**
+   * Belongs into the tool list itself, also where the tools of its server only stand behind
+   * more_tools; in a small window as long as there is room for it (tool/toolset.ts). An MCP
+   * server says so with `_meta: {"anthropic/alwaysLoad": true}`.
+   */
+  alwaysLoad?: boolean
+  /**
+   * What a model with the compact profile sees instead (ModelInfo.profile). `parameters`
+   * must accept no more than the full one does: execute() is the same.
+   */
+  compact?: ToolTexts
+  /** What a subagent sees instead, where its use of the tool differs */
+  subagent?: ToolTexts & { compact?: ToolTexts }
+  /** The line that stands for this tool in more_tools when it isn't declared. Without one, only its name */
+  catalog?: string
+  /** In the compact profile: the window from which on it is declared. Absent = never */
+  compactFrom?: number
+  /** Only more_tools has it: whether that tool can be called through this one */
+  reaches?(id: string): boolean
   execute(args: Args, ctx: ToolContext): Promise<ToolResult>
 }
+
+/** Who can answer a question in this run: the user, only the agent that sent this one, or nobody */
+export type Answerer = "user" | "main" | "nobody"
 
 /**
  * Thrown when permission is denied, so the layer above can tell "the user rejected it"
  * from "the tool itself failed".
  *
- * ★ The pointer in the last sentence is **deliberate**: this moment is exactly when the
- *   model most needs alfa-permissions — it has hit a wall, and the user's next question is
- *   most likely "why did it ask me" or "how do I make it stop asking". And this is
- *   precisely when it is least likely to open that skill: it has just been handed an
- *   explanation that looks complete. A sentence saying "the part you think you know is
- *   elsewhere" is worth these dozen-odd tokens, and it only shows up on a denial.
+ * ⚠ The message reaches the model and starts with "Permission denied" or "Blocked": hosts
+ *   sort tool errors by these words. What to do next depends on who can answer. A subagent
+ *   told to ask the user looks for a tool it doesn't have.
  */
 export class PermissionDeniedError extends Error {
   readonly permission: string
   readonly pattern: string
-  constructor(permission: string, pattern: string, reason?: string) {
-    super(
-      reason ??
-        `Permission denied: ${permission} on "${pattern}". The user rejected this action. Do not retry the same action; ask the user what to do instead. If they want to change what gets asked, open the \`alfa-permissions\` skill rather than guessing at the settings.`,
-    )
+  readonly who: Answerer
+  /** What the user said along with the no. A front end throws the error itself to hand it over */
+  readonly comment?: string
+  constructor(permission: string, pattern: string, reason?: string, options: { who?: Answerer; comment?: string } = {}) {
+    const who = options.who ?? "user"
+    super(reason ?? (who === "nobody" ? unanswered(permission, pattern) : rejected(permission, pattern, who, options.comment)))
     this.name = "PermissionDeniedError"
     this.permission = permission
     this.pattern = pattern
+    this.who = who
+    if (options.comment) this.comment = options.comment
   }
+}
+
+/** The model wrote it and still has it; a command can be a whole file */
+export function brief(target: string): string {
+  const line = target.split("\n")[0]!
+  return line.length > 200 || line !== target ? `${line.slice(0, 200)}…` : line
+}
+
+const REJECTED = "Permission denied: the user rejected "
+
+/** Whether a failed call is one the user said no to. Whoever did needn't read what the model is told about it */
+export const wasRejected = (error: string): boolean => error.startsWith(REJECTED)
+
+function rejected(permission: string, pattern: string, who: Answerer, comment: string | undefined): string {
+  return `${REJECTED}${permission} on "${brief(pattern)}". It did not run. ` +
+    (comment ? `The user says: ${comment} ` : "") +
+    "Do not retry it or get the same effect another way. Go on with what does not need it, " +
+    (who === "main" ? "and say in your report what is missing." : "or ask the user what they want instead.")
+}
+
+/** @param why One more sentence, after "It did not run." */
+export function unanswered(permission: string, pattern: string, why?: string): string {
+  return `Permission denied: ${permission} on "${brief(pattern)}" needs approval, and nobody can give it in this run. It did not run${why ? `. ${why} Every` : ", and every"} other way to the same effect is denied too. ` +
+    "This is not a user rejection. Finish what does not need it, and say in your answer what you left out and why."
 }
 
 /**

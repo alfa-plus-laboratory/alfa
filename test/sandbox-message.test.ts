@@ -26,4 +26,5 @@ test("a bubblewrap blocked by AppArmor is reported as such, not as a missing bac
     expect(text).toContain("AppArmor")
     expect(text).not.toContain("no supported backend")
   }
+  expect(sandboxMessage({ preference: true, active: true, backend: "unavailable", blocked: "sandbox-exec: sandbox_apply: Operation not permitted" })).toMatch(/macOS refuses it .*sandbox_apply/)
 })

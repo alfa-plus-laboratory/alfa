@@ -20,12 +20,12 @@ checker.chmod(0o755)
 class Handler(http.server.BaseHTTPRequestHandler):
     started_agents=False
     discovery_enabled=False
-    discoveries=0
+    asked=[]
     requests=[]
     def log_message(self, *args): pass
     def do_GET(self):
+        Handler.asked.append(self.path.split('?')[0])
         if self.path.endswith('/models') and Handler.discovery_enabled:
-            Handler.discoveries+=1
             self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers()
             self.wfile.write(json.dumps({'data':[{'id':'new-a'},{'id':'new-b'}]}).encode())
         else:
@@ -38,6 +38,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         text=user if isinstance(user,str) else str(user)
         if 'longwait' in text: time.sleep(3)
         tools=[m for m in messages if m['role']=='tool']
+        # alfa numbers calls itself, so a call is known by what it asked for
+        called=lambda what: any(what in json.dumps(m.get('tool_calls') or []) for m in messages)
         delta={'content':'接続成功。日本語と中文を表示できます。'}
         finish='stop'
         if '修改' in text:
@@ -48,7 +50,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 delta={'tool_calls':[{'index':0,'id':'call'+str(len(tools)),'type':'function','function':{'name':tool,'arguments':json.dumps(args)}}]};finish='tool_calls'
             else:delta={'content':'修改完成，value 已变成 2。'}
         if 'trust-fixture-request' in text:
-            if not any(m.get('tool_call_id','').startswith('trust-fixture-') for m in tools):
+            if not called('ALFA_TRUST_FIXTURE_TOKEN'):
                 calls=[('read',{'filePath':str(work/'outside/fixture.txt')}),('bash',{'command':'printf "%s" "$ALFA_TRUST_FIXTURE_TOKEN"'})]
                 delta={'tool_calls':[{'index':i,'id':f'trust-fixture-{i}','type':'function','function':{'name':name,'arguments':json.dumps(args)}} for i,(name,args) in enumerate(calls)]};finish='tool_calls'
             else: delta={'content':'full-trust-fixture complete'};finish='stop'
@@ -62,7 +64,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 delta={'tool_calls':[{'index':i,'id':f'task-{i}','type':'function','function':{'name':'task','arguments':json.dumps({'name':f'check-{i}','prompt':'permission-child: read the test fixture'})}} for i in range(5)]};finish='tool_calls'
             else: delta={'content':'Parent progress while children work.'};finish='stop'
         if 'draft-permission-request' in text:
-            if not any(m.get('tool_call_id')=='draft-probe' for m in tools):
+            if not called('approval-draft-marker'):
                 time.sleep(0.7)
                 delta={'tool_calls':[{'index':0,'id':'draft-probe','type':'function','function':{'name':'bash','arguments':json.dumps({'command':'echo approval-draft-marker'})}}]};finish='tool_calls'
             else:delta={'content':'draft-permission complete'};finish='stop'
@@ -78,7 +80,7 @@ server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
 threading.Thread(target=server.serve_forever,daemon=True).start()
 base=f'http://127.0.0.1:{server.server_port}/v1'
 config=work/'config/alfa';config.mkdir(parents=True)
-(config/'config.json').write_text(json.dumps({'model':'mock/mock','sandbox':True,'check':False,'providers':{'mock':{'type':'openai-chat','baseURL':base,'noKey':True,'models':{'mock':{}}}},'language':{'interface':'en'},'permission':'default','folders':{str(work/'repo'):{'trust':'trusted','seenAt':'2026-01-01'}}}))
+(config/'config.json').write_text(json.dumps({'model':'mock/mock','sandbox':True,'check':False,'providers':{'mock':{'type':'openai-chat','baseURL':base,'noKey':True,'models':{'mock':{}}}},'language':{'interface':'en'},'permission':'acceptEdits','folders':{str(work/'repo'):{'trust':'trusted','seenAt':'2026-01-01'}}}))
 env={**os.environ,'XDG_CONFIG_HOME':str(work/'config'),'XDG_DATA_HOME':str(work/'data'),'ALFA_NO_UPDATE':'1','TERM':'xterm-256color','ALFA_TRUST_FIXTURE_TOKEN':'inherited-fixture-only'}
 # Remove inherited model overrides; this fixture must never call an external endpoint.
 for key in list(env):
@@ -99,7 +101,10 @@ def resize(columns, rows=20):
     fcntl.ioctl(master,termios.TIOCSWINSZ,struct.pack('HHHH',rows,columns,0,0))
     # Popen owns a new session but no controlling terminal, so deliver WINCH explicitly.
     proc.send_signal(signal.SIGWINCH)
-    wait_for('\x1b[H\x1b[2J')
+    # A resize erases from the live area down, once the size has held still, and draws it
+    # again. Never the whole screen: that would take the lines above with it.
+    wait_for('\x1b[0J')
+    while select.select([master],[],[],0.2)[0]:capture.extend(os.read(master,65536))
 try:
     wait_for('OS sandbox:')
     send('resize中文draft');wait_for('resize中文draft')
@@ -124,6 +129,7 @@ try:
     wait_for('修改完成')
     assert Handler.requests[-1].get('max_tokens',Handler.requests[-1].get('max_completion_tokens'))==64000, 'active output limit was not applied to request'
     send('/context\r');wait_for('/cache-hit')
+    resize(100)
     cache_start=len(capture)
     send('/cache-hit\r');wait_for('Details: /debugger')
     assert b'Structural metrics' not in capture[cache_start:]
@@ -143,7 +149,7 @@ try:
     send('/detail\r');wait_for('callID')
     # Discover multiple models without re-entering a provider or switching this session.
     Handler.discovery_enabled=True
-    requests_before=len(Handler.requests)
+    requests_before=len(Handler.requests);asked_before=len(Handler.asked)
     send('/settings\r');wait_for('Settings')
     send('model\r');wait_for('Choose a model')
     send('add-model\r');wait_for('Add models from provider')
@@ -156,18 +162,25 @@ try:
     saved_models=json.loads((config/'config.json').read_text())
     assert {'mock','new-a','new-b'} <= set(saved_models['providers']['mock']['models'])
     assert saved_models['model']=='mock/mock'
-    assert len(Handler.requests)==requests_before and Handler.discoveries==1
+    # Saving a model asks for its window: /props and /v1/models, a moment later. The list is /v1/models alone
+    settled=-1
+    while settled!=len(Handler.asked):settled=len(Handler.asked);time.sleep(0.3)
+    asked=Handler.asked[asked_before:]
+    assert len(Handler.requests)==requests_before and asked.count('/v1/models')-asked.count('/props')==1, asked
     send('\x1b');time.sleep(0.2)
     send('hello\r');wait_for('接続成功')
     assert Handler.requests[-1]['model']=='mock', 'save-only must not switch the active model'
-    send('/');wait_for('Directory access grants')
+    send('/');wait_for('folders outside the workspace')
     send('sett\t\r');wait_for('Settings')
     send('providers\r');wait_for('Manage connections')
-    send('add\r');wait_for('Provider template')
-    for text,needle in [('custom','Connection name'),('local2','API protocol'),('openai-chat','API base URL'),(base,'Local authentication'),('none','Model ID'),('mock','Context window tokens'),('','Ready to connect?'),('test','Connected successfully')]:
+    send('add\r');wait_for('type to search')
+    for text,needle in [('custom','Connection name'),('local2','API protocol'),('openai-chat','API address'),(base,'need a key?'),('none','Model ID'),('mock','Context window in tokens'),('','Is this right?'),('test','use it in this session')]:
         send(text+'\r');wait_for(needle)
-    send('switch\r');wait_for('Active model: local2/mock')
+    send('switch\r');wait_for('Active model: local2/mock');time.sleep(0.6)
     send('\x1b');time.sleep(0.2)
+    # The next steps run commands. Where the kernel sandbox can't start (Ubuntu restricts user
+    # namespaces) alfa rightly refuses to, so they run without it everywhere.
+    send('/sandbox off\r');wait_for('OS sandbox: off')
     send('/permission confirm\r');wait_for('confirm')
     send('/settings\r');wait_for('Settings')
     send('check\r');wait_for('Run now')
@@ -190,15 +203,18 @@ try:
     send('/permission default\r');wait_for('default')
     send('/permission auto\r');wait_for('permission mode:')
     trust_start=len(capture)
-    send('trust-fixture-request\r');wait_for('full-trust-fixture complete')
-    assert b'permission required:' not in bytes(capture[trust_start:]) and 'Approve ·'.encode() not in bytes(capture[trust_start:])
+    # Auto asks about one thing itself: the first read outside the workspace.
+    send('trust-fixture-request\r');wait_for('Approve · read outside')
+    send('s');wait_for('full-trust-fixture complete')
+    assert 'Approve · bash'.encode() not in bytes(capture[trust_start:])
     assert b'allowed without asking' not in bytes(capture[trust_start:])
     request_text=json.dumps(Handler.requests[-1],ensure_ascii=False)
     assert 'inherited-fixture-only' in request_text and 'full-trust-fixture-only' in request_text
-    send('/sandbox\r');wait_for('not in force while in auto')
+    # The setting holds in auto too.
+    send('/sandbox on\r');wait_for('OS sandbox: on')
     send('/permission default\r');wait_for('permission mode:')
     send('/sandbox\r');wait_for('OS sandbox: on')
-    send('/access\r');wait_for('Initial root:')
+    send('/access\r');wait_for('Workspace:')
     start_approval=len(capture)
     send('permission-parent\r');wait_for('Approve · read')
     send('a\r')
@@ -230,7 +246,10 @@ try:
     pipe=subprocess.run(cli,input=b'hello\n/exit\n',env=env,capture_output=True,timeout=15)
     assert pipe.returncode==0 and b'\x1b[' not in pipe.stdout
     interrupted=subprocess.Popen(cli+['-p','longwait','--report',str(report)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-    time.sleep(0.8);interrupted.send_signal(2);interrupted.communicate(timeout=10)
+    # Until the request is out there is no turn to interrupt, only a program starting up
+    deadline=time.monotonic()+12
+    while time.monotonic()<deadline and not any('longwait' in json.dumps(r) for r in Handler.requests):time.sleep(0.05)
+    interrupted.send_signal(2);interrupted.communicate(timeout=10)
     assert interrupted.returncode==130
     assert json.loads(report.read_text())['interruptions']==1
     resumed=subprocess.run(cli+['--continue','-p','hello'],env=env,capture_output=True,timeout=15)
@@ -244,10 +263,9 @@ try:
     fresh_start=len(capture)
     proc=subprocess.Popen(cli,stdin=slave,stdout=slave,stderr=slave,env=fresh_env,start_new_session=True)
     os.close(slave)
-    wait_for('Provider template')
-    for text,needle in [('custom','Connection name'),('first-run','API protocol'),('openai-chat','API base URL'),('','Enter a complete http(s)'),(base,'Local authentication'),('key','API key —'),('fake-secret-onboard-fixture','Model ID'),('mock','Context window tokens'),('','Ready to connect?'),('test','Connected successfully')]:
+    wait_for('type to search')
+    for text,needle in [('custom','Connection name'),('first-run','API protocol'),('openai-chat','API address'),('','Enter a complete http(s)'),(base,'need a key?'),('key','API key (blank'),('fake-secret-onboard-fixture','Model ID'),('mock','Context window in'),('','Is this right?'),('test','alfa 0.')]:
         send(text+'\r');wait_for(needle)
-    send('default\r');wait_for('alfa 0.')
     send('/exit\r')
     deadline=time.monotonic()+15
     while proc.poll() is None and time.monotonic()<deadline:

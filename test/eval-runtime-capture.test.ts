@@ -71,7 +71,8 @@ test("runtime runner captures all scenarios incrementally from the real CLI with
     Object.assign(env, { ALFA_NO_UPDATE: "1" })
     const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../eval/runtime-run.ts"), "--model", `${provider}/fixture`, "--permission", "default", "--repeat", "3", "--out", output], { env, stdout: "pipe", stderr: "pipe" })
     const stdout = new Response(child.stdout).text(), stderr = new Response(child.stderr).text()
-    const timeout = setTimeout(() => child.kill(), 30_000)
+    // 21 runs of the CLI. A busy machine needs a minute for them, and speed isn't what is tested
+    const timeout = setTimeout(() => child.kill(), 110_000)
     try {
       expect({ exit: await child.exited, stderr: await stderr, stdout: await stdout }).toMatchObject({ exit: 0, stderr: "" })
     } finally { clearTimeout(timeout); if (child.exitCode === null) child.kill() }
@@ -83,4 +84,4 @@ test("runtime runner captures all scenarios incrementally from the real CLI with
     expect(evidence.filter((item: any) => item.environmentObservations[0]?.status !== "completed" || item.events[0]?.tool !== "environment")).toEqual([])
     expect(gradeRuntimeBatch(evidence).summaries.every(summary => summary.attempts === 3 && summary.factualErrors === null && summary.environmentFirstRate === 1)).toBe(true)
   } finally { await server.stop(true); rmSync(dir, { recursive: true, force: true }) }
-}, 40_000)
+}, 120_000)

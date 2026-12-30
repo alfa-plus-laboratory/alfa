@@ -12,7 +12,6 @@ import { isAbsolute } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { ToolRegistry } from "../tool/registry.ts"
 import type { ToolContext, ToolDef, ToolResult } from "../tool/types.ts"
-export const EXTENSION_API_VERSION = 1 as const
 export interface ToolEvent { tool: string; input: unknown; context: ToolContext; result?: ToolResult; error?: unknown }
 export interface ExtensionAPI {
   version: 1

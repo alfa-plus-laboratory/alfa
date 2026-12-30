@@ -9,9 +9,7 @@
  */
 import { theme } from "./theme.ts"
 import { truncateToWidth } from "./width.ts"
-import { parseTodos, type TodoItem, type TodoStatus } from "../tool/todo.ts"
-import { liveHistory } from "../agent/to-model-messages.ts"
-import type { MessageWithParts } from "../session/schema.ts"
+import type { TodoItem, TodoStatus } from "../tool/todo.ts"
 
 /** Done, in progress, not yet started */
 const MARKS: Record<TodoStatus, string> = { done: "✓", active: "▸", pending: "○" }
@@ -45,50 +43,6 @@ export function planRows(items: readonly TodoItem[], width: number): string[] {
     if (item.status === "active") return theme.cyan(` ${MARKS.active} `) + text
     return theme.dim(` ${MARKS.pending} `) + theme.dim(text)
   })
-}
-
-/**
- * Which items to keep when they don't all fit.
- *
- * Open the window centered on **the item in progress**, not cut from the top: once the
- * list gets long its head is all checked-off history, while "which step are we on now,
- * and what's still ahead" is what needs to be seen. Keeping one done item above as an
- * anchor is enough.
- */
-export function planWindow(items: readonly TodoItem[], room: number): { shown: readonly TodoItem[]; hidden: number } {
-  if (room <= 0) return { shown: [], hidden: items.length }
-  if (items.length <= room) return { shown: items, hidden: 0 }
-  const at = items.findIndex((item) => item.status === "active")
-  // No item in progress (all done / not started): common sense says start from the top
-  const center = at === -1 ? 0 : at
-  // Keep one done item above as an anchor and give the rest to what follows — that's
-  // what hasn't happened yet
-  const from = Math.max(0, Math.min(center - 1, items.length - room))
-  return { shown: items.slice(from, from + room), hidden: items.length - room }
-}
-
-/**
- * The plan the model currently holds: the latest completed `todo` call **in the history
- * it is sent** (liveHistory), not in the whole store.
- *
- * ★ Same cut as what the model sees. After compaction folds the last todo call away, the
- *   model no longer has that list; pinning it anyway would show progress on a plan nobody
- *   is following. When the call sits in the verbatim tail compaction keeps, it survives.
- */
-export function latestPlan(history: MessageWithParts[]): TodoItem[] {
-  const { messages } = liveHistory(history)
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const parts = messages[i]!.parts
-    for (let j = parts.length - 1; j >= 0; j--) {
-      const part = parts[j]!
-      if (part.type !== "tool" || part.tool !== "todo" || part.state.status !== "completed") continue
-      // A dropped plan is "no plan now" — scanning on would resurface the list before it
-      if (part.state.metadata["cleared"] === true) return []
-      const items = parseTodos(part.state.metadata["todos"])
-      if (items.length > 0) return items
-    }
-  }
-  return []
 }
 
 /**

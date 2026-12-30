@@ -11,38 +11,41 @@ import { z } from "zod"
 import { existsSync, statSync } from "node:fs"
 import { dirname } from "node:path"
 import { ensureDir } from "../fs/dir.ts"
-import { assertFresh, noteRead } from "../fs/freshness.ts"
+import { assertFresh, assertUnchanged, noteRead } from "../fs/freshness.ts"
 import { authorizePath } from "../fs/guard.ts"
 import { withFileLock } from "../fs/mutex.ts"
-import { workspacePattern } from "../permission/pattern.ts"
-import { createPatch, diffStat, renderDiffPreview } from "./edit/diff.ts"
+import { filePatterns } from "../permission/pattern.ts"
+import { describeChange, renderDiffPreview } from "./edit/diff.ts"
 import {
   bomJoin,
   convertToLineEnding,
-  decodeWithBom,
+  decodeWithBomStrict,
   detectLineEnding,
   normalizeLineEndings,
 } from "./edit/line-ending.ts"
+import { syntaxReport } from "./syntax.ts"
 import type { ToolDef } from "./types.ts"
 
 const Parameters = z.object({
-  filePath: z.string().describe("Absolute or workspace-relative path to write"),
-  content: z.string().describe("Full content of the file"),
+  filePath: z.string().describe("File to write, absolute or relative to the workspace"),
+  content: z.string().describe("The complete content of the file"),
 })
 
 type Args = z.infer<typeof Parameters>
 
-const DESCRIPTION = `Writes a file to the local filesystem, creating parent directories as needed.
+const DESCRIPTION = `Writes a whole file and creates missing folders. Use it for a new file, or to replace all of an existing one, which you must have read completely. To change part of a file use \`edit\`.
 
-Usage rules:
-- Overwrites the file completely. Overwriting an existing file you have not read in the current session is rejected, and so is overwriting one that changed on disk after you read it — otherwise you would silently destroy content you have not seen.
-- Prefer the edit tool for changing part of an existing file. Use write for new files, or when you are intentionally replacing the whole thing.
-- Never write documentation or README files unless the user explicitly asked for them.`
+Write a README, a summary or a notes file only when the user asked for it.`
 
 export const WriteTool: ToolDef<Args> = {
   id: "write",
   description: DESCRIPTION,
   parameters: Parameters,
+  compact: {
+    description: "Creates a file, or replaces a whole file that you have read. To change part of a file use edit.",
+    parameters: z.object({ filePath: z.string(), content: z.string().describe("The complete file") }),
+  },
+  compactFrom: 32_000,
 
   async execute(args, ctx) {
     if (!args.filePath) throw new Error("filePath is required")
@@ -56,11 +59,10 @@ export const WriteTool: ToolDef<Args> = {
       // Overwriting deserves blocking even more than a partial replacement: what gets
       // lost here is every part of the **whole file** it hasn't seen, and lost without a
       // sound. See fs/freshness.ts
-      if (exists) assertFresh(ctx.sessionID, path, args.filePath, "overwrite")
+      if (exists) assertFresh(ctx.sessionID, path, args.filePath, "write")
 
-      const source = exists
-        ? decodeWithBom(new Uint8Array(await Bun.file(path).arrayBuffer()))
-        : { text: "", bom: "" }
+      const bytes = exists ? new Uint8Array(await Bun.file(path).arrayBuffer()) : undefined
+      const source = bytes ? decodeWithBomStrict(bytes, args.filePath) : { text: "", bom: "" }
 
       // An existing file keeps its line-ending style; a new file follows its own content
       const ending = exists ? detectLineEnding(source.text) : detectLineEnding(args.content)
@@ -75,12 +77,11 @@ export const WriteTool: ToolDef<Args> = {
         }
       }
 
-      const patch = createPatch(path, oldLF, newLF)
-      const stat = diffStat(oldLF, newLF)
+      const { patch, ...stat } = describeChange(path, oldLF, newLF)
 
       await ctx.ask({
         permission: "edit", // key shared with edit: to the user both are "changing my files"
-        patterns: [workspacePattern(path, ctx.root)],
+        patterns: filePatterns(path, args.filePath, ctx),
         metadata: {
           filePath: path,
           diff: patch,
@@ -92,6 +93,8 @@ export const WriteTool: ToolDef<Args> = {
 
       if (ctx.abortSignal.aborted) throw new Error("Write aborted before writing")
 
+      await ctx.checkpoint?.(path)
+      assertUnchanged(path, args.filePath, bytes)
       if (!exists) await ensureDir(dirname(path))
       const finalText = bomJoin(convertToLineEnding(newLF, ending), source.bom)
       await Bun.write(path, finalText)
@@ -100,12 +103,14 @@ export const WriteTool: ToolDef<Args> = {
       // read this" — when it just wrote the thing with its own hands
       noteRead(ctx.sessionID, path)
 
-      ctx.metadata({ filePath: path, diff: patch, ...stat })
-
+      const broken = await syntaxReport({ sessionID: ctx.sessionID, path, label: args.filePath, before: exists ? oldLF : undefined, after: newLF, root: ctx.root })
+      const metadata = { filePath: path, diff: patch, ...(broken ? { syntaxError: broken.problem } : {}), ...stat }
+      ctx.metadata(metadata)
+      const lines = newLF === "" ? 0 : newLF.split("\n").length - (newLF.endsWith("\n") ? 1 : 0)
       return {
-        output: `Wrote ${Buffer.byteLength(finalText, "utf8")} bytes to ${args.filePath}`,
+        output: [`Wrote ${args.filePath}, ${lines} line${lines === 1 ? "" : "s"}.`, ...(broken ? [broken.text] : [])].join("\n"),
         title: `${args.filePath} (+${stat.additions} -${stat.deletions})`,
-        metadata: { truncated: false, filePath: path, diff: patch, ...stat },
+        metadata: { truncated: false, ...metadata },
       }
     })
   },

@@ -10,15 +10,16 @@ import { SshHostAccess } from "../src/security/ssh-access.ts"
 import { runSsh, sshArgs, inspectSshConfig } from "../src/security/ssh.ts"
 import { runtimeSnapshot } from "../src/security/runtime.ts"
 import { AccessManager } from "../src/security/access.ts"
-import { buildSystem } from "../src/prompt/system.ts"
+import { SshTool, sshTimeoutMs } from "../src/tool/ssh.ts"
 import { EnvironmentTool } from "../src/tool/environment.ts"
 import { createToolContext } from "../src/tool/context.ts"
 import { scan } from "../src/tool/bash/scan.ts"
 
 test("descriptor redirects aren't background jobs; a real background & is still detected", () => {
-  for (const command of ["ssh pc1 2>&1", "cat <&0", "echo ok &>out", "echo ok &>>out"]) {
+  // Only what writes a file is a redirect to ask about; 2>&1 is in half of all commands
+  for (const [command, writes] of [["date 2>&1", false], ["cat <&0", false], ["echo ok &>out", true], ["echo ok &>>out", true]] as const) {
     expect(scan(command).reasons.some(r => r.includes("background"))).toBe(false)
-    expect(scan(command).forceAsk).toBe(true)
+    expect(scan(command).forceAsk).toBe(writes)
   }
   expect(scan("ssh pc1 2>&1 &").reasons.some(r => r.includes("background"))).toBe(true)
 })
@@ -80,11 +81,7 @@ test("the runtime snapshot updates on grant revocation; the temp dir is read-wri
     expect(runtimeSnapshot(access, "auto").shellExecution).toBe("host")
     expect(runtimeSnapshot(access, "auto").sandbox).toBe("off")
     access.sandboxEnabled = true
-    const before = buildSystem({ cwd: root, root, template: "default", instructions: [], runtime: initial })
     access.add(other, "read")
-    const after = buildSystem({ cwd: root, root, template: "default", instructions: [], runtime: runtimeSnapshot(access, "default") })
-    expect(before.parts[0]).toBe(after.parts[0])
-    expect(before.parts[1]).not.toBe(after.parts[1])
     const ctx = createToolContext({ cwd: root, root, sessionID: "runtime-test", runtime: () => runtimeSnapshot(access, "default"), ask: async () => {}, onProgress() {}, onMetadata() {} }, { messageID: "m", callID: "c", abortSignal: new AbortController().signal })
     expect(JSON.parse((await EnvironmentTool.execute({}, ctx)).output).grants).toHaveLength(1)
     expect(runtimeSnapshot(access, "default").grants).toHaveLength(1)
@@ -111,6 +108,27 @@ test("cancelling while awaiting approval starts no SSH, and a run timeout report
     expect(result.metadata.exit).toBeNull()
     expect(result.metadata.outcome).toBe("timeout")
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+// It took milliseconds while bash took seconds, and "ssh failed" stood above the output of a
+// remote grep that had found nothing
+test("the ssh tool: seconds, and a last line that says whose exit code it is", async () => {
+  expect([undefined, 0, 5, 300, 30_000, 9e9].map(sshTimeoutMs)).toEqual([30_000, 30_000, 5_000, 120_000, 30_000, 120_000])
+  const requests: unknown[] = []
+  const run = async (metadata: object, action: "run" | "inspect" = "run") => {
+    const ssh = async (request: unknown) => {
+      requests.push(request)
+      return { output: "raw", metadata: { truncated: false, displayOutput: "out\n", ...metadata } }
+    }
+    return (await SshTool.execute({ host: "pc1", action, command: "x", timeout: 5 }, { ssh, abortSignal: new AbortController().signal } as never)).output
+  }
+  expect(await run({ exit: 1 })).toBe("out\n[exit code 1]")
+  expect(await run({ exit: 255 })).toBe("out\n[exit code 255: ssh itself failed, the reason is above]")
+  expect(await run({ exit: null, outcome: "timeout" })).toBe("out\n[Timed out after 5 s and was stopped]")
+  expect(await run({ exit: 0, truncated: true, displayOutput: "" })).toBe("(only the end of the output was kept)\n(no output)\n[exit code 0]")
+  expect(await run({ exit: 0 }, "inspect")).toBe("raw")
+  expect(requests[0]).toMatchObject({ timeout: 5_000 })
+  await expect(SshTool.execute({ host: "pc1", action: "run", command: "x" }, {} as never)).rejects.toThrow("do not go around it with bash")
 })
 
 test.skipIf(!existsSync("/usr/bin/ssh"))("system OpenSSH keeps alias and jump-host resolution without connecting", async () => {

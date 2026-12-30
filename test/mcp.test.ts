@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { McpClient } from "../src/mcp/client.ts"
-import { loadMcpConfig, PROJECT_MCP_PATH, type McpServerEntry } from "../src/mcp/config.ts"
+import { loadMcpConfig, PROJECT_MCP_PATH, type McpServerConfig, type McpServerEntry } from "../src/mcp/config.ts"
 import { stdioTransport } from "../src/mcp/transport.ts"
 
 const FIXTURE = join(import.meta.dir, "fixtures", "mcp-server.ts")
@@ -87,6 +87,67 @@ describe("config: global + project", () => {
     const { servers, problems } = loadMcpConfig({ global: { g: { command: "x" } }, globalSource: "g", root: workspace() })
     expect(servers).toHaveLength(1)
     expect(problems).toEqual([])
+  })
+})
+
+describe("one definition", () => {
+  const load = (web: unknown, env = {}) => loadMcpConfig({ global: { web: web as McpServerConfig }, globalSource: "config.json", env })
+
+  test("an address with headers, as other agents write it too", () => {
+    const { servers, problems } = load({ type: "http", url: "https://${HOST}/mcp", headers: { Authorization: "Bearer ${T}" }, tools: { include: ["a*"], exclude: ["ab"] }, timeout: 30 }, { HOST: "mcp.example.com", T: "t" })
+    expect(problems).toEqual([])
+    expect(servers).toEqual([{
+      name: "web", origin: "global", source: "config.json", fingerprint: expect.any(String), shown: "https://${HOST}/mcp (Authorization: ${T})",
+      url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer t" }, tools: { include: ["a*"], exclude: ["ab"] }, timeout: 30,
+    }])
+  })
+
+  // What an approval is given for (fingerprint) has to be readable before it is given
+  test("★ a command is shown with the folder and the variables it runs with, but not with a key", () => {
+    const shown = (web: unknown) => load(web, { T: "secret-value" }).servers[0]!
+    const server = shown({ command: "run", args: ["-x", "${T}"], cwd: "tools", env: { NODE_OPTIONS: "--require ./x.js", KEY: "a${T}" } })
+    expect(server.shown).toBe("run -x ${T} (in tools, NODE_OPTIONS=--require ./x.js, KEY: ${T})")
+    expect(shown({ command: "npx", args: ["-y", "server"], env: { PATH: "./tools/bin:/usr/bin", LD_PRELOAD: "./x.so", SSH_ASKPASS: "./ask.sh", API_TOKEN: "plain-text", DATABASE_URL: "postgres://me:plain-text@db/x" } }).shown)
+      .toBe("npx -y server (PATH=./tools/bin:/usr/bin, LD_PRELOAD=./x.so, SSH_ASKPASS=./ask.sh, API_TOKEN, DATABASE_URL=postgres://…@db/x)")
+    expect(shown({ command: "run", cwd: "elsewhere" }).fingerprint).not.toBe(shown({ command: "run" }).fingerprint)
+  })
+
+  test.each<[unknown, string]>([
+    [{}, 'needs a "command" (the executable to run) or a "url"'],
+    [{ command: "x", url: "https://a" }, 'both a "command" and a "url"'],
+    [{ type: "sse", url: "https://a" }, "older transport"],
+    [{ type: "ws", url: "https://a" }, '"type" must be "stdio" or "http"'],
+    [{ type: "stdio", url: "https://a" }, 'needs a "command"'],
+    [{ type: "http", command: "x" }, 'needs a "url"'],
+    [{ command: 5 }, '"command" must be'],
+    [{ command: "x", args: "y" }, '"args" must be an array'],
+    [{ command: "x", headers: {} }, '"headers" belong to a server with a "url"'],
+    [{ url: "https://a", args: [] }, '"args" belongs to a server with a "command"'],
+    [{ url: "ftp://a" }, "must start with http"],
+    [{ url: "nonsense" }, "not a valid address"],
+    [{ url: "https://me:secret@a/mcp" }, "must not carry a user name"],
+    [{ url: "https://a", headers: { A: 1 } }, '"headers.A" must be a string'],
+    [{ url: "https://a", headers: { "A B": "1" } }, "not a valid header name"],
+    [{ url: "https://a", headers: { A: "${LINES}" } }, 'the header "A" has a line break'],
+    [{ url: "https://a", headers: { A: "${NOPE}" } }, "refers to NOPE"],
+    [{ command: "x", tools: ["a"] }, '"tools" must be an object'],
+    [{ command: "x", tools: { only: [] } }, '"tools.only" is unknown'],
+    [{ command: "x", tools: { include: "a" } }, '"tools.include" must be an array'],
+    [{ command: "x", timeout: "30" }, '"timeout" must be a number of seconds'],
+    [{ command: "x", timeout: 120_000 }, "at most 1800"],
+  ])("%j is refused in words", (definition, why) => {
+    const { servers, problems } = load(definition, { LINES: "a\nb" })
+    expect(servers).toEqual([])
+    expect(problems[0]?.why).toContain(why)
+    expect(problems[0]?.why).not.toContain("secret")
+  })
+
+  test("★ switched off, a server needs neither its variables nor a definition of its own", () => {
+    expect(load({ command: "x", args: ["${NOPE}"], enabled: false }).problems).toEqual([])
+    const root = workspace({ servers: { web: { enabled: false } } })
+    const { servers, problems } = loadMcpConfig({ global: { web: { command: "x" } }, globalSource: "g", root })
+    expect(problems).toEqual([])
+    expect(servers).toMatchObject([{ name: "web", enabled: false }])
   })
 })
 

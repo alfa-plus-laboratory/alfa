@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { ALL_MODES, maySetOff } from "../src/permission/mode.ts"
 import { Store } from "../src/session/store.ts"
 import { MessageTool, type Messenger } from "../src/tool/message.ts"
 import { envelope } from "../src/tool/untrusted.ts"
@@ -71,12 +72,22 @@ describe("message tool", () => {
 describe("the mailbox between sessions", () => {
   test("★ a message is taken exactly once — two processes may have the same session open", () => {
     const store = new Store(":memory:")
-    store.post({ to: "b", from: "a", fromDirectory: "/repo-a", text: "测试跑完了吗" })
-    store.post({ to: "b", from: "a", fromDirectory: "/repo-a", text: "第二条" })
-    store.post({ to: "c", from: "a", fromDirectory: "/repo-a", text: "不是给 b 的" })
+    store.post({ to: "b", from: "a", fromDirectory: "/repo-a", fromMode: "auto", text: "测试跑完了吗" })
+    store.post({ to: "b", from: "a", fromDirectory: "/repo-a", fromMode: "auto", text: "第二条" })
+    store.post({ to: "c", from: "a", fromDirectory: "/repo-a", fromMode: "auto", text: "不是给 b 的" })
     expect(store.takeMail("b").map((mail) => mail.text)).toEqual(["测试跑完了吗", "第二条"])
     expect(store.takeMail("b")).toEqual([])
     expect(store.takeMail("c").map((mail) => mail.from)).toEqual(["a"])
+  })
+
+  // Two sessions would otherwise do together what each of their users has ruled out for one
+  test("★ a session sets off work only in one that may do no more than itself", () => {
+    const setsOff = (from: string) => ALL_MODES.filter((mode) => maySetOff(from, { mode, dontAsk: false }))
+    expect(Object.fromEntries([...ALL_MODES, "dontAsk", "", "whatever"].map((from) => [from, setsOff(from)]))).toEqual({
+      confirm: ["confirm", "plan"], default: ["confirm", "default", "plan"], acceptEdits: ["confirm", "default", "acceptEdits", "plan"],
+      auto: ["confirm", "default", "acceptEdits", "plan", "auto"], bypass: [...ALL_MODES],
+      plan: [], dontAsk: [], "": [], whatever: [],
+    })
   })
 
   test("★ presence is one row per process: switching session replaces it, withdrawing removes it", () => {
@@ -108,7 +119,7 @@ describe("two processes on one sessions.db", () => {
     const script = (role: string) => `
       import { Store } from ${JSON.stringify(store)}
       const s = new Store(${JSON.stringify(db)})
-      if (${JSON.stringify(role)} === "a") s.post({ to: "b", from: "a", fromDirectory: "/a", text: "你好" })
+      if (${JSON.stringify(role)} === "a") s.post({ to: "b", from: "a", fromDirectory: "/a", fromMode: "auto", text: "你好" })
       else for (let i = 0; i < 100; i++) { const m = s.takeMail("b"); if (m.length) { console.log(m[0].text); break } await Bun.sleep(20) }
       s.close()`
     try {

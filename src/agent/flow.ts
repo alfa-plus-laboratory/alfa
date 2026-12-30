@@ -5,7 +5,7 @@
  * They have three readers, and none of the three should drag in the whole scheduler for a
  * few constants: the scheduler itself (agent/subagent.ts), config validation
  * (config/config.ts: is `"agentflow": 6` legal?), and the `/agentflow` command
- * (cli/main.ts: argument range, hint text). If config imported subagent.ts, a module that
+ * (cli/slash-model.ts: argument range, hint text). If config imported subagent.ts, a module that
  * only wants to read JSON would pull half the program in along Loop, and sit one step away
  * from an import cycle.
  *

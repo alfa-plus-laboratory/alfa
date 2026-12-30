@@ -72,7 +72,7 @@ export interface ShellDeps {
   onSubmit(text: string): void
   /**
    * The line submitted while a turn is running. Three outcomes: true = the host has
-   * already passed it into the running turn (see injectUser in cli/main.ts), no need to
+   * already passed it into the running turn (see steer in host/session-turn.ts), no need to
    * queue; false = it still has to wait for this turn to finish, so it's queued;
    * "handled" = done on the spot (the settings-only commands, see isLiveCommand) — the
    * receipt is already written, nothing to echo or queue.
@@ -84,16 +84,18 @@ export interface ShellDeps {
   /**
    * ctrl-v: save the clipboard's image and return the text to insert (an `@path`), or
    * throw with the sentence to show. Absent = ctrl-v does nothing, as before. See
-   * saveClipboardImage in cli/attachments.ts for why it's a key and a file.
+   * saveClipboardImage in host/attachments.ts for why it's a key and a file.
    */
   pasteImage?(): Promise<string>
   /**
    * Rewrite a bracketed paste before it enters the line: a pasted `data:` image URL is
-   * saved and becomes its `@path` (see saveDataImages in cli/attachments.ts). Absent =
+   * saved and becomes its `@path` (see saveDataImages in host/attachments.ts). Absent =
    * pastes go in as they came.
    */
   pasteText?(text: string): string
 }
+
+const WRITING_MS = 30_000
 
 export class Shell {
   private readonly deps: ShellDeps
@@ -106,6 +108,7 @@ export class Shell {
    */
   private previewLabel = ""
   private previewText = ""
+  private keyAt = 0
   /** One-off hint, gone at the next keypress */
   private note = ""
   /** Ctrl-C was pressed once while idle */
@@ -172,7 +175,7 @@ export class Shell {
     this.armed = false
     this.note = ""
     if (!busy) this.clearPreview()
-    // A turn's host ends the activity itself to get its receipt first (pump in main.ts);
+    // A turn's host ends the activity itself to get its receipt first (TurnQueue in interactive.ts);
     // other busy spells (compaction) are begun and ended here
     if (busy && this.deps.activity && !this.deps.activity.running) this.deps.activity.begin()
     if (!busy) this.deps.activity?.end()
@@ -186,6 +189,11 @@ export class Shell {
     this.previewLabel = label
     this.previewText = tail
     this.paint()
+  }
+
+  /** Somebody is typing the next message. A line left standing for a while is none */
+  writing(): boolean {
+    return this.deps.editor.text.trim().length > 0 && Date.now() - this.keyAt < WRITING_MS
   }
 
   clearPreview(): void {
@@ -229,6 +237,7 @@ export class Shell {
   private completionHidden = false
   private readonly onKey = (key: Key): void => {
     this.note = ""
+    this.keyAt = Date.now()
     if (key.name === "paste" && key.text && this.deps.pasteText) key = { ...key, text: this.deps.pasteText(key.text) }
     if (key.ctrl && key.name === "l") {
       clearInteractiveViewport(this.deps.region)
@@ -236,7 +245,8 @@ export class Shell {
       this.paint()
       return
     }
-    if (key.ctrl && key.name === "v" && this.deps.pasteImage) {
+    // Windows Terminal keeps Ctrl-V for its own paste, which is text
+    if ((key.ctrl || key.meta) && key.name === "v" && this.deps.pasteImage) {
       this.note = t.clipboardReading
       this.paint()
       // Inserted as a paste, at wherever the cursor is when the image is ready: the same
@@ -426,6 +436,7 @@ export class Shell {
     const bits: string[] = []
     const mode = this.deps.mode?.()
     if (mode === "auto" && this.deps.unreviewed?.()) bits.push(theme.red(t.modeAutoUnreviewed))
+    else if (mode === "bypass") bits.push(theme.red(modeInfo(mode).label))
     else if (mode && mode !== "default") bits.push(theme.dim(modeInfo(mode).label))
     if (this.queued.length > 0) bits.push(theme.dim(t.queuedStatus(this.queued.length)))
     if (!this.busy) bits.push(theme.dim(t.plainExitHint))
@@ -456,7 +467,9 @@ function phaseLabel(phase: Phase, now: number, previewLabel: string, phaseFor = 
       const seconds = Math.max(0, Math.ceil((phase.until - now) / 1000))
       return uiText(`retrying in ${seconds}s`, `${seconds} 秒后重试`, `${seconds} 秒後に再試行`)
     }
-    case "working": return previewLabel || t.working
+    case "working":
+      if (phase.reading !== undefined) return uiText(`reading ${phase.reading}%`, `读取中 ${phase.reading}%`, `読み込み中 ${phase.reading}%`)
+      return previewLabel || t.working
   }
 }
 

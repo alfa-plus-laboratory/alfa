@@ -65,7 +65,7 @@ export interface JobSnapshot {
    * Who is waiting for **this one's** report (subagents only).
    *
    * ★ It decides whether the report is sent into the main conversation: if someone is
-   *   waiting, the report gets spliced into that one's brief (see briefFor in
+   *   waiting, the report gets spliced into that one's brief (see opening() in
    *   subagent.ts), and stuffing another copy into the main conversation hands back the
    *   very context that dispatching subagents was meant to save — twelve scouts each
    *   turning in a report, and the main conversation is full at once. If the agent that
@@ -76,10 +76,13 @@ export interface JobSnapshot {
   endedAt?: number
   /**
    * Exit code. null when killed by a signal; subagents use 0 = finished speaking,
-   * 1 = error/stopped
+   * 1 = error/stopped. Absent on a process that has ended = nobody could see how: one that
+   * a command left behind isn't our child
    */
   exit?: number | null
   signal?: string
+  /** The file its whole output goes to, from the start (processes only) */
+  outputPath?: string
   /** How many characters of output haven't been read yet */
   pending: number
   /**
@@ -219,7 +222,7 @@ export interface AgentJobs {
    *
    * ★ A report may reach the main agent by two paths at once: the `task` call itself
    *   finding on the spot that it already finished (anything that ends within 400 ms
-   *   does), and the push when it ends (see deliverReport in cli/main.ts). If both
+   *   does), and the push when it ends (see deliverReport in host/session-messages.ts). If both
    *   deliver, the model reads the same conclusion twice — and will most likely try to
    *   reconcile them as results from two subagents. This function makes it "whoever gets
    *   there first is responsible"; the other gets undefined and does nothing.

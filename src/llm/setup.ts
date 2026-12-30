@@ -23,7 +23,7 @@ import { LLMRegistry } from "./registry.ts"
 import { anthropicProvider } from "./providers/anthropic.ts"
 import { openAIProvider } from "./providers/openai.ts"
 import { openAICompatProvider } from "./providers/openai-compat.ts"
-import type { Config, ModelConfig, ProviderType } from "../config/config.ts"
+import type { Config, ModelConfig, ModelLimit, ProviderType } from "../config/config.ts"
 import type { AuthStore } from "../config/auth.ts"
 import { readEnv } from "../env/vars.ts"
 
@@ -43,11 +43,13 @@ export interface ResolvedProvider {
   type: ProviderType
   apiKey?: string
   baseURL?: string
-  limit?: { context: number; output: number }
+  limit?: ModelLimit
   /** See ProviderConfig.replayReasoning in config.ts. Only meaningful for openai-chat */
   replayReasoning?: boolean
   /** See ModelConfig.images in config.ts */
   images?: boolean
+  /** See ProviderConfig.local in config.ts */
+  local?: boolean
   /** `/model` candidates + their windows. See ProviderConfig.models in config.ts */
   models?: Record<string, ModelConfig>
   /** Where the key came from, shown by auth list */
@@ -113,6 +115,7 @@ export function resolveProviders(input: SetupInput = {}): ResolvedProvider[] {
       ...(declared?.limit ? { limit: declared.limit } : {}),
       ...(declared?.replayReasoning !== undefined ? { replayReasoning: declared.replayReasoning } : {}),
       ...(declared?.images !== undefined ? { images: declared.images } : {}),
+      ...(declared?.local !== undefined ? { local: declared.local } : {}),
       ...(declared?.models ? { models: declared.models } : {}),
       source,
     })
@@ -126,6 +129,7 @@ export function buildRegistry(input: SetupInput = {}): LLMRegistry {
     const common = {
       id: provider.id,
       noKey: provider.noKey,
+      keyEnv: BUILTIN[provider.id]?.keyEnv ?? `ALFA_KEY_${envSuffix(provider.id)}`,
       keyHeader: provider.keyHeader,
       ...(provider.apiKey ? { apiKey: provider.apiKey } : {}),
       ...(provider.baseURL ? { baseURL: provider.baseURL } : {}),
@@ -146,6 +150,7 @@ export function buildRegistry(input: SetupInput = {}): LLMRegistry {
         : openAICompatProvider({
             ...common,
             ...(provider.replayReasoning !== undefined ? { replayReasoning: provider.replayReasoning } : {}),
+            ...(provider.local !== undefined ? { local: provider.local } : {}),
           }),
     )
   }

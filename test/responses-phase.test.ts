@@ -85,10 +85,11 @@ test("Responses item phase survives streaming, SQLite reopen, and same-model rep
       for await (const _ of request(registry, toLLMMessages(history, { model: ref }), ref).events) {}
     }
     const replay = bodies[1].input.filter((entry: any) => entry.role === "assistant")
-    expect(replay.map((entry: any) => [entry.id, entry.phase, entry.content[0].text])).toEqual([
-      ["msg_progress", "commentary", "Checking the work."],
-      ["msg_final", "final_answer", "The result is ready."],
-      ["msg_unphased", undefined, "Unphased provider text."],
+    // The SDK replays them as plain messages without the item id; what has to survive is the phase
+    expect(replay.map((entry: any) => [entry.phase, entry.content])).toEqual([
+      ["commentary", "Checking the work."],
+      ["final_answer", "The result is ready."],
+      [undefined, "Unphased provider text."],
     ])
     expect(bodies.every(body => body.store === false)).toBe(true)
     expect(bodies[0].include).toContain("reasoning.encrypted_content")
@@ -101,7 +102,7 @@ test("Responses item phase survives streaming, SQLite reopen, and same-model rep
     }
     for (const entry of bodies[1].input.filter((entry: any) => entry.role !== "assistant")) expect(entry.phase).toBeUndefined()
     // Protocol switches must also be safe if a caller retains the neutral metadata.
-    const generic = toModelMessages(toLLMMessages(history, { model }), "none")
+    const generic = toModelMessages(toLLMMessages(history, { model }), { replay: "none" })
     expect(JSON.stringify(generic)).not.toContain("msg_progress")
     expect(JSON.stringify(generic)).not.toContain('"phase"')
     // A retained compaction tail preserves each item; the new summary has no phase.
@@ -137,7 +138,7 @@ test("old text parts stay phase-free and user text cannot acquire assistant meta
   const messages = toModelMessages([
     { role: "user", content: [{ type: "text", text: "User data", responses: { itemId: "bad", phase: "final_answer" } }] },
     { role: "assistant", content: [{ type: "text", text: part.text }] },
-  ], "none", true)
+  ], { replay: "none", replayResponses: true })
   expect(JSON.stringify(messages)).not.toContain('"phase"')
   expect(JSON.stringify(messages)).not.toContain('"itemId"')
 })

@@ -52,7 +52,7 @@ export function folderConfig(root: string, config: Config): FolderConfig | undef
   return config.folders?.[folderKey(root)]
 }
 
-/** Has the opening card asked yet. See cli/folder-setup.ts */
+/** Has the opening card asked yet. See cli/trust.ts */
 export function isFirstVisit(root: string, config: Config): boolean {
   return folderConfig(root, config)?.seenAt === undefined
 }
@@ -76,15 +76,14 @@ export function trustFor(root: string, config: Config): TrustState {
 }
 
 /**
- * Whether the project's instruction files (AGENTS.md / CLAUDE.md …) may go into the
- * system prompt this run.
+ * Whether what the project says (its instruction files, skills and notes) may reach the model.
  *
  * ⚠ `checking` counts as **no**. Those few seconds are exactly when we've sent someone
  *   to read those files; if we were already following them while reading, the check
  *   would be worthless.
  */
-export function trustsProjectInstructions(root: string, config: Config): boolean {
-  return trustFor(root, config) === "trusted"
+export function mayInstruct(trust: TrustState): boolean {
+  return trust === "trusted"
 }
 
 /**

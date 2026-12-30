@@ -10,7 +10,7 @@
  * every request unconditionally.
  *
  * ★ But this yardstick **only works for "knowledge", not for "behavior shaping"**. The
- *   safety / untrusted / plan / agentflow sections stay in system not because nobody
+ *   safety / untrusted / agentflow sections stay in system not because nobody
  *   measured them, but because the model won't go and open a skill that constrains it
  *   of its own accord — loading them on demand would amount to switching them off.
  *   An `alfa-subagents` skill failed the other way: the task description had to say
@@ -31,6 +31,7 @@ import type { BuiltinSkill } from "./skills.ts"
 import alfaConfig from "./skills/alfa-config.md" with { type: "text" }
 import alfaMcp from "./skills/alfa-mcp.md" with { type: "text" }
 import alfaPermissions from "./skills/alfa-permissions.md" with { type: "text" }
+import alfaSandbox from "./skills/alfa-sandbox.md" with { type: "text" }
 import alfaSkills from "./skills/alfa-skills.md" with { type: "text" }
 
 export function builtinSkills(): BuiltinSkill[] {
@@ -42,6 +43,9 @@ export function builtinSkills(): BuiltinSkill[] {
     // fit to send every turn, so before skills there was genuinely no way to add them
     { text: alfaPermissions, source: "built in (skills/alfa-permissions.md)" },
     { text: alfaMcp, source: "built in (skills/alfa-mcp.md)" },
+    // Apart from the permissions: a question is about what runs or about what it can reach,
+    // seldom about both, and in a small window each half counts
+    { text: alfaSandbox, source: "built in (skills/alfa-sandbox.md)" },
     // How to write a skill is itself a skill. Without it, when the user says "save this
     // workflow", the model can only guess the directory, the file name, the frontmatter
     // — and a wrong guess shows up as that skill **never appearing at all** (no

@@ -6,12 +6,32 @@
  * completion at all, and it grabs tab / up / down along the way.
  */
 import { afterEach, describe, expect, test } from "bun:test"
+import { helpText } from "../src/cli/help.ts"
+import { commandLines } from "../src/cli/render.ts"
+import { stripAnsi } from "../src/cli/width.ts"
+import { setInterfaceLanguage } from "../src/i18n/index.ts"
 import { apply, BARE_LABEL, commands, complete, lookup, setModelChoices } from "../src/cli/commands.ts"
 
 const values = (text: string, cursor = text.length): string[] =>
   complete(text, cursor)?.items.map((item) => item.value) ?? []
 
 describe("command table", () => {
+  test("★ /help has every command and the keys, and every hint is in the user's language", () => {
+    for (const language of ["en", "zh", "ja"] as const) {
+      setInterfaceLanguage(language)
+      for (const columns of [40, 80]) {
+        const rows = stripAnsi(helpText(columns)).split("\n")
+        for (const command of commands()) expect(rows.some((row) => row.startsWith(`  ${command.name} `)), command.name).toBe(true)
+        for (const key of ["shift-tab", "esc", "ctrl-c"]) expect(rows.some((row) => row.startsWith(`  ${key} `)), key).toBe(true)
+        // Hung under the command, no row is broken a second time
+        expect(commandLines(rows.join("\n"), columns, true)).toHaveLength(rows.length)
+      }
+      const hints = commands().flatMap((command) => [command.hint, command.bareHint ?? "", ...(command.args ?? []).map((arg) => arg.hint)]).filter(Boolean)
+      if (language !== "en") for (const hint of hints) expect(hint).toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/)
+    }
+    setInterfaceLanguage("en")
+  })
+
   test("every command has a leading slash and a one-line hint", () => {
     for (const command of commands()) {
       expect(command.name.startsWith("/")).toBe(true)
@@ -36,7 +56,6 @@ describe("completing command names", () => {
       "/jobs",
       "/ssh",
       "/permission",
-      "/view",
       "/language",
       "/think",
       "/effort",
@@ -44,6 +63,7 @@ describe("completing command names", () => {
       "/model",
       "/setting",
       "/resume",
+      "/rewind",
       "/cache-hit",
       "/debugger",
       "/context",
@@ -88,7 +108,7 @@ describe("completing command names", () => {
   test("★ a fully typed command that takes arguments goes on to suggest them", () => {
     expect(values("/permission")).toEqual(["/permission"])
     // The first one is "add nothing" (empty value), see the group below
-    expect(values("/permission ")).toEqual(["", "confirm", "default", "auto", "forget"])
+    expect(values("/permission ")).toEqual(["", "confirm", "default", "acceptEdits", "plan", "auto", "forget"])
   })
 
   test("★ /upgrade lists only force — check is accepted but not listed, since it equals no argument", () => {

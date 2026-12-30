@@ -10,11 +10,18 @@ import { describe, expect, test } from "bun:test"
 import { anthropicProvider } from "../src/llm/providers/anthropic.ts"
 import { openAICompatProvider } from "../src/llm/providers/openai-compat.ts"
 import { openAIProvider } from "../src/llm/providers/openai.ts"
-import { normalize } from "../src/llm/stream.ts"
+import { normalize, stream } from "../src/llm/stream.ts"
+import { LLMRegistry } from "../src/llm/registry.ts"
+import { Emitter, type UIEvent } from "../src/agent/events.ts"
+import { Loop } from "../src/agent/loop.ts"
 import { contextTokens } from "../src/agent/tokens.ts"
+import { toLLMMessages } from "../src/agent/to-model-messages.ts"
 import { toModelMessages } from "../src/llm/to-model-messages.ts"
-import { hasToolCalls } from "../src/llm/stream.ts"
 import type { LLMEvent, LLMMessage } from "../src/llm/types.ts"
+import { newSessionID } from "../src/session/id.ts"
+import { Store } from "../src/session/store.ts"
+import { tool } from "./helpers/scripted.ts"
+import { anthropicReply, responsesReply, type WireReply } from "./helpers/wire.ts"
 
 async function run(parts: unknown[]): Promise<LLMEvent[]> {
   const out: LLMEvent[] = []
@@ -128,20 +135,112 @@ describe("feeding history back", () => {
     // the SDK serializes it as reasoning_content. Without it, within one tool loop the
     // model can't see what it thought on the previous step and can only work backward
     // from "which tools did I call"
-    const json = JSON.stringify(toModelMessages(unsigned, "text"))
+    const json = JSON.stringify(toModelMessages(unsigned, { replay: "text" }))
     expect(json).toContain("想过的")
     // not a single signature field should appear — this path has none at all
     expect(json).not.toContain("signature")
   })
 
   test('★ "none" mode: for endpoints that answer reasoning_content with a 400', () => {
-    const json = JSON.stringify(toModelMessages(unsigned, "none"))
+    const json = JSON.stringify(toModelMessages(unsigned, { replay: "none" }))
     expect(json).not.toContain("想过的")
     expect(json).toContain("答案")
   })
 
   test("the default is the most conservative mode — a new provider that forgets to set it won't break", () => {
-    expect(JSON.stringify(toModelMessages(unsigned))).toBe(JSON.stringify(toModelMessages(unsigned, "signed")))
+    expect(JSON.stringify(toModelMessages(unsigned))).toBe(JSON.stringify(toModelMessages(unsigned, { replay: "signed" })))
+  })
+})
+
+/** Hosted reasoning models lose what they thought at every tool call if this breaks, and nothing says so */
+describe("thinking of hosted models, from the wire to the store and back", () => {
+  const call = { name: "probe", args: { n: 1 } }
+const probe = tool("probe", () => "ok")
+
+  async function session(protocol: "anthropic" | "responses", modelID: string, script: Array<WireReply | Response>) {
+    const bodies: any[] = [], store = new Store(":memory:"), sessionID = newSessionID(), ref = { providerID: "h", modelID }
+    store.createSession(sessionID, "/tmp")
+    const server = Bun.serve({ port: 0, async fetch(request) {
+      bodies.push(await request.json())
+      const reply = script[Math.min(bodies.length, script.length) - 1]!
+      return reply instanceof Response ? reply.clone() : (protocol === "anthropic" ? anthropicReply : responsesReply)(reply)
+    } })
+    const given = { id: "h", apiKey: "k", baseURL: server.url.href }
+    const registry = new LLMRegistry().register(protocol === "anthropic" ? anthropicProvider(given) : openAIProvider(given))
+    const loop = new Loop({
+      store, emitter: new Emitter<UIEvent>(), tools: () => [probe], system: () => ["S"], info: () => registry.resolve(`h/${modelID}`, {}).info, stream: (request) => stream(registry, request),
+      makeToolContext: (one) => ({ cwd: "/tmp", root: "/tmp", sessionID, ...one, ask: async () => {}, onProgress: () => {}, metadata: () => {} }),
+    })
+    return {
+      bodies, store, sessionID,
+      run: (text: string) => loop.run({ sessionID, model: ref, text, abortSignal: new AbortController().signal }),
+      close: () => { store.close(); void server.stop(true) },
+    }
+  }
+  /** What of it is in a request, in order */
+  const sent = (body: any): unknown[] => body.messages
+    ? body.messages.flatMap((message: any) => message.content.filter((part: any) => /thinking/.test(part.type)).map((part: any) => part.signature ?? part.data))
+    : body.input.filter((item: any) => item.type === "reasoning").map((item: any) => item.encrypted_content)
+
+  test("★ a block without text goes back with its signature, in the tool loop and in later turns", async () => {
+    const h = await session("anthropic", "claude-opus-5-6", [{ signature: "SIG1", calls: [call] }, { signature: "SIG2", text: "done" }, { text: "bye" }])
+    try {
+      await h.run("go")
+      expect(h.bodies[1].messages[1].content.map((part: any) => part.type)).toEqual(["thinking", "tool_use"])
+      expect(h.bodies[1].messages[1].content[0]).toEqual({ type: "thinking", thinking: "", signature: "SIG1" })
+      await h.run("and now?")
+      expect(sent(h.bodies[2])).toEqual(["SIG1", "SIG2"])
+    } finally { h.close() }
+  })
+
+  test("★ a Responses model gets its encrypted reasoning back, in front of the call it led to", async () => {
+    for (const thinking of [undefined, "A summary."]) {
+      const h = await session("responses", "gpt-5.5", [{ signature: "ENC1", ...(thinking ? { thinking } : {}), calls: [call] }, { signature: "ENC2", text: "done" }, { text: "bye" }])
+      try {
+        await h.run("go")
+        await h.run("and now?")
+        expect(h.bodies.map(sent)).toEqual([[], ["ENC1"], ["ENC1", "ENC2"]])
+        expect(h.bodies[1].input.map((item: any) => item.type ?? item.role).slice(-3)).toEqual(["reasoning", "function_call", "function_call_output"])
+        expect(h.bodies[2].input.slice(0, h.bodies[1].input.length)).toEqual(h.bodies[1].input)
+      } finally { h.close() }
+    }
+  })
+
+  test("★ behind a result that was cleared, a bound model gets only what it thought since; another keeps all", async () => {
+    for (const [modelID, expected] of [["claude-opus-5-6", ["SIG3"]], ["claude-opus-5", ["SIG1", "SIG2", "SIG3"]]] as const) {
+      const h = await session("anthropic", modelID, [{ signature: "SIG1", calls: [call] }, { signature: "SIG2", calls: [call] }, { signature: "SIG3", text: "done" }])
+      try {
+        await h.run("go")
+        const [, first, second, third] = h.store.listAll(h.sessionID), result = first!.parts.find((part) => part.type === "tool")!
+        for (const [index, entry] of [first, second, third].entries()) h.store.upsertMessage({ ...entry!.info, timeCreated: 1_000 * (index + 1) })
+        if (result.type === "tool") h.store.upsertPart({ ...result, cleared: { at: 2_500, text: "[Removed]" } })
+        const { info } = anthropicProvider({ id: "h", apiKey: "k" }).resolve(modelID, {})
+        const messages = toLLMMessages(h.store.listAll(h.sessionID), { model: { providerID: "h", modelID }, keepReasoning: info.keepReasoning, thinkingBound: info.thinkingBound })
+        expect(messages.flatMap((message) => message.role === "assistant" ? message.content.flatMap((part) => part.type === "reasoning" ? [part.signature] : []) : [])).toEqual([...expected])
+      } finally { h.close() }
+    }
+  })
+
+  test("★ refused as another conversation's, the request goes out once more without it, and so do the later ones", async () => {
+    const refusals = {
+      anthropic: "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block.",
+      responses: "The encrypted content gAAA could not be verified. Reason: Encrypted content could not be decrypted or parsed.",
+    }
+    for (const protocol of ["anthropic", "responses"] as const) {
+      const refusal = Response.json({ type: "error", error: { type: "invalid_request_error", message: refusals[protocol] } }, { status: 400 })
+      const h = await session(protocol, protocol === "anthropic" ? "claude-opus-5-5" : "gpt-5.5", [{ signature: "SIG1", calls: [call] }, refusal, { signature: "SIG2", calls: [call] }, { text: "done" }])
+      try {
+        expect((await h.run("go")).verdict).toBe("answered")
+        expect(h.bodies.map(sent)).toEqual([[], ["SIG1"], [], []])
+      } finally { h.close() }
+    }
+  })
+
+  test("a redacted block goes back as what it was", async () => {
+    const events = await run([{ type: "reasoning-start", id: "r1", providerMetadata: { anthropic: { redactedData: "XYZ" } } }, { type: "reasoning-end", id: "r1" }])
+    expect(events.at(-1)).toEqual({ type: "reasoning-end", id: "r1", signature: "XYZ", redacted: true })
+    const [message] = toModelMessages([{ role: "assistant", content: [{ type: "reasoning", text: "", signature: "XYZ", redacted: true }] }])
+    expect(message!.content).toEqual([{ type: "reasoning", text: "", providerOptions: { anthropic: { redactedData: "XYZ" } } }])
   })
 })
 
@@ -196,9 +295,9 @@ describe("cache accounting", () => {
 describe("Anthropic generation tiers", () => {
   // The id keeps the provider off process.env: without it, an ANTHROPIC_BASE_URL exported
   // by whatever shell runs the tests decides which tier these assertions see
-  const resolve = (modelID: string, opts: { thinking?: boolean; baseURL?: string } = {}) =>
+  const resolve = (modelID: string, opts: { thinking?: boolean; maxOutput?: number; baseURL?: string } = {}) =>
     anthropicProvider({ id: "anthropic", apiKey: "k", ...(opts.baseURL ? { baseURL: opts.baseURL } : {}) }).resolve(modelID, {
-      ...(opts.thinking ? { thinking: true } : {}),
+      ...(opts.thinking ? { thinking: true } : {}), ...(opts.maxOutput ? { maxOutput: opts.maxOutput } : {}),
     })
 
   /**
@@ -230,6 +329,9 @@ describe("Anthropic generation tiers", () => {
     const old = resolve("claude-haiku-4-5", { thinking: true })
     expect(JSON.stringify(old.providerOptions)).toContain("budgetTokens")
     expect(resolve("claude-haiku-4-5").temperature).toBe(0)
+    // A share of what this request may write, and nothing below the least the API takes
+    expect(resolve("claude-haiku-4-5", { thinking: true, maxOutput: 3_000 }).providerOptions?.["anthropic"]?.["thinking"]).toEqual({ type: "enabled", budgetTokens: 1_500 })
+    expect(resolve("claude-haiku-4-5", { thinking: true, maxOutput: 2_000 }).providerOptions).toBeUndefined()
   })
 
   /**
@@ -328,41 +430,5 @@ describe("cache breakpoints in history", () => {
     }
     // and the breakpoint really did land elsewhere — on that user text
     expect(blocks(out)).toBe(1)
-  })
-})
-
-/**
- * The wrap-up request of a turn that hit the cap.
- *
- * ⚠ The upper layer says "no tool may be called in this step" with `activeTools: []`; the
- *   SDK translates that into `toolChoice: "none"`, and @ai-sdk/anthropic handles none
- *   and empty tools the same way: **the whole tools field disappears**. But Anthropic's
- *   Messages API has a hard rule — if tool_use / tool_result ever appeared in the
- *   history, tools must be declared. Put the two together and you get a 400.
- *
- *   What happened: a turn used all 100 steps (the history full of tool calls), and the
- *   final "tools off, report progress in plain text" request was rejected outright. And
- *   that request is **precisely what's designed to avoid a half-finished session**.
- */
-describe("★ whether to add placeholder tools when tools are disabled", () => {
-  test("a one-off user message like compaction / summary: no — omitting tools is perfectly legal", () => {
-    expect(hasToolCalls(toModelMessages([{ role: "user", content: [{ type: "text", text: "材料" }] }]))).toBe(false)
-  })
-
-  test("★ tool-call in history: required", () => {
-    const messages = toModelMessages([
-      { role: "user", content: [{ type: "text", text: "go" }] },
-      { role: "assistant", content: [{ type: "tool-call", callID: "c1", tool: "bash", input: { command: "ls" } }] },
-      { role: "tool", content: [{ callID: "c1", tool: "bash", output: "a\nb" }] },
-    ])
-    expect(hasToolCalls(messages)).toBe(true)
-  })
-
-  test("a lone tool-result message counts too", () => {
-    expect(hasToolCalls([{ role: "tool", content: [] } as never])).toBe(true)
-  })
-
-  test("plain-string content doesn't crash", () => {
-    expect(hasToolCalls([{ role: "assistant", content: "hi" } as never])).toBe(false)
   })
 })

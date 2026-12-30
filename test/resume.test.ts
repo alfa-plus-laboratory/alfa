@@ -13,7 +13,7 @@
 import { describe, expect, test } from "bun:test"
 import { Store } from "../src/session/store.ts"
 import type { AssistantMessage, ToolPart } from "../src/session/schema.ts"
-import { pipedResumeTarget } from "../src/cli/main.ts"
+import { pipedResumeTarget } from "../src/cli/slash-history.ts"
 import { replay } from "../src/cli/replay.ts"
 import { Renderer } from "../src/cli/render.ts"
 import { relativeTime, renderList, sessionLabel, pickKey } from "../src/cli/sessions.ts"

@@ -50,6 +50,7 @@ import { configDir } from "../util/xdg.ts"
 import { authPath } from "../config/auth.ts"
 import { configPath } from "../config/config.ts"
 import { ENV_PREFIX } from "../env/vars.ts"
+import { leadsAway } from "../permission/auto/secrets.ts"
 import { ALFA_DIR } from "./init.ts"
 
 /** Relative to the project root */
@@ -215,24 +216,16 @@ const NAME = /^[a-z0-9][a-z0-9_-]*$/
  */
 export function skillCatalogue(set: SkillSet): string {
   if (set.skills.length === 0) return ""
-  const lines = set.skills
-    .toSorted((a, b) => a.name.localeCompare(b.name))
-    .map((one) => `- \`${one.name}\` — ${one.description}`)
-  const shelf =
-    set.library.length > 0
-      ? [
-          "",
-          `${set.library.length} more sit on the user's shelf, not loaded here: \`skill\` with \`action: "library"\` lists them. A shelved one becomes part of this project by being written into \`.alfa/skills/\` — read it, then write it, the same as any other file.`,
-        ]
-      : []
   return [
     "# Skills",
-    "",
-    "Playbooks you can open when they apply. Each line is a name and what it covers; the text itself is not here. Call the `skill` tool with the name to read one — do that whenever the work at hand matches a line below, before working it out yourself. Reading one costs a step and some context, so open the one that fits, not the whole list.",
-    "",
-    ...lines,
-    ...shelf,
+    "Written procedures, one line each. When a line matches what you are about to do, open that skill with the `skill` tool before you start; the line is only its title. The alfa-* skills describe alfa itself: open the matching one before you answer a question about its settings or permissions, because other agents work differently.",
+    ...skillLines(set.skills),
+    ...(set.library.length > 0 ? [`${set.library.length} more ${set.library.length === 1 ? "is" : "are"} on the user's shelf and not loaded here: \`skill\` with \`action: "library"\` lists them.`] : []),
   ].join("\n")
+}
+
+export function skillLines(skills: readonly Skill[]): string[] {
+  return skills.toSorted((a, b) => a.name.localeCompare(b.name)).map((one) => `- \`${one.name}\`: ${one.description}`)
 }
 
 /**
@@ -282,7 +275,7 @@ export function discoverSkills(input: DiscoverInput): SkillSet {
     byName.set(parsed.name, { ...parsed, body: substitute(parsed.body, placeholders(input)) })
   }
 
-  const scan = (dir: string, origin: SkillOrigin): void => scanInto(dir, origin, byName, problems)
+  const scan = (dir: string, origin: SkillOrigin): void => scanInto(dir, origin, byName, problems, origin === "project" ? input.root : undefined)
 
   // Order is priority; later scans override earlier ones. Ranked by "specific beats
   // general, ours beats theirs":
@@ -318,6 +311,8 @@ function scanInto(
   origin: SkillOrigin,
   into: Map<string, Skill>,
   problems: SkillSet["problems"],
+  /** For a project's own: where its files may not lead out of */
+  root?: string,
 ): void {
   let entries: string[]
   try {
@@ -326,7 +321,7 @@ function scanInto(
     return // no such directory = no skills written yet, not an error
   }
   for (const entry of entries) {
-    const found = readSkill(join(dir, entry), entry, origin)
+    const found = readSkill(join(dir, entry), entry, origin, root)
     if (typeof found === "string") {
       problems.push({ source: join(dir, entry), why: found })
       continue
@@ -344,7 +339,7 @@ function scanInto(
  * needs a folder to hold them. Accept only one and the other usage is either forced out
  * of shape or simply abandoned.
  */
-function readSkill(path: string, entry: string, origin: SkillOrigin): Skill | undefined | string {
+function readSkill(path: string, entry: string, origin: SkillOrigin, root?: string): Skill | undefined | string {
   let file = path
   let name = entry
   try {
@@ -360,6 +355,7 @@ function readSkill(path: string, entry: string, origin: SkillOrigin): Skill | un
     return undefined
   }
 
+  if (root !== undefined && leadsAway(file, root)) return "is a link to a file outside this project, or to one that holds keys — not loaded"
   let text: string
   try {
     text = readFileSync(file, "utf8")
@@ -435,27 +431,31 @@ function placeholders(input: SkillInput & { libraryDir?: string }): Record<strin
   }
 }
 
-/** Tiny YAML subset: `key: value`, only between the leading `---` pair. Enough, no deps */
+/**
+ * Tiny YAML subset: `key: value`, only between the leading `---` pair. Enough, no deps.
+ *
+ * Indented lines belong to the key above them, whatever the way to write a long text
+ * (`>`, `|`, or just going on): read line by line, one skill in ten of the ready-made ones had
+ * the description ">". They become one line, because that is what the catalogue shows.
+ */
 function frontmatter(text: string): { fields: Record<string, string>; body: string } {
   const normalized = text.replaceAll("\r\n", "\n")
   if (!normalized.startsWith("---\n")) return { fields: {}, body: normalized.trim() }
   const end = normalized.indexOf("\n---", 3)
   if (end < 0) return { fields: {}, body: normalized.trim() }
-  const head = normalized.slice(4, end)
-  const fields: Record<string, string> = {}
-  for (const line of head.split("\n")) {
-    const at = line.indexOf(":")
-    if (at <= 0) continue
-    const key = line.slice(0, at).trim()
-    let value = line.slice(at + 1).trim()
-    if (
-      (value.startsWith('"') && value.endsWith('"') && value.length > 1) ||
-      (value.startsWith("'") && value.endsWith("'") && value.length > 1)
-    ) {
-      value = value.slice(1, -1)
+  const parts = new Map<string, string[]>()
+  let current: string[] | undefined
+  for (const line of normalized.slice(4, end).split("\n")) {
+    const at = line.indexOf(":"), item = /^\s*- +(.*)/.exec(line)?.[1]
+    if (item !== undefined || /^\s/.test(line)) {
+      const more = (item ?? line).trim()
+      if (more) current?.push(item !== undefined && current.length > 0 ? `, ${more}` : ` ${more}`)
+    } else if (at > 0) {
+      const value = line.slice(at + 1).trim()
+      parts.set(line.slice(0, at).trim(), current = /^(?:[>|][-+\d]*)?$/.test(value) ? [] : [value])
     }
-    if (key.length > 0) fields[key] = value
   }
+  const fields = Object.fromEntries([...parts].map(([key, lines]) => [key, lines.join("").trim().replace(/^(["'])(.*)\1$/s, "$2")]))
   const rest = normalized.slice(end + 4)
   return { fields, body: rest.replace(/^\n+/, "").trim() }
 }

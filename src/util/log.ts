@@ -30,7 +30,7 @@ function write(level: string, scope: string, message: string, extra?: unknown) {
     (extra === undefined ? "" : " " + safeJson(extra)) +
     "\n"
   try {
-    appendFileSync(target(), redact(line))
+    appendFileSync(target(), redact(line), { mode: 0o600 })
   } catch {
     // Failing to write the log must not affect the main flow
   }
@@ -52,5 +52,3 @@ export function logger(scope: string) {
     error: (message: string, extra?: unknown) => write("ERROR", scope, message, extra),
   }
 }
-
-export const logEnabled = ENABLED

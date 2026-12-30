@@ -43,6 +43,9 @@ restates them is not a vulnerability.
 - Auto mode's classifier is a probabilistic risk screen, not an isolation boundary. The
   user can turn it off (Settings → Auto classifier, after a warning); auto then runs
   every operation unreviewed. That is the documented behavior of the switch.
+- In a shell line your own `permissions` rules are matched on the plain text, as a guardrail.
+  Another way to write a command that a rule names is not a bypass; a form that
+  [docs/terminal.md](docs/terminal.md#your-own-rules) says is covered and isn't, is one.
 - The prompt-injection scanner recognizes injections written plainly. It flags them and
   doesn't block anything.
 - The OS sandbox is experimental and off by default. It restricts the filesystem only,

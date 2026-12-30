@@ -1,29 +1,16 @@
 /**
  * What a project command will actually run, read from the repository, for the classifier.
  *
- * ── Why the classifier needs this ──
- * `npm test` says nothing about what it does: the repository decides that, in
- * package.json. The fast path used to let the project's own build and test commands
- * through without review, and scoring them wouldn't help by itself either. A classifier
- * that sees only the name approves `npm test` whenever the user asked for tests, whatever
- * `"test": "curl … | sh"` says. Claude Code has the same blind spot and relies on its OS
- * sandbox for this case. Here the script text goes into the evidence, so harm and reach
- * are scored on what runs.
+ * ★ `npm test` says nothing about what it does, package.json decides that. A classifier that sees
+ *   only the name approves it whenever the user asked for tests, whatever `"test": "curl … | sh"`
+ *   says, and one that is asked about a script without its text can't answer.
  *
- * routine.ts records why this was once rejected: a judge asked "is demo.py dangerous"
- * answered "its contents were not provided". That was a judge given the name without
- * the text. This file is the text.
- *
- * ── Limits ──
- * Only what one read can resolve: package.json scripts (with their pre/post hooks, after
- * `--prefix` / `--cwd` / `-C`), a Makefile recipe (after `-f` / `-C`, with one level of
- * prerequisites), the head of a script file run by an interpreter or by path. Workspace
- * flags (`-w`, `--filter`, `-r`) are reported as unresolved rather than guessed. Test
- * runners that load config code (conftest.py, jest.config.js, build.rs) aren't followed;
- * the classifier still sees the command. Files outside the workspace (at their real
- * path) and secret files are never read. ⚠ Everything returned is repository content, not the user speaking;
- * llm.ts and rubric.ts say so, and removing that sentence lets a script comment claim
- * approval.
+ * Only what one look can resolve: package.json scripts with their pre and post hooks, a Makefile
+ * recipe with one level of prerequisites, the head of a script file. Workspace flags are reported
+ * as unresolved, not guessed, and test runners that load code of their own aren't followed. Files
+ * outside the workspace, by their real path, and secret files are never read.
+ * ⚠ Everything returned is the repository's text, not the user speaking. llm.ts and rubric.ts say
+ *   so, and without that sentence a comment in a script could claim an approval.
  */
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"

@@ -138,6 +138,32 @@ const DENY_SUBSTRINGS = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", 
 
 const DENY_PREFIXES = ["AWS_", "GOOGLE_", "GCP_", "AZURE_", "GITHUB_", "GH_", "GITLAB_", "NPM_", "DOCKER_", "KUBE_", "OPENAI_", "ANTHROPIC_"]
 
+/** The name says so itself, as in `GITHUB_TOKEN`. `GITHUB_SHA` only belongs to a service that has secrets */
+export function saysSecret(key: string): boolean {
+  const upper = key.toUpperCase()
+  return DENY_SUBSTRINGS.some((s) => upper.includes(s))
+}
+
+/** By its name alone. Also decides which of the dropped names a failed command is told about */
+export function looksSecret(key: string): boolean {
+  const upper = key.toUpperCase()
+  return saysSecret(key) || DENY_PREFIXES.some((p) => upper.startsWith(p))
+}
+
+/** For a line that nobody looked at before it runs, see permission/quiet.ts */
+const PLAIN = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "COLORTERM", "COLUMNS", "LINES", "NO_COLOR", "TZ", "TMPDIR", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_NUMERIC", "LC_TIME"])
+
+/**
+ * Only what a program needs to run at all, in every mode, and ALFA_ENV_ALLOW adds nothing: if
+ * the check of such a line is ever wrong, there is nothing here to show. Nor is there anything
+ * that makes a harmless program start another one, as RIPGREP_CONFIG_PATH and BASH_ENV do.
+ */
+export function plainEnv(source: NodeJS.ProcessEnv = process.env, platform: string = process.platform): Record<string, string> {
+  const windows = platform === "win32"
+  return Object.fromEntries(Object.entries(source).filter((each): each is [string, string] =>
+    each[1] !== undefined && (PLAIN.has(each[0]) || (windows && WINDOWS_EXACT.has(each[0].toUpperCase())))))
+}
+
 export interface BuildEnvResult {
   env: Record<string, string>
   /** Names of cut variables, for the debug log and --verbose */
@@ -186,8 +212,7 @@ function isAllowed(key: string, extra: { exact: Set<string>; prefixes: string[] 
   if (startsWithAny(extra.prefixes)) return true
 
   // The denylist overrides every built-in allowlist
-  if (DENY_SUBSTRINGS.some((s) => upper.includes(s))) return false
-  if (DENY_PREFIXES.some((p) => upper.startsWith(p))) return false
+  if (looksSecret(key)) return false
 
   if (has(EXACT)) return true
   if (windows && WINDOWS_EXACT.has(upper)) return true

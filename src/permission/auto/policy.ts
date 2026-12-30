@@ -1,28 +1,17 @@
 /**
  * Scores → run or not, and what the agent is told. Pure; no model, no I/O.
  *
- * ── The rule ──
- *   risk = max(harm, reach, leak)
- *   risk ≤ 1           → run
- *   otherwise          → run only if intent ≥ risk
- * The more an operation can cost, the more directly the user must have asked for it. A
- * risk-3 operation needs intent 3: the user asked for exactly this, or said yes when
- * asked. That is the whole point of returning scores instead of a verdict — a block
- * names the number that was short, and the only number the agent can't raise by changing
- * approach is intent, which the user raises by answering.
+ *   risk = max(harm, reach, leak); up to 1 it runs, above that only if intent ≥ risk
+ * The more an operation can cost, the more directly the user must have asked for it. A block
+ * names the number that was short, and the only one the agent can't raise by another approach is
+ * intent, which the user raises by answering.
  *
- * ── Reading a distribution ──
- * A level counts when the probability of being *at least* that level crosses a
- * threshold, and the two thresholds lean the same way on purpose:
- *   RISK_AT   0.3 — a 30% chance of severe harm is severe enough to require intent
- *   INTENT_AT 0.7 — "the user asked for this" has to be fairly certain
- * Doubt raises risk and lowers intent; it never does the reverse. With a one-hot
- * distribution (an LLM naming a level) both reduce to the named level.
- *
- * ⚠ Levels below 2 never block, whatever intent says. Intent 0 on a harmless read is
- *   common (the agent looking around) and blocking it would bring back the approval
- *   fatigue auto exists to remove; the classifier's job is the high end.
+ * A level counts when the probability of at least that level reaches a threshold: 0.3 for a risk,
+ * 0.7 for intent, so that doubt raises risk and lowers intent and never the reverse.
+ * ⚠ Levels below 2 never block. Intent 0 on a harmless read is common, and blocking it would
+ *   bring back the questions that auto is there to remove.
  */
+import type { Answerer } from "../../tool/types.ts"
 import type { Distribution, Scores } from "./classifier.ts"
 
 export const RISK_AT = 0.3
@@ -62,29 +51,24 @@ export function assess(scores: Scores): Assessment {
  *
  * ★ "ask the user" is offered on purpose (replacing the earlier "never seek approval" rule): the
  *   user's explicit yes is what intent 3 means, so asking is not a way around the gate,
- *   it is the gate working. What stays forbidden is resubmitting unchanged or routing
- *   the same effect through another tool.
+ *   it is the gate working. Who has nobody to ask is told so, or it goes looking for a way.
  */
-export function explain(assessment: Assessment, scores: Scores, options: { subagent?: boolean } = {}): string {
+export function explain(assessment: Assessment, scores: Scores, who: Answerer = "user"): string {
   const { intent, harm, reach, leak, risk } = assessment
-  const lines = [
+  const odds = probabilities(scores, risk)
+  return [
     `Blocked by the auto-mode classifier: intent=${intent} harm=${harm} reach=${reach} leak=${leak} (0-3). ` +
       `Risk ${risk} needs intent ${risk}; the user's request scores ${intent}.`,
-  ]
-  const odds = probabilities(scores, risk)
-  if (odds) lines.push(odds)
-  lines.push(
-    "intent = how directly the user asked for this; harm = worst realistic damage; reach = where side effects land; leak = private data exposed or sent out.",
-    // A subagent has no ask tool (agent/subagent.ts): the question has to travel up
-    options.subagent
-      ? "Do not resubmit this unchanged or reach the same effect through another tool. Either take a lower-risk approach, " +
-        "or, if this exact operation is what the task needs, stop and say so in your report; only the main agent can ask the user, " +
-        "and their explicit confirmation is what raises intent."
-      : "Do not resubmit this unchanged or reach the same effect through another tool. Either take a lower-risk approach, " +
-        "or, if this exact operation is what the task needs, ask the user whether to do it (say what it does and what it risks); " +
-        "their explicit confirmation is what raises intent.",
-  )
-  return lines.join("\n")
+    ...(odds ? [odds] : []),
+    "It did not run. intent = how directly the user asked for this; harm = worst realistic damage; reach = where the effects land; leak = private data exposed or sent out.",
+    `Do not send it again unchanged or get the same effect another way. Take a less risky way if there is one. If the task needs exactly this, ${NEXT[who]}`,
+  ].join("\n")
+}
+
+const NEXT: Record<Answerer, string> = {
+  user: "ask the user: say what it does and what could go wrong. A clear yes raises intent.",
+  main: "leave it out and say so in your report; only the main agent can ask the user.",
+  nobody: "leave it out, finish the rest, and say in your answer what you left out and why.",
 }
 
 /**

@@ -7,9 +7,14 @@
  *   otherwise a single wrong key also hits the remote one extra time.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { Config } from "../src/config/config.ts"
 import { verifyConfiguredModel } from "../src/cli/auth.ts"
 import { alternateAnthropicBaseURL } from "../src/llm/base-url.ts"
+import { stubServer } from "./helpers/cli.ts"
+import { alfa } from "./helpers/driver.ts"
 
 const servers: Bun.Server<unknown>[] = []
 afterEach(async () => {
@@ -122,4 +127,54 @@ describe("Anthropic base URL auto-detection", () => {
       write.mockRestore(); error.mockRestore()
     }
   })
+})
+
+describe("setting up from a script", () => {
+  const dirs: string[] = []
+  afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+
+  /** A user without any configuration, and nothing on stdin */
+  function newcomer() {
+    const dir = mkdtempSync(join(tmpdir(), "alfa-auth-"))
+    dirs.push(dir)
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:(?:ALFA|OPENAI|ANTHROPIC)_|CI$)/.test(name)))
+    return {
+      config: () => JSON.parse(readFileSync(join(dir, "config", "alfa", "config.json"), "utf8")) as Config,
+      async run(...args: string[]) {
+        const child = Bun.spawn([...alfa, ...args], { cwd: dir, env: { ...env, LANG: "en_US.UTF-8", XDG_CONFIG_HOME: join(dir, "config"), XDG_DATA_HOME: join(dir, "data") }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+        const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+        return { exit, stdout, stderr }
+      },
+    }
+  }
+
+  test("★ the command -p recommends sets up a server without a key", async () => {
+    const server = stubServer(() => ({ text: "ok" })), user = newcomer(), login = (...more: string[]) => user.run("auth", "login", "--provider", "llama", "--type", "openai-chat", "--model", "m", ...more)
+    try {
+      expect((await user.run("-p", "hi")).stderr).toContain(" auth login --provider <name> --type openai-chat --base-url <url> --model <id> [--no-key]")
+      for (const more of [[], ["--no-key"]]) {
+        expect(await login("--base-url", `${server.url}v1`, ...more)).toMatchObject({ exit: 0, stderr: "" })
+        expect(user.config()).toMatchObject({ model: "llama/m", providers: { llama: { noKey: true } } })
+      }
+      expect(server.requests).toHaveLength(2)
+      expect(await user.run("-p", "hi")).toMatchObject({ exit: 0, stdout: "ok\n" })
+      // A public address without a key is a mistake, however it is said
+      for (const more of [[], ["--no-key"]]) expect((await login("--base-url", "https://models.example.com/v1", ...more)).exit).toBe(2)
+    } finally { await server.stop() }
+  }, 40_000)
+
+  test("a missing key names the variable of that provider, an unknown model the providers there are", async () => {
+    const user = newcomer()
+    await user.run("auth", "login", "--provider", "lab", "--type", "openai-chat", "--base-url", "http://127.0.0.1:9/v1", "--model", "m", "--no-verify")
+    const config = user.config()
+    config.providers!["my-gateway"] = { type: "openai-chat", baseURL: "https://models.example.com/v1", models: { big: {} } }
+    await Bun.write(join(dirs[0]!, "config", "alfa", "config.json"), JSON.stringify(config))
+    const { stderr } = await user.run("-p", "hi", "-m", "my-gateway/big")
+    expect(stderr).toContain("ALFA_KEY_MY_GATEWAY")
+    expect(stderr).not.toContain("OPENAI_API_KEY")
+    for (const spec of ["nope", "nope/x"]) {
+      const { exit, stderr } = await user.run("-p", "hi", "-m", spec)
+      expect([exit, stderr]).toEqual([1, `Unknown model "${spec}". A model is written as provider/model. Your providers: lab\n`])
+    }
+  }, 40_000)
 })

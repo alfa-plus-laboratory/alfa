@@ -86,7 +86,7 @@ describe("start", () => {
 
   test("too many jobs are refused — a model starting jobs in a loop could bring the machine down", async () => {
     for (let i = 0; i < MAX_JOBS; i++) await run("sleep 30")
-    expect(run("sleep 30")).rejects.toThrow(/Too many background jobs/)
+    await expect(run("sleep 30")).rejects.toThrow(/^Not started: 8 background commands are running, and that is the limit: sleep, sleep-2, .*Stop one first/)
   })
 })
 
@@ -161,7 +161,7 @@ describe("read", () => {
   })
 
   test("an unknown id gets a clear error", async () => {
-    expect(read("nope")).rejects.toThrow(/No background job named/)
+    await expect(read("nope")).rejects.toThrow(/There is no job "nope"\. You have: none\./)
   })
 })
 
@@ -279,6 +279,22 @@ describe("leaving a trace", () => {
     expect(seen).toContain(`exited:${job.id}`)
   })
 
+  // Told of what it did itself, the model answers a second time about nothing
+  test("★ the model hears only about an end it doesn't know of", async () => {
+    const told: Array<[string, boolean, string | undefined]> = []
+    setJobObserver((event) => { if (event.kind === "exited") told.push([event.job.id, event.stopped, event.tell]) })
+    const ended = (id: string) => until(() => told.some(([each]) => each === id))
+    const alone = (await run("sleep 0.7; exit 3")).job.id
+    await ended(alone)
+    const waited = (await run("sleep 0.8")).job.id
+    await read(waited, 5_000)
+    await ended(waited)
+    const stopped = (await run("sleep 30")).job.id
+    await kill(stopped)
+    await run("exit 1")
+    expect(told.map(([, ...rest]) => rest)).toEqual([[false, "now"], [false, undefined], [true, undefined], [false, undefined]])
+  })
+
   test("one that dies on the spot reports only its exit, never 'started'", async () => {
     const seen: string[] = []
     setJobObserver((event) => seen.push(event.kind))
@@ -316,7 +332,7 @@ describe("bash background: true", () => {
 
   test("on the dies-on-the-spot path, bash reports failure too", async () => {
     const result = await BashTool.execute({ command: "exit 7", background: true }, ctx())
-    expect(result.output).toContain("exited immediately")
+    expect(result.output).toContain("ended at once with exit code 7, so nothing is running in the background")
     expect(result.metadata["alive"]).toBe(false)
     expect(result.metadata["exit"]).toBe(7)
   })
@@ -355,6 +371,11 @@ describe("★ a job name says what the job is", () => {
   test("leading env vars / sudo don't count", () => {
     expect(name("PORT=3000 npm run dev")).toBe("dev")
     expect(name("sudo systemctl restart nginx")).toBe("systemctl")
+  })
+
+  test("what it changes into first is not what it is", () => {
+    expect(name("cd web && npm run dev")).toBe("dev")
+    expect(name('cd "my app" && cd api; python3 server.py')).toBe("server")
   })
 
   test("★ inline code after the runner falls back to the runner, never a name taken from a quote", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
-import { BashTool } from "../src/tool/bash.ts"
+import { BashTool, timeoutMs, timeoutNote } from "../src/tool/bash.ts"
 import { MAX_BYTES, MAX_LINES, OutputCollector } from "../src/tool/bash/output.ts"
 import { createToolContext } from "../src/tool/context.ts"
 import type { AskInput } from "../src/tool/types.ts"
@@ -50,7 +50,8 @@ describe("OutputCollector", () => {
     expect(readFileSync(r.outputPath!, "utf8").length).toBe(total * line.length)
     // The copy for the model must carry directions for reading on
     expect(r.output).toContain("Full output saved to:")
-    expect(r.output).toContain("...output truncated...")
+    expect(r.output).toContain("Search it with grep")
+    expect(r.output).toMatch(/^\[Only the last \d+ of 1536 lines are here\./)
   })
 
   test("over the line limit but under the byte limit — never spilled midway, so it spills at finish", async () => {
@@ -68,7 +69,7 @@ describe("bash tool", () => {
   test("runs normally, reporting exit and duration", async () => {
     const r = await BashTool.execute({ command: "echo hello" }, ctx())
     expect(r.output).toContain("hello")
-    expect(r.output).toMatch(/<meta exit="0"/)
+    expect(r.output).toMatch(/\[exit code 0, \d+\.\d s\]$/)
     expect(r.metadata["exit"]).toBe(0)
   })
 
@@ -83,8 +84,8 @@ describe("bash tool", () => {
   })
 
   test("timeout: kills the command but keeps the output produced so far", async () => {
-    const r = await BashTool.execute({ command: "echo before && sleep 30", timeout: 800 }, ctx())
-    expect(r.output).toContain("timed out")
+    const r = await BashTool.execute({ command: "echo before && sleep 30", timeout: 0.8 }, ctx())
+    expect(r.output).toContain("[Timed out after 0.8 s and was stopped.")
     expect(r.output).toContain("before")
     expect(r.metadata["timedOut"]).toBe(true)
   }, 10_000)
@@ -98,24 +99,33 @@ describe("bash tool", () => {
   test("an overflowing timeout is clamped to the maximum, not turned into 1 ms", async () => {
     const r = await BashTool.execute({ command: "echo alive", timeout: 9_999_999_999 }, ctx())
     expect(r.output).toContain("alive")
-    expect(r.output).not.toContain("timed out")
+    expect(r.output).not.toContain("Timed out")
     expect(r.metadata["timedOut"]).toBeFalsy()
   }, 10_000)
 
-  test("the schema rejects an overflowing timeout and can state the limit", () => {
-    const bad = BashTool.parameters.safeParse({ command: "echo hi", timeout: 9_999_999_999 })
-    expect(bad.success).toBe(false)
-    // the rejection names the cap (MAX_TIMEOUT_MS), so the model's retry isn't a guess
-    expect(bad.error!.message).toContain("1800000")
-    const ok = BashTool.parameters.safeParse({ command: "echo hi", timeout: 60_000 })
-    expect(ok.success).toBe(true)
+  // It used to be refused with the limit in milliseconds. A refusal costs a call and changes
+  // nothing about what happens: the command gets the longest time there is
+  test("a timeout is in seconds, and one that can only be milliseconds is read as those", () => {
+    expect([undefined, 0, 30, 1_800].map(timeoutMs)).toEqual([120_000, 120_000, 30_000, 1_800_000])
+    // An hour in seconds was read as 3.6 of them, and the command stopped before it had begun
+    expect([3_600, 7_200, 60_000, 9_999_999_999].map(timeoutMs)).toEqual([1_800_000, 1_800_000, 60_000, 1_800_000])
+    expect(timeoutNote(10_800, "was stopped")).toBe("[Timed out after 10.8 s and was stopped. Above is what it printed so far. 10800 was read as milliseconds; the unit is seconds. If it needs more time, set timeout. If it is a server or a watcher, set background to true.]")
+    expect(timeoutNote(3_600, "was stopped")).toContain("No command may take longer. If it needs more time, or if it is a server or a watcher, set background to true.]")
+    expect(BashTool.parameters.safeParse({ command: "echo hi", timeout: 9_999_999_999 }).success).toBe(true)
+    expect(BashTool.parameters.safeParse({ command: "echo hi", timeout: -1 }).success).toBe(false)
+  })
+
+  test("★ a folder that isn't there is named, not the shell", async () => {
+    for (const over of [{}, { background: true }]) {
+      await expect(BashTool.execute({ command: "echo hi", workdir: "packages/nowhere", ...over }, ctx())).rejects.toThrow("Nothing ran: there is no folder packages/nowhere. Look for the right one with glob, or leave workdir out to run in the workspace.")
+    }
   })
 
   test("abort: output produced so far is kept as well", async () => {
     const controller = new AbortController()
     setTimeout(() => controller.abort(), 400)
     const r = await BashTool.execute({ command: "echo before && sleep 30" }, ctx({ signal: controller.signal }))
-    expect(r.output).toContain("User aborted")
+    expect(r.output).toContain("[The user stopped this command. Part of its work may be done.]")
     expect(r.output).toContain("before")
     expect(r.metadata["aborted"]).toBe(true)
   }, 10_000)
@@ -129,7 +139,7 @@ describe("bash tool", () => {
     let seen: AskInput | undefined
     await BashTool.execute({ command: "echo a && echo b" }, ctx({ onAsk: (i) => (seen = i) }))
     expect(seen?.patterns).toEqual(["echo a", "echo b"])
-    expect(seen?.force).toBe(false)
+    expect(seen?.shell?.().scan.forceAsk).toBe(false)
   })
 
   test("★ a pipe doesn't force a prompt, but each segment is authorized separately", async () => {
@@ -140,16 +150,14 @@ describe("bash tool", () => {
     // trigger a prompt, and the price was that the model no longer dared to grep and
     // would just dump whole files
     expect(seen?.patterns).toEqual(["echo a", "cat"])
-    expect(seen?.force).toBe(false)
-    // But "always allow" is still not offered: the narrowed patterns can't stand for the
-    // whole pipeline
-    expect(seen?.forbidAlways).toBe(true)
+    // So "always allow" can be offered: it stores a rule for each of them, and names them all
+    expect(seen?.shell?.().scan.forceAsk).toBe(false)
   })
 
   test("★ if one pipe segment needs asking, the whole pipeline does", async () => {
     let seen: AskInput | undefined
     await BashTool.execute({ command: "cat notes.txt | curl -X POST https://example.com -d @-" }, ctx({ onAsk: (i) => (seen = i) }))
-    expect(seen?.force).toBe(true)
+    expect(seen?.shell?.().harmless).toBeUndefined()
     expect(((seen?.metadata?.["reasons"] as string[]) ?? []).join(" ")).toContain("curl")
   })
 
@@ -157,7 +165,7 @@ describe("bash tool", () => {
     let seen: AskInput | undefined
     await BashTool.execute({ command: `echo "unterminated` }, ctx({ onAsk: (i) => (seen = i) }))
     expect(seen?.patterns).toEqual([`echo "unterminated`])
-    expect(seen?.forbidAlways).toBe(true)
+    expect(seen?.shell?.().scan.forceAsk).toBe(true)
   })
 
   test("credential env vars are not passed to the child process", async () => {

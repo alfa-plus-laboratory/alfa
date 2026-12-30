@@ -1,62 +1,63 @@
 /**
- * read tool: turn a single file / single directory into controlled, line-numbered text.
+ * read tool: a file as numbered lines, or the entries of a folder.
  *
- * Three hard limits (whichever one triggers must tell the model "how to continue"; no
- * silent truncation):
- *   2000 lines / 2000 chars per line / 50KB total
+ * A read stops at whichever comes first: its number of lines, its bytes, or its share of
+ * the window (agent/limits.ts). All three count what the model really gets, so with the
+ * line numbers, which are a third on top of source code. Every result ends with one line
+ * that says what part this was and where to go on.
  *
- * One easily overlooked difference between the branches:
- *   - When the **line** limit triggers, keep scanning the whole file — so that the total
- *     line count in the footer is real.
- *   - When the **byte** limit triggers, stop at once — 50KB has already been burned, and
- *     scanning on just to report a number isn't worth it.
- *
- * ⚠ metadata.truncated must be set explicitly. The global truncation wrapper above only
- *   steps in when it is undefined; setting it amounts to declaring "this tool manages its
- *   own limits", which avoids being truncated a second time.
+ * The file is read as a stream and only the wanted lines are decoded; the rest is counted.
+ * A log of 300 MB, or one line of 30 MB, must neither fill the memory nor take seconds.
  */
 import { z } from "zod"
+import { isUtf8 } from "node:buffer"
 import { readdirSync, statSync } from "node:fs"
 import { basename, dirname, join, relative } from "node:path"
 import { authorizePath } from "../fs/guard.ts"
 import { isBinaryFile } from "../fs/binary.ts"
-import { noteRead } from "../fs/freshness.ts"
-import { workspacePattern } from "../permission/pattern.ts"
+import { noteRead, type SeenLines } from "../fs/freshness.ts"
+import { filePatterns } from "../permission/pattern.ts"
+import { resultTokens } from "./fit.ts"
+import { limitsOf } from "./present.ts"
 import { inspectLocalText } from "./untrusted.ts"
-import type { ToolDef } from "./types.ts"
+import type { ToolContext, ToolDef, ToolResult, ToolSetup } from "./types.ts"
 
-const DEFAULT_READ_LIMIT = 2000
 const MAX_LINE_LENGTH = 2000
-const MAX_BYTES = 50 * 1024
-const MAX_BYTES_LABEL = "50 KB"
-const IMAGE = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|avif)$/i
+const IMAGE = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|avif|ico)$/i
+/** For the last line and what the registry may still add */
+const FOOTER_TOKENS = 60
+
+const describeLimit = (setup?: ToolSetup) => limitsOf(setup ?? {}).read.lines
 
 const Parameters = z.object({
-  filePath: z.string().describe("The path to the file or directory to read"),
-  offset: z.number().int().min(1).optional().describe("The line number to start reading from (1-indexed)"),
-  limit: z
-    .number()
-    .int()
-    .min(1)
-    .optional()
-    .describe(`The maximum number of lines to read (defaults to ${DEFAULT_READ_LIMIT})`),
+  filePath: z.string().describe("File or folder, absolute or relative to the workspace"),
+  offset: z.number().int().min(1).optional().describe("First line to read, counted from 1"),
+  limit: z.number().int().min(1).optional().describe("How many lines to read"),
 })
 
 type Args = z.infer<typeof Parameters>
 
-const DESCRIPTION = `Reads a file from the local filesystem, or lists a directory when given a directory path.
-
-Usage rules:
-- Read whole files. Do not read a narrow 30-line window and guess at the rest; you will miss context and make bad edits. Use offset/limit only for files too large to read at once.
-- Output lines are prefixed with "N: ". That prefix is display only — never include it in edit's oldString.
-- Reading a directory lists its entries; subdirectories are suffixed with "/".
-- Binary files are rejected. Do not try to read them. That includes images: an image the user attaches is already in their message, as an image.
-- If the file does not exist, the error may suggest similarly named files in the same directory.`
-
 export const ReadTool: ToolDef<Args> = {
   id: "read",
-  description: DESCRIPTION,
+  description: (setup) => {
+    const { lines, bytes } = limitsOf(setup ?? {}).read
+    return `Reads a text file, or lists a folder.
+
+- Read enough to understand what you will change: a file of ordinary size as a whole, a very large one in the range around what grep found. A small window hides what an edit will break.
+- Up to ${lines} lines or ${Math.round(bytes / 1024)} KB come back. The last line says whether the file ended and which offset continues it.
+- Lines come back as \`12: text\`. The number, the colon and the space are not in the file, so leave them out of an edit.
+- Folders end in "/". Images and other binary files are refused. An image the user attached is already in their message: look at it there.`
+  },
   parameters: Parameters,
+  compact: {
+    description: "Reads part of a file, or lists a folder. Lines come back as `12: text`; the `12: ` is not in the file. The last line says how to read on.",
+    parameters: (setup) => z.object({
+      filePath: z.string(),
+      offset: z.number().int().optional().describe("First line, from 1"),
+      limit: z.number().int().optional().describe(`Number of lines. Default ${describeLimit(setup)}. Take 100 or more around a place you will edit.`),
+    }),
+  },
+  compactFrom: 32_000,
 
   async execute(args, ctx) {
     const path = await authorizePath(args.filePath, ctx, "read")
@@ -64,165 +65,169 @@ export const ReadTool: ToolDef<Args> = {
 
     // Allowed by default; only secret files inside the workspace (*.env / *.pem /
     // *id_rsa* …) pop a prompt
-    await ctx.ask({ permission: "read", patterns: [workspacePattern(path, ctx.root)] })
+    await ctx.ask({ permission: "read", patterns: filePatterns(path, args.filePath, ctx) })
 
     const stat = statOrUndefined(path)
-    if (!stat) throw new Error(notFoundMessage(path))
-
-    if (stat.isDirectory()) return readDirectory(path, display, args)
-    // ★ An image gets its own sentence. The generic one sent the model off to decode the
-    //   PNG in Python and compile a Swift OCR tool, for a picture the user had already
-    //   attached to the message it was answering
-    if (IMAGE.test(path)) throw new Error(`${args.filePath} is an image, and read returns text only. If the user attached it (named with @ or as a full path, or pasted with ctrl-v), it is already in their message as an image: look at it there. Otherwise ask the user to attach it.`)
-    if (isBinaryFile(path)) throw new Error(`Cannot read binary file: ${args.filePath}`)
+    if (!stat) throw new Error(missingFile(args.filePath, path))
+    if (stat.isDirectory()) return readDirectory(path, display, args, ctx)
+    // ⚠ Before anything opens it: opening a named pipe waits for a writer, and that wait
+    //   holds the whole program, not only this call
+    if (!stat.isFile()) throw new Error(`${args.filePath} is not a regular file (a pipe, a socket or a device), so there is nothing to read.`)
+    // ★ Its own sentence. "Cannot read binary file" sent the model off to decode the PNG in
+    //   Python and compile a Swift OCR tool, for a picture the user had already attached to
+    //   the message it was answering
+    if (IMAGE.test(path)) throw new Error(`${args.filePath} is an image, and read returns text only. If the user attached it, it is already in their message as an image: look at it there. If not, ask them to attach it with @${args.filePath}. Do not decode it with other tools.`)
+    if (isBinaryFile(path)) throw new Error(`${args.filePath} is a binary file, and read returns text only. If you need something from it, use a program made for it in bash.`)
 
     // ★ The stamp is taken from **before the read**; for why, see noteRead in
     //   fs/freshness.ts
     const stamp = { mtimeMs: stat.mtimeMs, size: stat.size }
-    const result = await readFile(path, display, args)
-    // Record it only if the read succeeded — the offset-out-of-range path throws halfway,
-    // and the model saw nothing
-    noteRead(ctx.sessionID, path, stamp)
+    const { result, seen } = await readFile(path, display, args, ctx)
+    // Record it only if the read succeeded: past the end of the file the model saw nothing
+    noteRead(ctx.sessionID, path, stamp, seen)
     return result
   },
 }
 
-// ────────────────────────────────────────────────── Directory branch
+// ────────────────────────────────────────────────── Folders
 
-function readDirectory(path: string, display: string, args: Args) {
+function readDirectory(path: string, display: string, args: Args, ctx: ToolContext): ToolResult {
   const entries = readdirSync(path, { withFileTypes: true })
     .map((entry) => {
-      if (entry.isDirectory()) return entry.name + "/"
-      if (entry.isSymbolicLink()) {
-        const target = statOrUndefined(join(path, entry.name))
-        return target?.isDirectory() ? entry.name + "/" : entry.name
-      }
-      return entry.name
+      const folder = entry.isDirectory() || (entry.isSymbolicLink() && statOrUndefined(join(path, entry.name))?.isDirectory())
+      return folder ? entry.name + "/" : entry.name
     })
     .sort((a, b) => a.localeCompare(b))
 
-  const limit = args.limit ?? DEFAULT_READ_LIMIT
-  const offset = args.offset ?? 1
-  const start = offset - 1
-  const sliced = entries.slice(start, start + limit)
-  const truncated = start + sliced.length < entries.length
+  const limits = limitsOf(ctx), offset = args.offset ?? 1
+  const budget = budgetOf(limits.read.bytes, limits.toolResultTokens)
+  const shown: string[] = []
+  for (const entry of entries.slice(offset - 1, offset - 1 + Math.min(args.limit ?? Infinity, limits.read.lines))) {
+    if (!budget.take(entry)) break
+    shown.push(entry)
+  }
+  const last = offset - 1 + shown.length, truncated = last < entries.length
+  const footer = truncated || offset > 1
+    ? `(entries ${offset}-${last} of ${entries.length}${truncated ? `; continue with offset ${last + 1}` : ""})`
+    : `(${entries.length} ${entries.length === 1 ? "entry" : "entries"})`
 
-  const footer = truncated
-    ? `(Showing ${sliced.length} of ${entries.length} entries. Use 'offset' parameter to read beyond entry ${offset + sliced.length})`
-    : `(${entries.length} entries)`
-
-  return Promise.resolve({
-    output: [`<path>${path}</path>`, `<type>directory</type>`, `<entries>`, sliced.join("\n"), "", footer, `</entries>`].join(
-      "\n",
-    ),
+  return {
+    output: [...shown, footer].join("\n"),
     title: display + "/",
-    metadata: {
-      truncated,
-      preview: sliced.slice(0, 20).join("\n"),
-      entries: entries.length,
-    },
-  })
+    metadata: { truncated, preview: shown.slice(0, 20).join("\n"), entries: entries.length },
+  }
 }
 
-// ────────────────────────────────────────────────── File branch
+// ────────────────────────────────────────────────── Files
 
-async function readFile(path: string, display: string, args: Args) {
-  const limit = args.limit ?? DEFAULT_READ_LIMIT
-  const offset = args.offset ?? 1
-  const start = offset - 1
+async function readFile(path: string, display: string, args: Args, ctx: ToolContext): Promise<{ result: ToolResult; seen: SeenLines }> {
+  const limits = limitsOf(ctx)
+  const offset = args.offset ?? 1, limit = Math.min(args.limit ?? Infinity, limits.read.lines)
+  const budget = budgetOf(limits.read.bytes, limits.toolResultTokens)
 
   const raw: string[] = []
-  let bytes = 0
-  let count = 0
-  /** Hit the byte limit */
-  let cut = false
-  /** There is more content left unread */
-  let more = false
-
-  outer: for await (const chunk of lines(path)) {
-    count++
-    if (count <= start) continue
-    if (raw.length >= limit) {
-      // Over the line limit but don't stop — keep counting to the end, so the total in the
-      // footer is real
-      more = true
-      continue
+  let full = false
+  /** The first line of which only a part was shown: from there on the file wasn't seen whole */
+  let clipped: number | undefined
+  const { count, foreign } = await scanLines(path, (number) => number >= offset && !full, (line, number) => {
+    const text = line.length > MAX_LINE_LENGTH ? `${line.slice(0, MAX_LINE_LENGTH)}... (line truncated to ${MAX_LINE_LENGTH} chars)` : line
+    // The first line always fits, or there would be no way to get past it
+    if (raw.length >= limit || (!budget.take(`${number}: ${text}`) && raw.length > 0)) {
+      full = true
+      return
     }
-    const line =
-      chunk.length > MAX_LINE_LENGTH
-        ? chunk.slice(0, MAX_LINE_LENGTH) + `... (line truncated to ${MAX_LINE_LENGTH} chars)`
-        : chunk
-    const size = Buffer.byteLength(line, "utf8") + (raw.length > 0 ? 1 : 0)
-    if (bytes + size > MAX_BYTES) {
-      // Over the byte limit: stop at once, and count is no longer accurate from here on —
-      // so the footer only says capped and reports no total
-      cut = true
-      more = true
-      break outer
-    }
-    raw.push(line)
-    bytes += size
-  }
+    if (text !== line) clipped ??= number
+    raw.push(text)
+  })
 
-  // Empty file + offset=1 is legitimate; exempt it
+  // An empty file is fine from its start
   if (count < offset && !(count === 0 && offset === 1)) {
-    throw new Error(`Offset ${offset} is out of range for this file (${count} lines)`)
+    throw new Error(`${args.filePath} has only ${count} line${count === 1 ? "" : "s"}, so there is nothing at line ${offset}.`)
   }
 
-  const last = offset + raw.length - 1
-  const next = last + 1
-  const footer = cut
-    ? `(Output capped at ${MAX_BYTES_LABEL}. Showing lines ${offset}-${last}. Use offset=${next} to continue.)`
-    : more
-      ? `(Showing lines ${offset}-${last} of ${count}. Use offset=${next} to continue.)`
-      : `(End of file - total ${count} lines)`
-
-  const body = raw.map((line, i) => `${i + offset}: ${line}`).join("\n")
+  const last = offset + raw.length - 1, more = last < count
+  const footer = more ? `(lines ${offset}-${last} of ${count}; continue with offset ${last + 1})` : `(end of file, ${count} line${count === 1 ? "" : "s"})`
 
   // ★ "Local" does not mean "written by the user". This file may be the README of a
   //   dependency npm install brought in, the root of a freshly cloned repo, a downloaded
-  //   example — and the imperative sentences in it enter the same channel as what the
-  //   user says. Only flag it, **never alter the content**: alter it and edit's oldString
+  //   example. Only flag it, **never alter the content**: alter it and edit's oldString
   //   no longer matches the bytes on disk. See the asymmetry in the tool/untrusted.ts
   //   file header
   const warning = inspectLocalText(raw.join("\n"))
 
   return {
-    output: [
-      `<path>${path}</path>`,
-      `<type>file</type>`,
-      ...warning,
-      `<content>`,
-      body,
-      "",
-      footer,
-      `</content>`,
-    ].join("\n"),
-    title: display,
-    metadata: {
-      truncated: more || cut,
-      preview: raw.slice(0, 20).join("\n"),
-      lines: raw.length,
-      ...(warning.length > 0 ? { flagged: true } : {}),
+    result: {
+      output: [
+        ...raw.map((line, i) => `${i + offset}: ${line}`), footer,
+        ...(foreign ? ["(not UTF-8: some characters could not be shown, and edit and write refuse this file)"] : []),
+        ...warning,
+      ].join("\n"),
+      title: display,
+      metadata: {
+        truncated: more,
+        preview: raw.slice(0, 20).join("\n"),
+        lines: raw.length,
+        /** First line shown and lines in the file, for front ends that number the text themselves */
+        start: offset,
+        total: count,
+        ...(warning.length > 0 ? { flagged: true } : {}),
+      },
+    },
+    seen: { from: offset, to: clipped === undefined ? last : clipped - 1, end: !more && clipped === undefined },
+  }
+}
+
+function budgetOf(bytes: number, tokens: number): { take(line: string): boolean } {
+  let bytesLeft = bytes, tokensLeft = tokens - FOOTER_TOKENS
+  return {
+    take(line) {
+      bytesLeft -= Buffer.byteLength(line, "utf8") + 1
+      tokensLeft -= resultTokens(line) + 0.5
+      return bytesLeft >= 0 && tokensLeft >= 0
     },
   }
 }
 
-/** Stream it line by line, so a large file never gets stuffed into memory whole. */
-async function* lines(path: string): AsyncGenerator<string> {
-  const decoder = new TextDecoder("utf-8")
-  let buffer = ""
+/** More than MAX_LINE_LENGTH characters can take, so what is cut here is cut again later */
+const MAX_LINE_BYTES = MAX_LINE_LENGTH * 4 + 4
+
+/**
+ * Hands over the wanted lines and returns how many there are in all. The others are counted
+ * without being decoded, and of a very long line only the start is kept.
+ *
+ * @returns foreign = a wanted line isn't UTF-8
+ */
+async function scanLines(path: string, wanted: (number: number) => boolean, take: (line: string, number: number) => void): Promise<{ count: number; foreign: boolean }> {
+  let number = 1, started = false, want = wanted(1), foreign = false
+  let parts: Uint8Array[] = [], held = 0
+  const finish = () => {
+    if (want) {
+      const line = Buffer.concat(parts), text = new TextDecoder("utf-8", { ignoreBOM: number > 1 }).decode(line)
+      // A long line may have been cut inside a character
+      if (held < MAX_LINE_BYTES && !isUtf8(line)) foreign = true
+      take(text.endsWith("\r") ? text.slice(0, -1) : text, number)
+    }
+    parts = []
+    held = 0
+    started = false
+    want = wanted(++number)
+  }
   for await (const chunk of Bun.file(path).stream()) {
-    buffer += decoder.decode(chunk, { stream: true })
-    let index: number
-    while ((index = buffer.indexOf("\n")) !== -1) {
-      const line = buffer.slice(0, index)
-      buffer = buffer.slice(index + 1)
-      yield line.endsWith("\r") ? line.slice(0, -1) : line
+    for (let from = 0; from < chunk.length;) {
+      const at = chunk.indexOf(10, from), to = at === -1 ? chunk.length : at
+      if (want && held < MAX_LINE_BYTES) {
+        const piece = chunk.subarray(from, Math.min(to, from + MAX_LINE_BYTES - held))
+        parts.push(piece)
+        held += piece.length
+      }
+      started = true
+      if (at === -1) break
+      finish()
+      from = at + 1
     }
   }
-  buffer += decoder.decode()
-  if (buffer.length > 0) yield buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer
+  if (started) finish()
+  return { count: number - 1, foreign }
 }
 
 // ────────────────────────────────────────────────── Helpers
@@ -236,27 +241,29 @@ function statOrUndefined(path: string) {
 }
 
 /**
- * When the file isn't found, give the model three similar names.
+ * The error for a file that isn't there, with up to three similar names.
  *
- * Deliberately cheap: same directory, substring both ways, case-insensitive, at most 3.
- * No edit distance — the model's mistake is usually "misremembered the extension /
- * plural", and substring is enough for that.
+ * Deliberately cheap: same directory, substring both ways, case-insensitive. No edit
+ * distance: the usual mistake is a wrong extension or a plural.
  */
-function notFoundMessage(path: string): string {
-  const dir = dirname(path)
-  const base = basename(path).toLowerCase()
-  let suggestions: string[] = []
+export function missingFile(label: string, path: string): string {
+  const dir = dirname(path), base = basename(path)
+  // A screenshot of macOS has U+202F in front of its PM, which nobody can type, and names there may be decomposed
+  const plain = (name: string) => name.normalize("NFC").replace(/\s/g, " ").toLowerCase()
+  const stem = plain(base).replace(/\.[^.]+$/, "")
+  let similar: string[] = []
   try {
-    suggestions = readdirSync(dir)
+    similar = readdirSync(dir)
       .filter((item) => {
-        const lower = item.toLowerCase()
-        return lower.includes(base) || base.includes(lower)
+        const lower = plain(item), other = lower.replace(/\.[^.]+$/, "")
+        return other.length > 1 && stem.length > 1 && (lower.includes(stem) || stem.includes(other))
       })
-      .map((item) => join(dir, item))
       .slice(0, 3)
+      .map((item) => join(dir, item))
   } catch {
     // The directory itself doesn't exist; no suggestions to give
   }
-  if (suggestions.length === 0) return `File not found: ${path}`
-  return `File not found: ${path}\n\nDid you mean one of these?\n${suggestions.join("\n")}`
+  return similar.length > 0
+    ? `File not found: ${label}\nSimilar names here:\n${similar.join("\n")}`
+    : `File not found: ${label}\nLook for it with glob, for example **/${base}`
 }

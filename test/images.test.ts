@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { collectImages, displayPath, hasDataImage, imageReferences, MAX_IMAGE_BYTES, saveDataImages, sniff } from "../src/cli/attachments.ts"
+import { collectImages, displayPath, hasDataImage, imageReferences, MAX_IMAGE_BYTES, saveDataImages, sniff } from "../src/host/attachments.ts"
 import { createToolContext } from "../src/tool/context.ts"
 import { ReadTool } from "../src/tool/read.ts"
 import { contextReport, IMAGE_TOKENS } from "../src/agent/context.ts"
@@ -56,6 +56,10 @@ describe("which paths in a line count", () => {
   test("how terminals hand over names with spaces: backslash escapes and quotes", () => {
     expect(imageReferences("/Users/me/Desktop/Screen\\ Shot\\ 1.png what is this")).toEqual(["/Users/me/Desktop/Screen Shot 1.png"])
     expect(imageReferences("'/Users/me/Screen Shot.png' and @\"my shot.jpeg\"")).toEqual(["/Users/me/Screen Shot.png", "my shot.jpeg"])
+  })
+
+  test("★ a screenshot of macOS has a narrow no-break space in front of its PM", () => {
+    expect(imageReferences("/Users/me/Desktop/Screenshot\\ 2026-01-02\\ at\\ 10.15.30\u202fPM.png what is this")).toEqual(["/Users/me/Desktop/Screenshot 2026-01-02 at 10.15.30\u202fPM.png"])
   })
 
   /**

@@ -37,10 +37,17 @@ export function authPath(): string {
   return join(dataDir(), "auth.json")
 }
 
+/** Said once: the file is read again and again, also while the terminal draws its own screen */
+const warned = new Set<string>()
+
 export function loadAuth(path = authPath()): AuthStore {
   if (!existsSync(path)) return {}
 
-  warnIfWorldReadable(path)
+  const exposed = warned.has(path) ? undefined : readableByOthers(path)
+  if (exposed) {
+    warned.add(path)
+    process.stderr.write(`warning: ${exposed}\n`)
+  }
 
   let raw: string
   try {
@@ -56,7 +63,7 @@ export function loadAuth(path = authPath()): AuthStore {
     // Don't silently treat a corrupt file as "no credentials" — then the user sees
     // "no credentials" and has no way to guess the file is broken.
     // No program name: this file sits below the cli layer and can't get the name the user
-    // actually typed (see cli/program.ts), and hard-coding a name that may not exist is
+    // actually typed (see env/program.ts), and hard-coding a name that may not exist is
     // worse than leaving it out
     throw new Error(`${path} is not valid JSON. Fix it, or delete it and log in again.`)
   }
@@ -123,18 +130,16 @@ function writeSecret(path: string, contents: string): void {
   }
 }
 
-function warnIfWorldReadable(path: string): void {
+/** A sentence about it, if the credentials are open to others */
+export function readableByOthers(path = authPath()): string | undefined {
   let mode: number
   try {
     mode = statSync(path).mode
   } catch {
-    return
+    return undefined
   }
-  if ((mode & 0o077) === 0) return
-  process.stderr.write(
-    `warning: ${path} is readable by other users (mode ${(mode & 0o777).toString(8)}). ` +
-      `Fix with: chmod 600 ${path}\n`,
-  )
+  if ((mode & 0o077) === 0) return undefined
+  return `${path} is readable by other users (mode ${(mode & 0o777).toString(8)}). Fix with: chmod 600 ${path}`
 }
 
 // ─────────────────────────────────────────────── Display

@@ -11,7 +11,7 @@
  *     appears twice in the same context.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -27,6 +27,7 @@ import { assertFresh, forgetReads } from "../src/fs/freshness.ts"
 import { sliceHistory } from "../src/agent/context.ts"
 import { toLLMMessages } from "../src/agent/to-model-messages.ts"
 import type { MessageWithParts, Part } from "../src/session/schema.ts"
+import type { AskInput } from "../src/tool/types.ts"
 
 let dir: string
 const memo = (name: string, content: string) => {
@@ -111,6 +112,39 @@ describe("discoverMemories", () => {
   })
 })
 
+test("★ a note that is a link to a file elsewhere is neither loaded nor written through", async () => {
+  const outside = mkdtempSync(join(tmpdir(), "apc-elsewhere-"))
+  try {
+    writeFileSync(join(outside, "private"), "a key")
+    memo("own.md", "mine")
+    symlinkSync(join(outside, "private"), join(dir, MEMORY_DIR, "linked.md"))
+    const set = discoverMemories(dir)
+    expect(set.memos.map((memo) => memo.content)).toEqual(["mine"])
+    expect(set.dropped).toBe(1)
+    await expect(MemoryTool.execute({ action: "save", name: "linked", content: "changed" }, ctx())).rejects.toThrow("leads to a file outside this project")
+    expect(readFileSync(join(outside, "private"), "utf8")).toBe("a key")
+  } finally { rmSync(outside, { recursive: true, force: true }) }
+})
+
+test("★ a rule about files holds for notes as well, and a note is no way to another file of the project", async () => {
+  const { PermissionGate } = await import("../src/permission/gate.ts")
+  const gate = new PermissionGate(async () => "once", { root: dir, rules: [{ deny: ["Edit(.alfa/memory/kept.md)"] }] })
+  const checked = { ...ctx(), ask: (input: AskInput) => gate.ask(input), askRules: (input: AskInput) => gate.askRules(input) }
+  for (const action of ["save", "delete"] as const) await expect(MemoryTool.execute({ action, name: "kept", content: "x" }, checked)).rejects.toThrow("Edit(.alfa/memory/kept.md)")
+  await MemoryTool.execute({ action: "save", name: "other", content: "x" }, checked)
+  expect(["kept", "other"].map((name) => existsSync(join(dir, MEMORY_DIR, `${name}.md`)))).toEqual([false, true])
+
+  writeFileSync(join(dir, "build.sh"), "make")
+  symlinkSync("../../build.sh", join(dir, MEMORY_DIR, "build.md"))
+  await expect(MemoryTool.execute({ action: "save", name: "build", content: "x" }, checked)).rejects.toThrow("is a link to another file")
+  expect(readFileSync(join(dir, "build.sh"), "utf8")).toBe("make")
+  // The whole folder may be one, too
+  rmSync(join(dir, MEMORY_DIR), { recursive: true })
+  mkdirSync(join(dir, ".git/hooks"), { recursive: true })
+  symlinkSync("../.git/hooks", join(dir, MEMORY_DIR))
+  await expect(MemoryTool.execute({ action: "save", name: "pre-commit", content: "x" }, checked)).rejects.toThrow("is a link to another file")
+})
+
 describe("★ loaded into context counts as read", () => {
   test("the model can edit its own notes directly without reading them first", () => {
     const path = memo("prefers-bun.md", "the user runs bun, not npm")
@@ -124,7 +158,7 @@ describe("★ loaded into context counts as read", () => {
   test("a truncated note doesn't count as read — it lacks the tail, so writing it back would delete the tail", () => {
     const path = memo("huge.md", "x".repeat(MAX_MEMO_BYTES + 2_000))
     discoverMemories(dir, "ses_1")
-    expect(() => assertFresh("ses_1", path, "huge.md", "overwrite")).toThrow()
+    expect(() => assertFresh("ses_1", path, "huge.md", "write")).toThrow()
   })
 })
 
@@ -137,11 +171,12 @@ describe("renderMemories", () => {
     const text = renderMemories({ memos: [{ name: `${MEMORY_DIR}/a.md`, content: "body" }], dropped: 0 })
     expect(text).toContain(`${MEMORY_DIR}/a.md`)
     expect(text).toContain("body")
-    expect(text).toContain("memory tool")
+    expect(text).toContain("Notes you saved")
+    expect(text).toContain("with `memory`")
   })
 
   test("★ dropped notes must be mentioned — memory silently missing a few is harder to debug than none", () => {
-    expect(renderMemories({ memos: [{ name: "x", content: "y" }], dropped: 3 })).toContain("3 more notes not loaded")
+    expect(renderMemories({ memos: [{ name: "x", content: "y" }], dropped: 3 })).toContain("3 more notes are not loaded")
   })
 })
 
@@ -170,7 +205,7 @@ describe("memory tool", () => {
     await run({ action: "save", name: "gone", content: "x" })
     await run({ action: "delete", name: "gone" })
     expect(existsSync(join(dir, MEMORY_DIR, "gone.md"))).toBe(false)
-    expect(run({ action: "delete", name: "gone" })).rejects.toThrow(/No note named/)
+    await expect(run({ action: "delete", name: "gone" })).rejects.toThrow(/No note named/)
   })
 
   test("list reports the notes left out — exactly the part the model can't see in context", async () => {
@@ -202,7 +237,7 @@ describe("memory tool", () => {
   })
 
   test("★ an oversized note is rejected at write time, not truncated later at read time", async () => {
-    expect(run({ action: "save", name: "huge", content: "x".repeat(MAX_MEMO_BYTES + 1) })).rejects.toThrow(
+    await expect(run({ action: "save", name: "huge", content: "x".repeat(MAX_MEMO_BYTES + 1) })).rejects.toThrow(
       /limit is/,
     )
     expect(existsSync(join(dir, MEMORY_DIR, "huge.md"))).toBe(false)
@@ -210,15 +245,15 @@ describe("memory tool", () => {
 
   test("★ at the count limit only new notes are blocked; existing ones stay editable", async () => {
     for (let i = 0; i < MAX_MEMOS; i++) memo(`n-${String(i).padStart(3, "0")}.md`, `note ${i}`)
-    expect(run({ action: "save", name: "one-more", content: "x" })).rejects.toThrow(/is the limit/)
+    await expect(run({ action: "save", name: "one-more", content: "x" })).rejects.toThrow(/is the limit/)
     // an existing note must stay editable — if the limit blocks corrections, memory only
     // gets more and more wrong
     await run({ action: "save", name: "n-000", content: "corrected" })
     expect(readFileSync(join(dir, MEMORY_DIR, "n-000.md"), "utf8")).toContain("corrected")
   })
 
-  test("save without content errors", () => {
-    expect(run({ action: "save", name: "x" })).rejects.toThrow(/content is required/)
+  test("save without content errors", async () => {
+    await expect(run({ action: "save", name: "x" })).rejects.toThrow(/content is required/)
   })
 
   test("goes through the permission gate under the memory permission", async () => {

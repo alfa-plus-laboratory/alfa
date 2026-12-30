@@ -9,7 +9,8 @@
  * that one is the boundary src/agent sees.
  */
 import type { LanguageModel } from "ai"
-import type { ModelInfo, ModelRef, ReasoningEffort } from "./types.ts"
+import type { ModelLimit } from "../config/config.ts"
+import type { LLMRequest, ModelInfo, ModelProfile, ModelRef, ReasoningEffort, Sampling } from "./types.ts"
 import { NoCredentialsError, UnknownModelError } from "./types.ts"
 
 /**
@@ -20,17 +21,18 @@ import { NoCredentialsError, UnknownModelError } from "./types.ts"
  *   "signed" — replay only the signed ones. The Anthropic way: an unsigned thinking block
  *              is something it simply can't accept (the SDK drops the whole block and
  *              emits a warning).
+ *   "encrypted" — the same for Responses, where the encrypted item takes the signature's
+ *              place. The summary alone can't be sent back.
  *   "text"   — replay the plain text verbatim. OpenAI Chat Completions-compatible
  *              endpoints serialize it as `reasoning_content` (see the assistant branch
  *              in @ai-sdk/openai-compatible).
- *   "none"   — replay nothing. For Responses (can't be replayed without item metadata),
- *              and for the compatible endpoints that 400 outright on `reasoning_content`.
+ *   "none"   — replay nothing. For the compatible endpoints that 400 outright on
+ *              `reasoning_content`.
  *
- * ⚠ Whichever level, **only thinking from the current tool loop** ever reaches here —
- *   anything older is already cut off at the agent layer (see loopStartIndex in
- *   agent/to-model-messages.ts).
+ * ⚠ How far back thinking goes is decided before it gets here: only that of the current tool
+ *   loop, or all of it (see ModelInfo.keepReasoning and agent/to-model-messages.ts).
  */
-export type ReasoningReplay = "signed" | "text" | "none"
+export type ReasoningReplay = "signed" | "encrypted" | "text" | "none"
 
 export interface ResolvedModel {
   model: LanguageModel
@@ -62,6 +64,8 @@ export interface ResolvedModel {
    * gains nothing, and the user can't change a template the model's authors wrote.
    */
   singleSystem?: boolean
+  /** The server may turn tool schemas into a grammar, so they get the plain form. See mcp/schema.ts */
+  plainSchemas?: boolean
   /**
    * providerOptions passed to streamText (thinking budget, cache control, etc.).
    * Values must be JSON-serializable — the SDK puts them straight into the request body,
@@ -70,6 +74,12 @@ export interface ResolvedModel {
   providerOptions?: Record<string, Record<string, any>>
   /** Some models (reasoning models) reject temperature; undefined means don't send it */
   temperature?: number
+  /** How the server wants tool calls numbered. See callIDs in to-model-messages.ts */
+  callIDs?: "kimi" | "short"
+  /** Its reports on reading the prompt only exist in the raw stream */
+  rawChunks?: boolean
+  /** Where what the server says about this model is kept (llm/probe.ts); absent = nowhere */
+  baseURL?: string
 }
 
 /**
@@ -80,13 +90,19 @@ export interface ResolvedModel {
 export interface ResolveOptions {
   thinking?: boolean
   effort?: ReasoningEffort
+  sampling?: Sampling
+  jsonSchema?: LLMRequest["jsonSchema"]
+  /** What this one request may write. Default: what the window allows */
+  maxOutput?: number
+  /** The tools are declared, but none may be called */
+  noToolCalls?: boolean
 }
 
 export interface Provider {
   id: string
   /** Human-readable name, used in error messages */
   label: string
-  /** Returns a hint text when credentials are missing; undefined when usable */
+  /** The variable that could hold its key, when it has none; undefined when usable */
   missingCredentials(): string | undefined
   resolve(modelID: string, options: ResolveOptions): ResolvedModel
   /**
@@ -99,10 +115,22 @@ export interface Provider {
    * look selectable (see ProviderConfig.models in config.ts).
    */
   models?(): string[]
+  /** Ask the server what it runs with, for the next resolve(). Never throws; does nothing for a hosted one */
+  probe?(modelID: string, signal?: AbortSignal): Promise<void>
 }
 
 export class LLMRegistry {
   private providers = new Map<string, Provider>()
+
+  /** This registry, with every model described as `view` sees it, e.g. with less room */
+  seenAs(view: (info: ModelInfo) => ModelInfo): LLMRegistry {
+    const seen = Object.create(this) as LLMRegistry
+    seen.resolve = (spec, options) => {
+      const resolved = this.resolve(spec, options)
+      return { ...resolved, info: view(resolved.info) }
+    }
+    return seen
+  }
 
   register(provider: Provider): this {
     this.providers.set(provider.id, provider)
@@ -132,14 +160,27 @@ export class LLMRegistry {
 
   /** Parses a spec string like "anthropic/claude-opus-5". */
   resolve(spec: string, options: ResolveOptions = {}): ResolvedModel {
+    const provider = this.providers.get(spec.slice(0, Math.max(0, spec.indexOf("/"))))
+    if (!provider) throw new UnknownModelError(spec, this.ids().filter((id) => !this.providers.get(id)!.missingCredentials()))
     const ref = parseModelRef(spec)
-    const provider = this.providers.get(ref.providerID)
-    if (!provider) throw new UnknownModelError(spec, this.ids())
 
     const missing = provider.missingCredentials()
     if (missing) throw new NoCredentialsError(provider.id, missing)
 
     return provider.resolve(ref.modelID, options)
+  }
+
+  /**
+   * Ask the server behind `spec` for its window and abilities, then resolve. Worth repeating
+   * whenever the server may have been started anew: at the start, when switching to a model,
+   * after an overflow. Throws what resolve() throws.
+   */
+  async probe(spec: string, signal?: AbortSignal): Promise<ModelInfo> {
+    const { info } = this.resolve(spec)
+    const provider = this.providers.get(info.ref.providerID)
+    if (!provider?.probe) return info
+    await provider.probe(info.ref.modelID, signal)
+    return this.resolve(spec).info
   }
 }
 
@@ -198,6 +239,37 @@ export function parseModelRef(spec: string): ModelRef {
   return { providerID: spec.slice(0, index), modelID: spec.slice(index + 1) }
 }
 
-export function formatModelRef(ref: ModelRef): string {
-  return `${ref.providerID}/${ref.modelID}`
+/**
+ * The window to plan with: what the configuration says, then what the server says, then the
+ * provider's own table, then a guess.
+ *
+ * ★ A smaller number from the server wins over the configuration. It is what the server will
+ *   refuse at, and whoever wrote the larger one down meant the model, not this server.
+ */
+export function decideLimit(from: {
+  configured?: ModelLimit
+  reported?: number
+  table?: { context: number; output: number }
+  fallback: { context: number; output: number }
+}): Pick<ModelInfo, "limit" | "limitSource" | "declaredContext"> {
+  const { configured, reported, table, fallback } = from
+  const wanted = configured?.context
+  const tooMuch = wanted !== undefined && reported !== undefined && reported < wanted
+  const context = (tooMuch ? reported : wanted) ?? reported ?? table?.context ?? fallback.context
+  return {
+    limit: { context, output: Math.min(configured?.output ?? table?.output ?? fallback.output, context) },
+    limitSource: tooMuch ? "server" : wanted !== undefined ? "config" : reported !== undefined ? "server" : table ? "model" : "default",
+    ...(tooMuch ? { declaredContext: wanted } : {}),
+  }
+}
+
+/** Behind a gateway the name has the maker in front: `anthropic/claude-…`, `eu.anthropic.claude-…` */
+export const CLAUDE_NAME = /(^|[/.])claude-/i
+
+/** Up to here a window has no room for the long prompt and the full set of tools */
+const COMPACT_UP_TO = 65_536
+
+export function chooseProfile(configured: "auto" | ModelProfile | undefined, model: { local: boolean; context: number }): ModelProfile {
+  if (configured === "full" || configured === "compact") return configured
+  return model.local || model.context <= COMPACT_UP_TO ? "compact" : "full"
 }

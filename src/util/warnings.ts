@@ -13,43 +13,25 @@
  * It happened once in a real run: while agentflow was running, a
  * TimeoutOverflowWarning plus its stack got smeared across the middle of the screen,
  * and the whole lower frame went askew (that warning has since been fixed at the source,
- * see MAX_TIMEOUT_MS in tool/bash.ts — but the next warning will always come from
+ * see MAX_TIMEOUT in tool/bash.ts — but the next warning will always come from
  * somewhere else, so this channel itself has to be plugged too).
  *
- * ── Why "attach a listener" rather than taking over stderr ──
- * Tried on Bun: patching `process.stderr.write` doesn't catch these warnings, **not
- * even console.error does** — they are written straight to fd 2 at the native layer.
- * But as long as any listener is attached to the `warning` event, Bun stops printing
- * them itself (the default printing isn't a JS listener, so it can't be removed with
- * Node's old removeAllListeners trick either). In other words: **it can't be caught,
- * only kept from being produced**, and attaching a listener does both at once — the
- * printing is gone, and the content is still available.
+ * ── Two halves, and this file is only one of them ──
+ * Bun prints warnings to fd 2 from native code, so patching `process.stderr.write`,
+ * `console.error` or `process.emitWarning` doesn't catch them. Up to 1.3 a listener on the
+ * `warning` event also stopped the printing; since 1.4 Bun does both.
  *
- * llm/stream.ts takes the same approach for AI SDK warnings (reroute them before
- * they're emitted). Together, those two are the **only two** places in this process
- * that decide "where warnings go".
+ *   - `--no-warnings` stops the printing and still delivers the event. It has to be there
+ *     when the process starts: script/build.ts bakes it into the binary, and bin/alfa and
+ *     the package.json scripts pass it when running from source.
+ *   - The listener below keeps the content, in the log file.
  *
- * ⚠ **The "with a listener attached Bun stops printing" above no longer holds on bun
- *   1.4.0.** 1.4.0 does both: the listener still receives it, and it still prints to
- *   fd 2 as well. So on 1.4.0 this file only keeps "the content is available"; the
- *   anti-tearing half is gone.
+ * test/warnings.test.ts runs a child with exactly the arguments the binary gets, so a Bun
+ * upgrade that changes either half turns red there.
  *
- *   Three things were tried, and only the third works:
- *     - overriding `process.emitWarning` — doesn't catch it, it writes fd 2 natively
- *     - setting `process.env.NODE_NO_WARNINGS = "1"` in-process — too late, it was
- *       already read at startup
- *     - having `NODE_NO_WARNINGS=1` set **before the process starts** — printing gone,
- *       the listener still receives it
- *   And the third has nowhere to land for a single-file binary built with `--compile`:
- *   there's no outer shell to set the variable, short of re-exec'ing ourselves (which
- *   scrambles stdio and the TTY along with it — not worth it).
- *
- *   So the current approach is **don't upgrade bun**: `bun-version` in CI is already
- *   pinned to 1.3.14 (see the ★ passage in .github/workflows/release.yml — that line
- *   decides which runtime is embedded in the shipped binary, not just what builds it).
- *   The two tests in test/warnings.test.ts are the sentinels for this: the day someone
- *   wants to upgrade bun, they'll go red first, and the reason they're red is written
- *   right here.
+ * llm/stream.ts does the same for AI SDK warnings (reroutes them before they're emitted).
+ * Together, those two are the **only two** places in this process that decide "where
+ * warnings go".
  */
 import { logger } from "./log.ts"
 

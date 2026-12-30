@@ -55,6 +55,8 @@ export const TextPartSchema = z.object({
    * doesn't render it.
    */
   synthetic: z.boolean().optional(),
+  /** The report of a subagent in it, for whoever shows it as one. The rest is for the model */
+  report: z.object({ job: z.string(), text: z.string() }).optional(),
   // Optional JSON fields keep old sessions readable without inventing a final phase.
   responses: z.object({
     itemId: z.string().optional(),
@@ -68,10 +70,15 @@ export const ReasoningPartSchema = z.object({
   type: z.literal("reasoning"),
   text: z.string(),
   /**
-   * Anthropic's thinking signature. Must be sent back verbatim when replaying history,
-   * or you get a 400. Drop it when switching models — other providers don't accept it.
+   * What makes the provider take this thinking back: Anthropic's signature, or the encrypted
+   * reasoning of a Responses model. Must be sent back verbatim when replaying history, or you
+   * get a 400. Drop it when switching models: other providers don't accept it.
    */
   signature: z.string().optional(),
+  /** The signature is the content of a `redacted_thinking` block, which has no text */
+  redacted: z.literal(true).optional(),
+  /** Taken out of the context to make room; it stays in the store. See ToolPart.cleared */
+  cleared: z.object({ at: z.number() }).optional(),
   time: z.object({ start: z.number(), end: z.number().optional() }).optional(),
 })
 
@@ -108,7 +115,18 @@ export const ToolPartSchema = z.object({
   /** The provider's toolCallId; used to pair up tool_result when replaying. */
   callID: z.string(),
   tool: z.string(),
+  /**
+   * The tool the model really named, when `tool` was run through it (tool/more_tools.ts).
+   * Everybody who shows or judges the call sees `tool`; only the replay needs this.
+   */
+  via: z.string().optional(),
   state: ToolStateSchema,
+  /**
+   * The result no longer goes to the model, or not whole: `text` goes in its place. Written
+   * once and stored, so every later request, and the one after a restart, sends the same.
+   * What the tool returned stays in `state`: recall, a replay and the next summary read that.
+   */
+  cleared: z.object({ at: z.number(), text: z.string() }).optional(),
 })
 
 export const StepStartPartSchema = z.object({
@@ -176,6 +194,13 @@ export const CompactPartSchema = z.object({
    * is the only answer. It takes part in no computation.
    */
   tokensBefore: z.number().default(0),
+  /**
+   * The whole message as the model reads it: the summary and what is pinned around it (the
+   * user's own words, the plan, what to do next). Absent on points written before it was.
+   */
+  rendered: z.string().optional(),
+  /** The plan at that moment. The todo call that set it is usually folded with the rest */
+  todos: z.array(z.unknown()).optional(),
 })
 
 /**
@@ -231,6 +256,11 @@ export const UserMessageSchema = z.object({
   sessionID: z.string(),
   role: z.literal("user"),
   timeCreated: z.number(),
+  /**
+   * The id a host program gave this message. Kept next to ours, never instead of it:
+   * order within one millisecond depends on our ids growing.
+   */
+  clientID: z.string().optional(),
 })
 
 export const AssistantMessageSchema = z.object({
@@ -249,7 +279,8 @@ export const AssistantMessageSchema = z.object({
   modelID: z.string(),
   /** 'stop' | 'tool-calls' | 'length' | 'content-filter' | 'error' | 'other' */
   finish: z.string().optional(),
-  error: z.object({ name: z.string(), message: z.string() }).optional(),
+  /** `kind` is an LLMErrorKind, where the failure was that of a request */
+  error: z.object({ name: z.string(), message: z.string(), kind: z.string().optional() }).optional(),
   cost: z.number().default(0),
   tokens: TokensSchema.optional(),
   timeCreated: z.number(),

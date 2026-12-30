@@ -8,6 +8,7 @@
  * and they are exactly why the whole bash tool broke on Windows last time.
  */
 import { describe, expect, test } from "bun:test"
+import { join } from "node:path"
 import { resolveShell } from "../src/env/shell.ts"
 
 /**
@@ -44,6 +45,14 @@ describe("POSIX", () => {
     expect(shell.detached).toBe(true)
   })
 
+  test("★ one that reads commands differently isn't used: the gate reads them as bash does", () => {
+    const resolve = (SHELL: string, bash = true) => resolveShell({ platform: "linux", env: { SHELL }, exists: () => bash }).file
+    for (const shell of ["/usr/bin/fish", "/usr/bin/nu", "/bin/tcsh", "/usr/sbin/nologin", "/bin/dash"]) expect(resolve(shell)).toBe("/bin/bash")
+    expect(resolve("/usr/bin/fish", false)).toBe("/bin/sh")
+    expect(resolve("/bin/ash", false)).toBe("/bin/ash")
+    for (const shell of ["/usr/local/bin/zsh", "/opt/bin/bash"]) expect(resolve(shell)).toBe(shell)
+  })
+
   test("no $SHELL means /bin/bash", () => {
     expect(resolveShell({ platform: "linux", env: {} }).file).toBe("/bin/bash")
   })
@@ -51,6 +60,13 @@ describe("POSIX", () => {
   test("the command is wrapped as a single -c argument", () => {
     expect(resolveShell({ platform: "linux", env: {} }).argsFor("ls -la | wc -l")).toEqual(["-c", "ls -la | wc -l"])
   })
+})
+
+test.skipIf(process.platform === "win32")("★ the model is told what zsh reads differently, because the tool is called bash", () => {
+  const told = (SHELL: string) => Bun.spawnSync([process.execPath, "-e", `const { BashTool } = await import(${JSON.stringify(join(import.meta.dir, "../src/tool/bash.ts"))}); console.log(BashTool.description(), BashTool.compact.description())`], { env: { ...process.env, SHELL } }).stdout.toString()
+  expect(told("/bin/zsh").match(/This is zsh/g)).toHaveLength(2)
+  expect(told("/opt/bin/bash")).not.toMatch(/zsh|3\.2/)
+  if (process.platform === "darwin") expect(told("/usr/local/bin/fish")).toContain("This bash is 3.2")
 })
 
 describe("Windows", () => {
@@ -85,6 +101,16 @@ describe("Windows", () => {
     const shell = win({ path: { bash: "C:\\msys64\\usr\\bin\\bash.exe" } })
     expect(shell.file).toBe("C:\\msys64\\usr\\bin\\bash.exe")
     expect(shell.posix).toBe(true)
+  })
+
+  test("★ Git in another place is found by the git.exe on PATH, and a bash behind the WSL launcher too", () => {
+    for (const git of ["D:\\Git\\cmd\\git.exe", "D:\\Git\\mingw64\\bin\\git.exe"]) {
+      expect(win({ files: ["D:\\Git\\bin\\bash.exe"], path: { git, bash: "C:\\Windows\\System32\\bash.exe", powershell: "powershell.exe" } }).file).toBe("D:\\Git\\bin\\bash.exe")
+    }
+    const apps = "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps", env = { ...WINDOWS_ENV, Path: `C:\\Windows\\System32;${apps};E:\\msys64\\usr\\bin\\` }
+    const files = ["C:\\Windows\\System32\\bash.exe", `${apps}\\bash.exe`], path = { bash: files[0]!, powershell: "powershell.exe" }
+    expect(win({ env, files: [...files, "E:\\msys64\\usr\\bin\\bash.exe"], path }).file).toBe("E:\\msys64\\usr\\bin\\bash.exe")
+    expect(win({ env, files, path }).label).toBe("powershell")
   })
 
   test("with no POSIX shell, falls back: pwsh → powershell → cmd", () => {

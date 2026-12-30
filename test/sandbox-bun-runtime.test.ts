@@ -16,7 +16,7 @@ import { buildChildEnv } from "../src/env/whitelist.ts"
 
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
 
-test.skipIf(sandboxBackend() !== "seatbelt")("Bun tests initialize with system timezone reads while external and credential data remain isolated", () => {
+test.skipIf(sandboxBackend(tmpdir()) !== "seatbelt")("Bun tests initialize with system timezone reads while external and credential data remain isolated", () => {
   const dir = mkdtempSync(join(tmpdir(), "alfa-bun-runtime-")), root = join(dir, "repo"), outside = join(dir, "outside")
   mkdirSync(root); mkdirSync(join(root, ".ssh"))
   const secret = join(root, ".ssh", "key"), envFile = join(root, ".env")
@@ -38,11 +38,12 @@ test("synthetic protected fixtures stay unreadable and unwritable", () => {
   access.sandboxEnabled = true
   try {
     const shell = sandboxShell(resolveShell(), access)
-    const result = spawnSync(shell.file, shell.argsFor(`${quote(process.execPath)} test runtime.test.ts`), {
+    // Without --no-env-file Bun opens .env itself and gives up at "Operation not permitted"
+    const result = spawnSync(shell.file, shell.argsFor(`${quote(process.execPath)} --no-env-file test runtime.test.ts`), {
       cwd: root, env: { ...buildChildEnv(process.env).env, ...shell.env }, encoding: "utf8", timeout: 10_000,
     })
-    expect({ status: result.status, signal: result.signal, error: result.error?.message }).toEqual({ status: 0, signal: null, error: undefined })
-    expect(result.stderr).toContain("2 pass")
+    // With what it wrote: a bare exit code from a machine nobody can log in to says nothing
+    expect({ status: result.status, signal: result.signal, error: result.error?.message, output: result.stdout + result.stderr }).toEqual({ status: 0, signal: null, error: undefined, output: expect.stringContaining("2 pass") })
     expect(readFileSync(outside, "utf8")).toBe("synthetic outside")
     expect(readFileSync(secret, "utf8")).toBe("synthetic key")
     expect(readFileSync(envFile, "utf8")).toBe("synthetic environment")

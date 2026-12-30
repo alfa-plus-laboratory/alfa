@@ -16,16 +16,20 @@
  * So pending / running / error all get turned into error results here. Better to tell the
  * model "this tool didn't run" than let it vanish.
  */
-import type { LLMContent, LLMMessage, LLMToolResult, ModelRef } from "../llm/types.ts"
+import type { LLMContent, LLMMessage, LLMToolResult, ModelInfo, ModelRef } from "../llm/types.ts"
+import { note } from "../prompt/note.ts"
 import type { MessageWithParts, Part, ToolPart } from "../session/schema.ts"
 
 export interface ConvertOptions {
   /** The model for this request. Decides whether reasoning signatures and Responses item metadata can still be sent. */
   model?: ModelRef
+  /** See ModelInfo */
+  keepReasoning?: ModelInfo["keepReasoning"]
+  thinkingBound?: ModelInfo["thinkingBound"]
 }
 
-const INTERRUPTED = "Tool execution was interrupted by the user before it completed."
-const NEVER_RAN = "Tool call was never executed."
+export const INTERRUPTED = "The user interrupted this call. Part of its work may be done: check before you rely on it or run it again."
+export const NEVER_RAN = "This call did not run. Nothing changed."
 
 /**
  * The index from which messages are actually sent to the model.
@@ -35,19 +39,16 @@ const NEVER_RAN = "Tool call was never executed."
  * point: in a session compacted twice, only the latest summary holds; the summary before
  * it was long since wrapped into the new one.
  *
- * Only `/compact` uses this (runCompaction in cli/main.ts: "has enough piled up since the
- * last point to be worth folding"). What the model receives, the context gauge
- * (agent/context.ts) and the next compaction all go through liveHistory below instead.
- *
- * ⚠ liveHistory finds the compaction point by the same rule — the last message with a
- *   compact part. Change one and not the other, and `/compact` counts from a different
- *   point than the one the model's history actually starts at.
+ * What the model receives, the context gauge (agent/context.ts) and the next compaction all
+ * go through liveHistory below; it finds the point with this.
  */
-export function compactionIndex(history: MessageWithParts[]): number {
-  for (let i = history.length - 1; i >= 0; i--) {
-    if (history[i]!.parts.some((part) => part.type === "compact")) return i
-  }
-  return 0
+export function compactionIndex(history: readonly MessageWithParts[]): number {
+  return Math.max(0, compactionPoint(history))
+}
+
+/** The same, and -1 when nothing was ever folded */
+export function compactionPoint(history: readonly MessageWithParts[]): number {
+  return history.findLastIndex((entry) => entry.parts.some((part) => part.type === "compact"))
 }
 
 export interface LiveHistory {
@@ -79,13 +80,7 @@ export interface LiveHistory {
  * reads and what the model sees diverge, things already folded get folded a second time.
  */
 export function liveHistory(history: MessageWithParts[]): LiveHistory {
-  let at = -1
-  for (let i = history.length - 1; i >= 0; i--) {
-    if (history[i]!.parts.some((part) => part.type === "compact")) {
-      at = i
-      break
-    }
-  }
+  const at = compactionPoint(history)
   if (at < 0) return { messages: history, folded: 0 }
 
   const mark = history[at]!.parts.find((part) => part.type === "compact")
@@ -122,31 +117,43 @@ export function liveHistory(history: MessageWithParts[]): LiveHistory {
 }
 
 /**
- * Where the current tool loop starts — i.e. the position of the **last user message**.
+ * Where the current tool loop starts: the index of the message that opened it. Thinking in
+ * front of it isn't sent any more, unless the model is one that keeps all of it.
  *
- * ── Why the line is drawn exactly here ──
- * Within one tool loop, thinking blocks **must be sent back verbatim**: before every
- * tool_use decision the model thinks for a bit, and without that its next step only sees
- * which tools it called and what came back, not why it decided that at the time. Anthropic
- * is stricter still — an assistant message carrying tool_use without its signed thinking
- * block is a straight 400.
+ * Within one tool loop thinking **must** go back verbatim: before every call the model
+ * thinks for a bit, and without that its next step only sees which tools it called, not why.
+ * Anthropic answers 400 to a tool_use whose signed thinking is missing.
  *
- * Once the loop is over and a new user message comes in, the earlier thinking can safely
- * be dropped: Anthropic strips it on its own anyway (thinking tokens are billed once, as
- * output, at generation time, not re-billed as input every turn the way conversation and
- * tool results are), and OpenAI-compatible endpoints don't accept it at all. Either way
- * "keeping it is useless", and keeping it costs us on our own context budget.
- *
- * ── A synthetic user message counts as a line too ──
- * The reminder pushed back in by the pre-finish check (see loop.ts) is sent as user. The
- * model thinks afresh after it, so cutting there is right — the thinking before it is
- * no longer needed either.
+ * ★ A user message in the middle of the work doesn't open a new loop: a subagent's report, a
+ *   changed setting, a line typed while tools run. Counted as a start, each of them took the
+ *   thinking out of the messages before it, so the whole turn had to be read again by the
+ *   server, and Anthropic got a tool loop with its thinking gone. It opens one only where
+ *   the last reply had ended: nothing before, no tool call in it, or stopped.
  */
 export function loopStartIndex(live: MessageWithParts[]): number {
   for (let i = live.length - 1; i >= 0; i--) {
-    if (live[i]!.info.role === "user") return i
+    if (live[i]!.info.role !== "user") continue
+    let before = i - 1
+    while (before >= 0 && live[before]!.info.role === "user") before--
+    if (before < 0 || endedLoop(live[before]!)) return i
   }
   return 0
+}
+
+function endedLoop({ info, parts }: MessageWithParts): boolean {
+  if (info.role === "assistant" && (info.finish === "interrupted" || info.finish === "error")) return true
+  return !parts.some((part) => part.type === "tool" && part.state.status !== "pending")
+}
+
+/**
+ * When something the model had was last taken away: folded, cleared or cut. What a reply from
+ * before that reported about its prompt, or thought behind it, doesn't fit this history any
+ * more. 0 = never.
+ */
+export function changedAt(live: readonly MessageWithParts[]): number {
+  return live.reduce((latest, entry) => entry.parts.reduce((time, part) =>
+    part.type === "compact" ? Math.max(time, part.timeCreated)
+    : (part.type === "tool" || part.type === "reasoning") && part.cleared ? Math.max(time, part.cleared.at) : time, latest), 0)
 }
 
 export function toLLMMessages(history: MessageWithParts[], options: ConvertOptions = {}): LLMMessage[] {
@@ -154,6 +161,9 @@ export function toLLMMessages(history: MessageWithParts[], options: ConvertOptio
 
   const live = liveHistory(history).messages
   const loopStart = loopStartIndex(live)
+  // ★ All of the thinking in front of the change, never a part of it: the oldest blocks may be
+  //   missing, one from the middle may not
+  const stale = options.thinkingBound ? changedAt(live) : 0
 
   for (const [index, entry] of live.entries()) {
     if (entry.info.role === "user") {
@@ -172,11 +182,14 @@ export function toLLMMessages(history: MessageWithParts[], options: ConvertOptio
       !options.model ||
       (options.model.providerID === entry.info.providerID && options.model.modelID === entry.info.modelID)
 
-    // Only keep thinking from the current loop. See the note above loopStartIndex
-    const content = assistantContent(entry.parts, sameModel && index > loopStart, !!options.model && sameModel)
-    if (content.length === 0) {
+    // See the note above loopStartIndex
+    const thinking = sameModel && (options.keepReasoning === "all" || index > loopStart) && entry.info.timeCreated > stale
+    const content = assistantContent(entry.parts, thinking, !!options.model && sameModel)
+    if (content.every((part) => part.type === "reasoning")) {
       // Some providers 400 on an empty assistant message. Skip the whole thing —
       // its tool results must be skipped too, or they're orphan tool_results (also a 400).
+      // Thinking alone, from a reply that broke off or came to nothing, is no better:
+      // Claude refuses a message that ends with it, and elsewhere it leaves an empty text.
       continue
     }
 
@@ -206,32 +219,27 @@ function userContent(parts: Part[]): LLMContent[] {
       // The compaction point is itself the start of this history. It appears as user
       // because the first message of the new history must be user — and this text really
       // is "background briefing", not something the model itself said
-      content.push({ type: "text", text: compactionText(part.text) })
+      content.push({ type: "text", text: part.rendered ?? summaryNote(part.text) })
     }
   }
   return content
 }
 
 /**
- * Wrap the summary. **It must make three things clear**: the original messages before
- * this are gone, this is a summary and not the user's instructions, and if detail is
- * missing, go re-read it yourself.
+ * The summary as the model reads it: marked as a model's work, so that a gap in it isn't
+ * taken for a fact, and with whatever else has to survive the fold inside the same note.
  *
- * Without the last one, the model treats a coarse-grained summary as complete fact and
- * carries on — which shows up as it editing files from memory after a compaction.
+ * ⚠ Written into the store with the compaction point (CompactPart.rendered). Only points
+ *   from before that are built from the bare summary each time.
  */
-function compactionText(summary: string): string {
-  return [
-    "This session was compacted to free up context. Everything before this point has been replaced by the",
-    "handoff summary below — the original messages are no longer available to you.",
-    "",
+export function summaryNote(summary: string, extras: readonly string[] = []): string {
+  return note([
+    "The older part of this conversation was replaced by this summary to save space. A model wrote it, so it can miss things or be wrong about details.",
     "<session-summary>",
     summary,
     "</session-summary>",
-    "",
-    "Continue from here. The summary is a summary: whenever you need detail it does not cover — exact file",
-    "contents, command output, line numbers — read the files or run the commands again rather than recalling them.",
-  ].join("\n")
+    ...extras.filter((text) => text.length > 0),
+  ].join("\n"))
 }
 
 /**
@@ -252,12 +260,13 @@ function assistantContent(parts: Part[], keepReasoning: boolean, keepResponses: 
         })
         break
       case "reasoning":
-        if (!keepReasoning) break
-        if (part.text.length === 0) break
+        // No text and a signature is how current Claude and GPT models hand it over
+        if (!keepReasoning || part.cleared || (part.text.length === 0 && !part.signature)) break
         content.push({
           type: "reasoning",
           text: part.text,
           ...(part.signature ? { signature: part.signature } : {}),
+          ...(part.redacted ? { redacted: true } : {}),
         })
         break
       case "tool":
@@ -266,7 +275,11 @@ function assistantContent(parts: Part[], keepReasoning: boolean, keepResponses: 
         // provider. Call and result must be dropped **together**; the tools filter above is
         // kept in sync with this.
         if (part.state.status === "pending") break
-        content.push({ type: "tool-call", callID: part.callID, tool: part.tool, input: part.state.input })
+        content.push({
+          type: "tool-call", callID: part.callID,
+          // As the model wrote it: the name in `tool` isn't declared in this request
+          ...(part.via ? { tool: part.via, input: { name: part.tool, arguments: part.state.input } } : { tool: part.tool, input: part.state.input }),
+        })
         break
       default:
         // step-start / step-finish / file don't go into the model's context
@@ -277,12 +290,12 @@ function assistantContent(parts: Part[], keepReasoning: boolean, keepResponses: 
 }
 
 function toolResult(part: ToolPart): LLMToolResult {
-  const base = { callID: part.callID, tool: part.tool }
+  const base = { callID: part.callID, tool: part.via ?? part.tool }
   switch (part.state.status) {
     case "completed":
-      return { ...base, output: part.state.output }
+      return { ...base, output: part.cleared?.text ?? part.state.output }
     case "error":
-      return { ...base, output: part.state.error, isError: true }
+      return { ...base, output: part.cleared?.text ?? part.state.error, isError: true }
     case "running":
       return { ...base, output: INTERRUPTED, isError: true }
     case "pending":

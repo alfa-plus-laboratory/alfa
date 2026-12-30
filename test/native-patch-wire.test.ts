@@ -79,7 +79,7 @@ for (const fails of [false, true]) test(`native patch ${fails ? "failure" : "suc
     for await (const _ of request(toLLMMessages(history, { model: { ...model, modelID: "generic-fixture" } }), "generic-fixture").events) {}
     expect(bodies[2].tools[0].type).toBe("function")
     expect(bodies[2].input.find((entry: any) => entry.type === "function_call").call_id).toBe("call_patch_fixture")
-    expect(bodies[2].input.find((entry: any) => entry.type === "function_call_output").output).toBe(output)
+    expect(bodies[2].input.find((entry: any) => entry.type === "function_call_output").output).toBe(fails ? JSON.stringify({ error: output }) : output)
     expect(bodies[2].input.some((entry: any) => entry.type?.startsWith("apply_patch"))).toBe(false)
   } finally { store.close(); await server.stop(true); rmSync(dir, { recursive: true, force: true }) }
 }, 15_000)

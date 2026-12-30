@@ -19,7 +19,10 @@
  * 3. **With forbidAlways, the always option isn't shown.** Not shown-then-refused — when
  *    the sentence splitter is unsure, the user shouldn't even be given the idea of "don't
  *    ask again". SSH can separately allowSession; showing s doesn't mean opening up the
- *    persistent a. Key handling must use the same test as the options line.
+ *    persistent a. What is shown and what the keys do both come from `lasting`.
+ *
+ * 4. **A lasting answer names every rule it stores**, uncut. `cd x && rm -r old` once showed
+ *    "always (cd *)" and stored `rm *` with it. More rules than one reads: none is offered.
  *
  * Approval authorizes the operation, not its filesystem reach. Both card views keep
  * this distinction visible; otherwise an approved command's OS denial looks like a
@@ -29,12 +32,13 @@ import { PermissionDeniedError, type AskDecision } from "../tool/types.ts"
 import type { PromptRequest } from "../permission/gate.ts"
 import type { Keyboard } from "./keyboard.ts"
 import type { Key } from "./keys.ts"
+import { ask } from "./ask.ts"
 import { Editor, renderBox } from "./editor.ts"
 import type { LiveCursor } from "./live.ts"
 import { terminalText } from "./terminal-text.ts"
+import { approvalReason, findings, operationName } from "./reasons.ts"
 import { t, uiText } from "../i18n/index.ts"
-import { joinToWidth, wrapToWidth } from "./width.ts"
-import { truncate } from "./render.ts"
+import { joinToWidth, wrapHanging, wrapToWidth } from "./width.ts"
 import { theme } from "./theme.ts"
 
 /**
@@ -75,12 +79,13 @@ export interface ConfirmDeps {
 }
 
 function approvalUnavailable(request: Pick<PromptRequest, "permission" | "patterns">): PermissionDeniedError {
-  return new PermissionDeniedError(request.permission, request.patterns[0] ?? "", `Approval unavailable for ${request.permission}: no interactive input is available in this run. The operation was not executed. This is not a user rejection. Do not retry unchanged or bypass the permission gate; report that approval requires an interactive run.`)
+  return new PermissionDeniedError(request.permission, request.patterns[0] ?? "", undefined, { who: "nobody" })
 }
 
 /** Returns an approval decision; throws PermissionDeniedError when input is unavailable. */
 export async function confirm(request: PromptRequest, deps: ConfirmDeps = {}): Promise<AskDecision> {
   const output = deps.output ?? process.stdout
+  if (request.cause === "plan") return confirmPlan(request, deps)
   if (deps.keyboard?.usable && deps.region?.active !== false && deps.region?.overlay && deps.region.refresh) return confirmCard(request, deps)
 
   const live = deps.region?.write && deps.region?.set ? deps.region : undefined
@@ -106,6 +111,34 @@ export async function confirm(request: PromptRequest, deps: ConfirmDeps = {}): P
   } finally {
     if (live) live.clear?.()
     else deps.region?.resume()
+  }
+}
+
+/**
+ * A plan isn't an operation: there is no "once", and the useful no says what to change. So it
+ * is a question, with the plan itself in the scrollback above it (render.ts), where it can
+ * still be read while the work runs.
+ */
+async function confirmPlan(request: PromptRequest, deps: ConfirmDeps): Promise<AskDecision> {
+  const signal = deps.signal ?? request.signal, start = uiText("Start the work", "开始执行", "作業を始める")
+  const stay = uiText("Keep planning", "继续规划", "計画を続ける")
+  try {
+    const answer = await ask({
+      question: uiText("Start with this plan?", "按这个计划开始吗？", "この計画で始めますか？"), multiple: false,
+      options: [{ label: start }, { label: stay, description: uiText("Stops here; say what you want next.", "停在这里，由你说明下一步。", "ここで止まります。次の指示を入力してください。") }],
+    }, {
+      ...(deps.keyboard ? { keyboard: deps.keyboard } : {}), ...(deps.region ? { region: deps.region } : {}), ...(deps.output ? { output: deps.output } : {}), ...(signal ? { signal } : {}),
+      other: uiText("Say what should change…", "说明要改什么…", "変更したい点を入力…"), typing: deps.draft?.editor.empty === false,
+    })
+    if (answer.kind === "unavailable") throw approvalUnavailable(request)
+    // y and n answer every other card
+    const typed = answer.kind === "typed" && !/^(y|yes|n|no)$/i.test(answer.text) ? answer.text : undefined
+    const yes = answer.kind === "picked" ? answer.choices[0] === start : answer.kind === "typed" && /^y/i.test(answer.text) && typed === undefined
+    if (!signal?.aborted) (deps.print ?? ((text) => deps.region?.write?.(text)))(`    ${yes ? theme.green("✓") : theme.yellow("✎")} ${theme.muted(typed ?? (yes ? start : stay))}\n`)
+    if (typed !== undefined) throw new PermissionDeniedError(request.permission, "", undefined, { comment: typed })
+    return yes ? "once" : "reject"
+  } finally {
+    deps.draft?.restore()
   }
 }
 
@@ -185,27 +218,27 @@ async function confirmCard(request: PromptRequest, deps: ConfirmDeps): Promise<A
     })
     if (!settled) close = region.overlay!((width, height) => {
       const job = askingJob(request)
-      const header = "  " + theme.yellow(theme.bold(label("⚠ Approve", "⚠ 需要确认", "⚠ 承認が必要")) + ` · ${request.permission}${job ? ` · ${terminalText(job)}` : ""}`)
+      const header = "  " + theme.yellow(theme.bold(label("⚠ Approve", "⚠ 需要确认", "⚠ 承認が必要")) + ` · ${operationName(request.permission)}${job ? ` · ${terminalText(job)}` : ""}`)
       const metadata = request.metadata ?? {}
       const command = typeof metadata["command"] === "string" ? metadata["command"] : request.patterns.join("\n")
-      const workdir = metadata["workdir"] ?? metadata["workdirLabel"]
-      const boundary = approvalBoundary(request)
-      // "confirm mode asks about everything" is not a finding about this command; only a
-      // reason that is one keeps the warning colour
-      const reason = request.cause === "mode" ? theme.muted(approvalReason(request)) : theme.yellow(approvalReason(request))
-      const body = expanded ? requestLines(request) : [
-        ...command.split("\n").map(line => theme.bold(line)),
-        ...(typeof workdir === "string" ? [theme.muted(label("in ", "目录 ", "場所 ") + workdir)] : []),
-        reason,
-        ...(boundary ? [theme.muted(boundary)] : []),
+      const workdir = metadata["workdirLabel"]
+      // Only what was found about this operation has the warning colour
+      const reason = (request.reasons?.length ? theme.yellow : theme.muted)(approvalReason(request))
+      const inner = Math.max(1, width - 4)
+      // The header above has what the first of requestLines says. Commands are cut by column,
+      // so that every character of them is there
+      const body = expanded ? requestLines(request).slice(1).flatMap(line => wrapToWidth(terminalText(line), inner)) : [
+        ...command.split("\n").flatMap(line => wrapToWidth(terminalText(theme.bold(line)), inner)),
+        ...(typeof workdir === "string" ? wrapToWidth(terminalText(theme.muted(label("in ", "目录 ", "場所 ") + workdir)), inner) : []),
+        ...wrapHanging(terminalText(reason), inner),
       ]
-      const wrapped = body.flatMap(line => wrapToWidth(terminalText(line), Math.max(1, width - 4)).map(piece => "    " + piece))
+      const wrapped = body.map(piece => "    " + piece)
       const rows = choices.flatMap((choice, index) => {
         const active = !editing && index === cursor
         const lead = `  ${active ? theme.accent("❯") : " "} ${index + 1}. `
         // Reject is labelled with esc, not n: the key an IME can't swallow (see optionsLine)
         const text = (active ? theme.accent(choice.label) : choice.label) + theme.muted(` (${choice.decision === "reject" ? "esc" : choice.key})`)
-        return wrapToWidth(text, Math.max(1, width - 7)).map((piece, at) => (at === 0 ? lead : "       ") + piece)
+        return wrapHanging(text, Math.max(1, width - 8)).map((piece, at) => (at === 0 ? lead : "       ") + piece)
       })
       // An empty draft box only said "Draft preserved" about nothing; it shows when there
       // is a draft to keep or the user has switched to it
@@ -215,7 +248,7 @@ async function confirmCard(request: PromptRequest, deps: ConfirmDeps): Promise<A
         : [
           label("⏎ select", "⏎ 选择", "⏎ 選択"), label("↑↓ move", "↑↓ 移动", "↑↓ 移動"),
           `d ${expanded ? label("summary", "收起", "要約") : label("details", "详情", "詳細")}`,
-          ...(editor ? [label("Tab draft", "Tab 草稿", "Tab 下書き")] : []),
+          ...(editor && !editor.empty ? [label("Tab draft", "Tab 草稿", "Tab 下書き")] : []),
           label("esc reject", "esc 拒绝", "esc 拒否"),
         ]
       const hint = [
@@ -240,7 +273,7 @@ async function confirmCard(request: PromptRequest, deps: ConfirmDeps): Promise<A
     // Under the tool's `●` line, like its `↳`: the card is gone, and "what did I approve"
     // has to stay where it happened
     const mark = decision === "reject" ? theme.red("✗") : theme.green("✓")
-    const receipt = `    ${mark} ${theme.muted(`${request.permission} · ${word}${request.callID ? ` · /detail ${request.callID}` : ""}`)}\n`
+    const receipt = `    ${mark} ${theme.muted(`${operationName(request.permission)} · ${word}${request.callID ? ` · /detail ${request.callID}` : ""}`)}\n`
     if (deps.print) deps.print(receipt)
     else region.write?.("\n" + receipt)
     return decision
@@ -251,43 +284,28 @@ async function confirmCard(request: PromptRequest, deps: ConfirmDeps): Promise<A
   }
 }
 
-/**
- * The card's choices, in order, with the letter each also answers to. Session and always
- * follow the same tests as the scrollback prompt's optionsLine.
- */
+/** Longer than this, the rules can't be taken in before a key is pressed */
+const RULES_WIDTH = 160
+
+/** Which lasting answers there are, and what they store. The keys and both prompts go by this */
+function lasting(request: PromptRequest): { session: boolean; always: boolean; rules: string } {
+  const rules = terminalText(request.alwaysPatterns.join(", "))
+  // The question itself is about exactly these: they have been read already
+  const asked = request.alwaysPatterns.every((pattern) => request.patterns.includes(pattern))
+  const always = !request.forbidAlways && rules.length > 0 && (asked || rules.length <= RULES_WIDTH)
+  return { always, session: always || request.allowSession === true, rules }
+}
+
+/** The card's choices, in order, with the letter each also answers to */
 function approvalChoices(request: PromptRequest): Array<{ decision: AskDecision; label: string; key: string }> {
-  const choices: Array<{ decision: AskDecision; label: string; key: string }> = [{ decision: "once", label: t.promptAllowOnce, key: "y" }]
-  if (!request.forbidAlways || request.allowSession) {
-    choices.push({ decision: "session", label: uiText("allow for this session", "本会话内都放行", "このセッション中は許可"), key: "s" })
-  }
-  if (!request.forbidAlways) {
-    const scope = request.alwaysPatterns[0]
-    const shown = scope ? ` · ${truncate(scope, SCOPE_WIDTH)}` : ""
-    choices.push({ decision: "always", label: uiText(`always allow${shown}`, `以后不再问${shown}`, `以後は聞かない${shown}`), key: "a" })
-  }
-  choices.push({ decision: "reject", label: t.promptReject, key: "n" })
-  return choices
-}
-
-export function approvalReason(request: PromptRequest): string {
-  if (request.cause === "auto") return uiText(
-    "auto paused: the classifier kept blocking actions, so this one is yours to decide. Approving resumes auto.",
-    "auto 已暂停：分类器接连拦截操作，这一步交给你决定。批准后 auto 继续。",
-    "auto 一時停止：分類器が続けてブロックしたため、この操作はあなたが判断します。承認すると auto を再開します。",
-  ) + (request.reasons?.length ? " " + request.reasons.join("; ") : "")
-  if (request.cause === "mode") return uiText("confirm mode: every gated operation needs approval; this is not a risk finding.", "confirm 模式：每次操作都要确认，并非判定这条命令危险。", "confirm モード：各操作を確認します。危険と判定されたわけではありません。")
-  if (request.cause === "structure") return uiText("default mode: shell syntax requires confirmation.", "default 模式：命令结构触发确认。", "default モード：コマンド構造により確認が必要です。") + (request.reasons?.length ? " " + request.reasons.join("; ") : "")
-  if (request.reasons?.length) return request.reasons.join("; ")
-  return uiText("default mode: this operation has no automatic approval.", "default 模式：此操作未被规则自动放行。", "default モード：この操作は自動許可されていません。")
-}
-
-function approvalBoundary(request: PromptRequest): string | undefined {
-  if (request.permission === "bash") return uiText(
-    "Approval allows this operation; it does not grant paths or change the OS sandbox. /access manages path grants.",
-    "确认只允许执行此操作，不会授予路径权限或改变 OS 沙箱。路径授权由 /access 管理。",
-    "承認は操作を許可します。パス権限や OS サンドボックスは変更しません。パス権限は /access で管理します。",
-  )
-  return undefined
+  const { always, session, rules } = lasting(request)
+  const shown = rules ? ` · ${rules}` : ""
+  return [
+    { decision: "once", label: t.promptAllowOnce, key: "y" },
+    ...(session ? [{ decision: "session" as const, label: uiText("allow for this session", "本会话内都放行", "このセッション中は許可") + shown, key: "s" }] : []),
+    ...(always ? [{ decision: "always" as const, label: uiText("always allow", "以后不再问", "以後は聞かない") + shown, key: "a" }] : []),
+    { decision: "reject", label: t.promptReject, key: "n" },
+  ]
 }
 
 export function renderRequest(request: PromptRequest): string {
@@ -320,10 +338,8 @@ export function askingJob(request: PromptRequest): string | undefined {
  */
 export function requestLines(request: PromptRequest): string[] {
   const lines: string[] = []
-  lines.push(theme.yellow(theme.bold(`⚠ permission required: ${request.permission}`)))
-  if (request.cause) lines.push(approvalReason(request))
-  const boundary = approvalBoundary(request)
-  if (boundary) lines.push(boundary)
+  lines.push(theme.yellow(theme.bold(uiText("⚠ permission required: ", "⚠ 需要确认：", "⚠ 承認が必要：") + operationName(request.permission))))
+  lines.push(approvalReason(request))
 
   const metadata = request.metadata ?? {}
   // A permission requested by a background subagent. **Must be written first** — the user
@@ -331,7 +347,7 @@ export function requestLines(request: PromptRequest): string[] {
   // who's asking, what they see is something they never told anyone to do
   // (see agent/subagent.ts)
   const job = askingJob(request)
-  if (job) lines.push(theme.cyan(`asked by subagent ${job}`))
+  if (job) lines.push(theme.cyan(uiText(`asked by subagent ${job}`, `来自子代理 ${job}`, `サブエージェント ${job} からの要求`)))
   const command = typeof metadata["command"] === "string" ? metadata["command"] : undefined
   const segments = Array.isArray(metadata["segments"]) ? (metadata["segments"] as unknown[]) : undefined
 
@@ -339,34 +355,29 @@ export function requestLines(request: PromptRequest): string[] {
     // The full original text + each subcommand. Either one alone isn't enough:
     // original only → what's hidden in a long command is hard to see; subcommands only →
     // you can't see how they're chained.
-    lines.push(theme.dim("command:"))
+    lines.push(theme.dim(uiText("command:", "命令：", "コマンド：")))
     for (const line of command.split("\n")) lines.push("  " + theme.bold(line))
     // The working directory is only present when it isn't the repo root (see bash.ts). The
     // same `rm -rf build` at the repo root and somewhere else are two different things,
     // and the command text itself doesn't show the difference
     const workdir = metadata["workdirLabel"]
     if (typeof workdir === "string" && workdir.length > 0) {
-      lines.push(theme.dim("in: ") + theme.cyan(workdir))
+      lines.push(theme.dim(uiText("in: ", "目录：", "場所：")) + theme.cyan(workdir))
     }
     if (segments && segments.length > 1) {
-      lines.push(theme.dim(`runs ${segments.length} commands:`))
+      lines.push(theme.dim(uiText(`runs ${segments.length} commands:`, `共 ${segments.length} 条命令：`, `${segments.length} 個のコマンド：`)))
       for (const segment of segments) lines.push("  " + theme.cyan("• " + String(segment)))
     }
   } else {
     for (const pattern of request.patterns) lines.push("  " + theme.bold(pattern))
   }
 
-  if (request.permission.startsWith("path.")) lines.push(`Resolved scope: ${metadata["directory"] ? "directory and descendants" : "exact file"}`)
-
   if (metadata["parseOk"] === false) {
     lines.push(theme.red(`! ${t.promptParseUnsure}`))
   }
 
-  const reasons = request.reasons ?? []
-  if (reasons.length > 0) {
-    lines.push(theme.dim(uiText("Operation details:", "操作详情：", "操作の詳細：")))
-    for (const reason of reasons) lines.push("  " + theme.yellow("• " + reason))
-  }
+  // What auto's check answered, or why it didn't. Everything else is in the reason above
+  if (request.cause === "auto" || request.cause === "auto-failed") for (const found of findings(request)) lines.push(theme.dim("• " + found))
 
   const preview = metadata["preview"]
   if (typeof preview === "string" && preview.length > 0) {
@@ -376,14 +387,7 @@ export function requestLines(request: PromptRequest): string[] {
   return lines
 }
 
-/**
- * Max width of the scope shown after the always option. The whole options line is a single
- * line, and a long pattern would blow it apart
- */
-const SCOPE_WIDTH = 28
-
 export function optionsLine(request: PromptRequest): string {
-  if (request.permission?.startsWith("path.")) return `[enter/y] ${t.promptAllowOnce}  [s] ${t.promptSession}  [a] ${t.promptAlways} (${request.alwaysPatterns[0]})  [esc/n] ${t.promptReject}`
   // ★ **Enter and esc are written before the letters**, and spelled out, not hinted at by
   // capitalization.
   //
@@ -399,14 +403,9 @@ export function optionsLine(request: PromptRequest): string {
   //   to press, and translated the user can't press them. Only the words after them are
   //   translated. See the i18n rule "key names are never translated"
   const parts = [theme.green(`[⏎ y] ${t.promptAllowOnce}`)]
-  if (!request.forbidAlways || request.allowSession) parts.push(`[s] ${t.promptSession}`)
-  if (!request.forbidAlways) {
-    // Truncate the scope: it's a pattern that can be long, and when this line overflows,
-    // what gets pushed off is "how to reject" on the right — exactly the half of this line
-    // that can least be lost
-    const scope = request.alwaysPatterns[0]
-    parts.push(theme.cyan(`[a] ${t.promptAlways}${scope ? ` (${truncate(scope, SCOPE_WIDTH)})` : ""}`))
-  }
+  const { always, session, rules } = lasting(request)
+  if (session) parts.push(`[s] ${t.promptSession}`)
+  if (always) parts.push(theme.cyan(`[a] ${t.promptAlways} (${rules})`))
   parts.push(theme.dim(`[esc n] ${t.promptReject}`))
   return parts.join("  ") + theme.dim("  › ")
 }
@@ -445,7 +444,7 @@ function readKey(
   request: PromptRequest,
   signal?: AbortSignal,
 ): Promise<AskDecision> {
-  const { forbidAlways, allowSession = false } = request
+  const { always, session } = lasting(request)
   return new Promise((resolve, reject) => {
     let settled = false
     let hinted = false
@@ -476,14 +475,14 @@ function readKey(
         case "y":
           return finish("once", theme.green("y"))
         case "s":
-          if (forbidAlways && !allowSession) return hint(key)
+          if (!session) return hint(key)
           return finish("session", theme.cyan("s"))
         case "a":
           // When the sentence splitter is unsure, that option isn't drawn at all. Give
           // **exactly the same response as a mistyped key** — a dedicated explanation would
           // tell the user "this key is useful in other situations", which is precisely the
           // idea this rule shouldn't give
-          if (forbidAlways) return hint(key)
+          if (!always) return hint(key)
           return finish("always", theme.cyan("a"))
         case "n":
           return finish("reject", theme.dim("n"))

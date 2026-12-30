@@ -6,11 +6,11 @@
  * header, and can't tell "rate limited" apart from "your key is wrong". So stream.ts
  * hard-codes maxRetries: 0 and this file takes over.
  *
- * ── Core constraint: once a stream has "landed" it can't be retried ──
- * Retrying a stream that has already emitted half its text to the user means saying the
- * content twice. So this keeps a **commit point**: until the first event "carrying
- * content" goes out, the stream can still be redone; an error after that can only be
- * thrown to the layer above as-is.
+ * ── Core constraint: what was shown can't be shown twice ──
+ * So this keeps a **commit point**: until the first event "carrying content" goes out, the
+ * stream can be redone and nobody notices. After that it can only be redone if the reader
+ * knows how to throw away what it has (LLMRequest.restartable), and never once a tool has
+ * begun: its effect is real, and the second reply would ask for it again.
  *
  * step-start doesn't count as content — it arrives **before** the HTTP error, and if it
  * were passed straight through, downstream would see a ghost like "step-start → (retry) →
@@ -18,10 +18,13 @@
  * together once real content arrives. On retry the buffer is thrown away too, and
  * downstream never sees that a retry happened at all.
  */
+import { classify, errorKind, explain, headersOf, isAbort, isRetryable, toError, type FailureClass, type HeaderLike, type LLMErrorKind } from "./errors.ts"
 import { ContextOverflowError, type LLMEvent } from "./types.ts"
 import { stream, type StreamHandle } from "./stream.ts"
 import type { LLMRegistry } from "./registry.ts"
 import type { LLMRequest } from "./types.ts"
+
+export { errorKind, isRetryable, type LLMErrorKind }
 
 /** Cap on total attempts (incl. the first). Throws when reached — not infinite retry. */
 export const MAX_ATTEMPTS = 8
@@ -29,39 +32,16 @@ export const BASE_DELAY_MS = 2_000
 export const MAX_DELAY_MS = 30_000
 
 /**
- * Only used when **there's no HTTP status code** (network-layer errors, a provider that
- * swallowed the status). When there is a status code it wins — a 400 whose error message
- * happens to contain "timeout" should not be retried.
+ * How often in all a request may fail this way.
+ *
+ * ★ Two minutes of backoff suit an overloaded service. A server that isn't running won't
+ *   start by itself, and the user, who is about to start it, should hear about it now. One
+ *   that is loading its model is the opposite: it says so itself, and takes what it takes.
  */
-export const RETRYABLE_MESSAGE_PATTERNS: RegExp[] = [
-  /\b(429|too many requests|rate.?limit)/i,
-  /\b(500|502|503|504|internal server error|bad gateway|service unavailable|gateway time-?out)/i,
-  /\b(overloaded|capacity|try again later|temporarily unavailable)/i,
-  /\b(econnreset|econnrefused|etimedout|epipe|enotfound|eai_again|ehostunreach|enetunreach)\b/i,
-  /(socket hang up|network error|fetch failed|premature close|connection (closed|reset|error)|stream (closed|terminated))/i,
-  /\b(timeout|timed out)\b/i,
-]
-
-/**
- * Context overflow. Recognized and turned into ContextOverflowError so the main loop knows
- * to compact history rather than retry — retrying a "too long" just makes it too long
- * again.
- */
-const CONTEXT_OVERFLOW_PATTERNS: RegExp[] = [
-  /prompt is too long/i,
-  /context[_ ]length[_ ]exceeded/i,
-  /maximum context length/i,
-  /exceeds? the (maximum )?context/i,
-  /input length and `?max_tokens`? exceed/i,
-  /too many (input )?tokens/i,
-]
-
-/**
- * 408 request timeout / 409 conflict / 425 too early / 429 rate limit / 5xx / 529
- * Anthropic overloaded. Every other 4xx is never retried — wrong key, wrong parameters:
- * retry ten thousand times and it's still wrong.
- */
-const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504, 529])
+const ATTEMPTS: Record<FailureClass, number> = { never: 1, unreachable: 3, stalled: 2, "once-more": 2, loading: 120, passing: MAX_ATTEMPTS }
+const LOADING_POLL_MS = 5_000
+/** Repeating a whole reply is expensive on a slow machine */
+const MAX_RESTARTS = 2
 
 export interface RetryInfo {
   /** Which attempt just failed (1-based) */
@@ -69,6 +49,7 @@ export interface RetryInfo {
   maxAttempts: number
   delayMs: number
   error: Error
+  kind: LLMErrorKind
 }
 
 export interface RetryOptions {
@@ -82,6 +63,12 @@ export interface RetryOptions {
   signal?: AbortSignal
   /** Test injection, so tests don't actually sleep 30 seconds */
   sleep?(ms: number, signal?: AbortSignal): Promise<void>
+  /** The reader understands "restart". See LLMRequest.restartable */
+  restartable?: boolean
+  /** Whether a tool of the current attempt has begun */
+  toolsStarted?(): boolean
+  /** Before asking a server again that wasn't there: it may have come back with other settings */
+  beforeRetry?(kind: FailureClass): Promise<void>
 }
 
 // ─────────────────────────────────────────────── Public entry points
@@ -95,21 +82,32 @@ export function streamWithRetry(
   request: LLMRequest,
   options: RetryOptions = {},
 ): StreamHandle {
+  const spec = `${request.model.providerID}/${request.model.modelID}`
   const probe = stream(registry, request)
-  let first: StreamHandle | undefined = probe
+  let current = probe
+  let first = true
   const factory = () => {
     // The first time, reuse the probe directly, to avoid resolving the model again
-    if (first) {
-      const handle = first
-      first = undefined
-      return handle.events
+    if (!first) current = stream(registry, request)
+    first = false
+    return current.events
+  }
+  async function* events(): AsyncGenerator<LLMEvent> {
+    try {
+      yield* withRetry(factory, {
+        signal: request.abortSignal,
+        ...(request.restartable ? { restartable: true } : {}),
+        toolsStarted: () => current.toolsStarted(),
+        beforeRetry: async (kind) => { if (kind === "unreachable" || kind === "loading") await registry.probe(spec, request.abortSignal) },
+        ...options,
+      })
+    } catch (error) {
+      // The server refused without saying where its limit is. Whoever makes room now has to know
+      if (error instanceof ContextOverflowError && error.contextTokens === undefined) await registry.probe(spec, request.abortSignal)
+      throw error
     }
-    return stream(registry, request).events
   }
-  return {
-    info: probe.info,
-    events: withRetry(factory, { signal: request.abortSignal, ...options }),
-  }
+  return { info: probe.info, events: events(), toolsStarted: () => current.toolsStarted() }
 }
 
 /**
@@ -119,29 +117,30 @@ export async function* withRetry(
   factory: () => AsyncIterable<LLMEvent>,
   options: RetryOptions = {},
 ): AsyncGenerator<LLMEvent> {
-  const maxAttempts = options.maxAttempts ?? MAX_ATTEMPTS
   const nap = options.sleep ?? sleep
+  const failures = new Map<FailureClass, number>()
   let attempt = 0
+  let restarts = 0
 
   while (true) {
     attempt++
-    /** Whether any content has gone out downstream yet — once true, no more retries ever */
+    /** Whether any content has gone out downstream yet */
     let committed = false
     /** Content-free events held back before the commit point */
     const held: LLMEvent[] = []
     let failure: Error | undefined
+    let thrown = false
 
     try {
       for await (const event of factory()) {
         if (event.type === "error") {
-          // A stream that has landed: pass the error through as-is; downstream decides how
-          // to display it
-          if (committed) {
-            yield event
-            return
-          }
-          failure = event.error
+          failure = toError(event.error)
           break
+        }
+        // Says how far the server has come, nothing about the reply
+        if (event.type === "prefill") {
+          yield event
+          continue
         }
         if (!carriesContent(event)) {
           if (committed) yield event
@@ -156,8 +155,8 @@ export async function* withRetry(
         yield event
       }
     } catch (error) {
-      if (committed) throw error
       failure = toError(error)
+      thrown = true
     }
 
     if (!failure) {
@@ -167,14 +166,28 @@ export async function* withRetry(
       return
     }
 
-    const error = normalizeError(failure)
-    if (isAbort(error, options.signal)) throw error
-    if (error instanceof ContextOverflowError) throw error
-    if (attempt >= maxAttempts || !isRetryable(error)) throw error
+    const error = explain(failure)
+    const kind = error instanceof ContextOverflowError ? "never" : classify(failure)
+    const count = (failures.get(kind) ?? 0) + 1
+    failures.set(kind, count)
+    const maxAttempts = Math.min(ATTEMPTS[kind], options.maxAttempts ?? Infinity)
+    const again = kind !== "never" && count < maxAttempts && attempt < (options.maxAttempts ?? Infinity) && !isAbort(failure, options.signal)
+    if (committed && !(again && options.restartable && !options.toolsStarted?.() && restarts < MAX_RESTARTS)) {
+      // A stream that has landed: downstream decides how to display it
+      if (thrown) throw error
+      yield { type: "error", error }
+      return
+    }
+    if (!again) throw error
 
-    const delayMs = retryDelay(attempt, headersOf(failure))
-    options.onRetry?.({ attempt, maxAttempts, delayMs, error })
+    if (committed) {
+      restarts++
+      yield { type: "restart" }
+    }
+    const delayMs = kind === "loading" ? LOADING_POLL_MS : retryDelay(count, headersOf(failure))
+    options.onRetry?.({ attempt: count, maxAttempts, delayMs, error, kind: errorKind(error) })
     await nap(delayMs, options.signal)
+    await options.beforeRetry?.(kind)
   }
 }
 
@@ -187,21 +200,6 @@ export async function* withRetry(
  */
 function carriesContent(event: LLMEvent): boolean {
   return event.type !== "step-start"
-}
-
-export function isRetryable(error: unknown): boolean {
-  if (error instanceof ContextOverflowError) return false
-
-  const status = statusOf(error)
-  if (status !== undefined) return RETRYABLE_STATUS.has(status)
-
-  // The AI SDK's APICallError carries this verdict itself, and it's more accurate than
-  // guessing from strings
-  const flag = pick(error, "isRetryable")
-  if (typeof flag === "boolean") return flag
-
-  const message = messageOf(error)
-  return RETRYABLE_MESSAGE_PATTERNS.some((pattern) => pattern.test(message))
 }
 
 /**
@@ -224,8 +222,6 @@ function clamp(ms: number): number {
   if (!Number.isFinite(ms)) return BASE_DELAY_MS
   return Math.min(MAX_DELAY_MS, Math.max(0, Math.round(ms)))
 }
-
-export type HeaderLike = Headers | Record<string, string | string[] | undefined> | undefined
 
 function headerDelay(headers: HeaderLike): number | undefined {
   const ms = header(headers, "retry-after-ms")
@@ -258,99 +254,6 @@ function header(headers: HeaderLike, name: string): string | undefined {
     if (typeof flat === "string" && flat.trim().length > 0) return flat.trim()
   }
   return undefined
-}
-
-function isAbort(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true
-  const name = pick(error, "name")
-  if (name === "AbortError" || name === "TimeoutError") return true
-  return /\b(aborted|abortederror|operation was aborted)\b/i.test(messageOf(error))
-}
-
-/**
- * Context overflow disguised as a plain 400 — recognize it and convert the type, so the
- * main loop can go compact instead of retrying.
- */
-function normalizeError(error: Error): Error {
-  if (error instanceof ContextOverflowError) return error
-  const message = messageOf(error)
-  if (CONTEXT_OVERFLOW_PATTERNS.some((pattern) => pattern.test(message))) {
-    const overflow = new ContextOverflowError(error.message)
-    overflow.cause = error
-    return overflow
-  }
-  return error
-}
-
-// ─────────────────────────────────────────────── Digging into errors
-//
-// Duck typing rather than instanceof APICallError: with two copies of the same SDK
-// installed, instanceof silently stops working, and self-built providers don't
-// necessarily use the SDK's error classes.
-
-const MAX_CAUSE_DEPTH = 5
-
-function chain(error: unknown): unknown[] {
-  const out: unknown[] = []
-  let current = error
-  for (let i = 0; i < MAX_CAUSE_DEPTH && current; i++) {
-    out.push(current)
-    const next = pick(current, "cause")
-    if (next === current) break
-    current = next
-  }
-  return out
-}
-
-function pick(value: unknown, key: string): unknown {
-  if (!value || (typeof value !== "object" && typeof value !== "function")) return undefined
-  return (value as Record<string, unknown>)[key]
-}
-
-function statusOf(error: unknown): number | undefined {
-  for (const link of chain(error)) {
-    for (const key of ["statusCode", "status"]) {
-      const value = pick(link, key)
-      if (typeof value === "number" && value >= 100 && value < 600) return value
-    }
-    const response = pick(link, "response")
-    const status = pick(response, "status")
-    if (typeof status === "number" && status >= 100 && status < 600) return status
-  }
-  return undefined
-}
-
-function headersOf(error: unknown): HeaderLike {
-  for (const link of chain(error)) {
-    for (const key of ["responseHeaders", "headers"]) {
-      const value = pick(link, key)
-      if (value && typeof value === "object") return value as HeaderLike
-    }
-    const response = pick(link, "response")
-    const headers = pick(response, "headers")
-    if (headers && typeof headers === "object") return headers as HeaderLike
-  }
-  return undefined
-}
-
-function messageOf(error: unknown): string {
-  const parts: string[] = []
-  for (const link of chain(error)) {
-    const message = pick(link, "message")
-    if (typeof message === "string") parts.push(message)
-    else if (typeof link === "string") parts.push(link)
-    const code = pick(link, "code")
-    if (typeof code === "string") parts.push(code)
-    // Providers often stuff the real reason into responseBody
-    const body = pick(link, "responseBody")
-    if (typeof body === "string") parts.push(body.slice(0, 2000))
-  }
-  return parts.join(" | ")
-}
-
-function toError(value: unknown): Error {
-  if (value instanceof Error) return value
-  return new Error(typeof value === "string" ? value : JSON.stringify(value))
 }
 
 // ─────────────────────────────────────────────── Waiting

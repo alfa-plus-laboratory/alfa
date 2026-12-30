@@ -18,7 +18,7 @@
  * paste, not on guessing.
  */
 import type { Key } from "./keys.ts"
-import { charWidth, displayWidth, padToWidth, truncateToWidth } from "./width.ts"
+import { charWidth, displayWidth, truncateToWidth } from "./width.ts"
 
 export type EditorAction =
   | { type: "submit"; text: string }

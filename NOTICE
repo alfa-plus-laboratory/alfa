@@ -25,7 +25,6 @@ under the MIT License. This project is not a fork of opencode.
 
   Affected files:
     src/permission/wildcard.ts    glob-style permission matching
-    src/permission/arity.ts       command prefix arity table
     src/tool/edit/replace.ts      fuzzy replace cascade
     src/prompt/templates/default.txt    system prompt template
     src/prompt/templates/anthropic.txt  system prompt template
@@ -89,6 +88,9 @@ notice that travels with the release.
     @ai-sdk/provider-utils
     @ai-sdk/gateway
     @vercel/oidc
+    @vercel/cli-config
+    @vercel/cli-exec
+    human-signals                         Copyright ehmicky
     @workflow/serde
 
   MIT License
@@ -97,6 +99,14 @@ notice that travels with the release.
     undici                 Copyright (c) Matteo Collina and Undici contributors
     eventsource-parser     Copyright (c) 2024 Espen Hovlandsdal
     @standard-schema/spec
+    cross-spawn            Copyright (c) 2018 Made With MOXY Lda
+    execa, get-stream, is-stream, mimic-fn, npm-run-path, onetime, path-key,
+    shebang-regex, strip-final-newline
+                           Copyright (c) Sindre Sorhus
+    merge-stream           Copyright (c) Stephen Sugden
+    os-paths, xdg-app-paths, xdg-portable
+                           Copyright (c) Roy Ivy III
+    shebang-command        Copyright (c) Kevin Mårtensson
 
   BSD 3-Clause License
     diff                   Copyright (c) 2009-2015 Kevin Decker
@@ -104,6 +114,8 @@ notice that travels with the release.
 
   ISC License
     picocolors             Copyright (c) 2021 Oleksii Raspopov
+    isexe, which           Copyright (c) Isaac Z. Schlueter and Contributors
+    signal-exit            Copyright (c) 2015, Contributors
 
 TypeScript is a build-time dependency only and is not embedded in the
 distributed binary.

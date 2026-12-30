@@ -23,6 +23,15 @@ import { outcomeLine, summarize } from "../src/cli/render.ts"
 import type { ToolPart } from "../src/session/schema.ts"
 
 describe("parseUrl", () => {
+  // "localhost:" was taken for a scheme, and the model told that there is no way to fetch it
+  test("★ host and port without a scheme, as a development server is written", () => {
+    for (const [given, meant] of [
+      ["localhost:3000/api", "http://localhost:3000/api"], ["localhost:3000", "http://localhost:3000/"], ["127.0.0.1:8080?a=1", "http://127.0.0.1:8080/?a=1"],
+      ["[::1]:5173/x", "http://[::1]:5173/x"], ["localhost/api", "http://localhost/api"], ["example.com:80/x", "http://example.com/x"],
+      ["example.com:8443/x", "https://example.com:8443/x"], ["example.com/a:80/b", "https://example.com/a:80/b"],
+    ] as const) expect([given, parseUrl(given).href]).toEqual([given, meant])
+  })
+
   test("a bare domain gets https — models and users both write it that way", () => {
     expect(parseUrl("example.com/docs").href).toBe("https://example.com/docs")
   })
@@ -34,6 +43,7 @@ describe("parseUrl", () => {
   test("anything other than http / https is refused", () => {
     expect(() => parseUrl("file:///etc/passwd")).toThrow(/read tool/)
     expect(() => parseUrl("ftp://example.com/x")).toThrow(/Only http and https/)
+    expect(() => parseUrl("mailto:a@example.com")).toThrow(/Only http and https/)
     expect(() => parseUrl("javascript:alert(1)")).toThrow(/Only http and https/)
   })
 

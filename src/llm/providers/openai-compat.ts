@@ -6,38 +6,44 @@
  * its itemId pitfalls on purpose: that API got its own provider (providers/openai.ts,
  * the only user of @ai-sdk/openai) instead of a mode switch in this one.
  *
- * ── effort → `reasoning_effort`, passed through verbatim ──
- * There is no table to round against here: what this field accepts differs per server
- * (OpenAI takes low…xhigh, vLLM's gpt-oss low…high, others ignore it or 400). So it is
- * sent only when the user set one, exactly as set, and a server that rejects it says so
- * in the error — rounding `max` down on a guess would hide which value was actually
- * sent. The price of being honest is that a global /effort meant for one provider can
- * reach this one; /effort default takes it back out.
+ * What a request carries besides messages and tools is decided in tuning.ts, from what the
+ * server said about itself and what is known about the model's family.
  */
 import { captureProviderRequest } from "../request-metrics.ts"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { extractReasoningMiddleware, wrapLanguageModel } from "ai"
-import type { Provider, ResolvedModel } from "../registry.ts"
-import { DEFAULT_CONTEXT_LIMIT } from "../types.ts"
+import { settledFinish } from "../finish-reason.ts"
+import type { ModelConfig, ModelLimit } from "../../config/config.ts"
+import { contextLimits } from "../../agent/limits.ts"
+import { authHeaders, isLocalEndpoint } from "../endpoint.ts"
+import { isHostedName } from "../family.ts"
+import { refreshFacts, serverFacts } from "../probe.ts"
+import { chooseProfile, CLAUDE_NAME, decideLimit, type Provider, type ResolvedModel } from "../registry.ts"
+import { HOSTED_PATIENCE, LLAMA_CPP_PATIENCE, LOCAL_PATIENCE, patientFetch } from "../transport.ts"
+import { tune } from "../tuning.ts"
+import { DEFAULT_CONTEXT_LIMIT, LOCAL_CONTEXT_LIMIT } from "../types.ts"
 
 const DEFAULT_OUTPUT = 16_000
 
 export function openAICompatProvider(options: {
   noKey?: boolean
+  keyEnv?: string
   keyHeader?: string
   id?: string
   label?: string
   apiKey?: string
   baseURL?: string
   /** This provider's default window. Used only for models that don't set their own */
-  limit?: { context: number; output: number }
+  limit?: ModelLimit
+  /** See ProviderConfig.local in config.ts */
+  local?: boolean
   /** false = don't send thinking from history back. See the replayReasoning note below */
   replayReasoning?: boolean
   /**
    * `/model` candidates + their windows. There is **no** fallback table on this side —
    * see ProviderConfig.models in config.ts
    */
-  models?: Record<string, { disabled?: boolean; images?: boolean; limit?: { context: number; output: number } }>
+  models?: Record<string, ModelConfig>
   /** See ModelConfig.images in config.ts. Default yes */
   images?: boolean
 } = {}): Provider {
@@ -47,29 +53,65 @@ export function openAICompatProvider(options: {
   // read the environment through its injectable `env` — reading process.env again here
   // would leak the real environment into a registry built with `env: {}`.
   const baseURL = options.baseURL ?? (options.id ? undefined : process.env["OPENAI_BASE_URL"]) ?? "https://api.openai.com/v1"
+  const local = isLocalEndpoint({ type: "openai-chat", baseURL, ...(options.noKey ? { noKey: true } : {}), ...(options.local !== undefined ? { local: options.local } : {}) })
+  const headers = authHeaders({ type: "openai-chat", ...(apiKey && !options.noKey ? { apiKey } : {}), ...(options.keyHeader ? { keyHeader: options.keyHeader } : {}) })
 
   return {
     id,
     label: options.label ?? "OpenAI-compatible",
     missingCredentials() {
       if (apiKey || options.noKey) return undefined
-      return `set OPENAI_API_KEY (and OPENAI_BASE_URL if not api.openai.com), or configure a provider with an explicit key`
+      return options.keyEnv ?? "OPENAI_API_KEY"
     },
     models: () => Object.entries(options.models ?? {}).filter(([, m]) => !m.disabled).map(([id]) => id),
-    resolve(modelID, { effort }): ResolvedModel {
-      if (options.models?.[modelID]?.disabled) throw new Error(`Model disabled: ${modelID}`)
-      // This model's own setting > this provider's > the fallback. There's no built-in
-      // table to consult here — what sits behind a compatible endpoint, only config can say
-      const declared = options.models?.[modelID]?.limit ?? options.limit
+    async probe(modelID, signal) {
+      if (local) await refreshFacts({ baseURL, modelID, headers, ...(signal ? { signal } : {}) })
+    },
+    resolve(modelID, request): ResolvedModel {
+      const config = options.models?.[modelID]
+      if (config?.disabled) throw new Error(`Model disabled: ${modelID}`)
+      const facts = serverFacts(baseURL, modelID)
+      // A gateway to hosted models, on this machine or next to it: nothing here is small
+      const gateway = local && options.local === undefined && isHostedName(modelID) && (facts?.kind ?? "unknown") === "unknown"
+      const own = local && !gateway
+      const window = decideLimit({
+        configured: { ...options.limit, ...config?.limit },
+        ...(facts?.context !== undefined ? { reported: facts.context } : {}),
+        fallback: { context: own && !facts?.outgrown ? LOCAL_CONTEXT_LIMIT : DEFAULT_CONTEXT_LIMIT, output: DEFAULT_OUTPUT },
+      })
+      const off = request.thinking === false || request.effort === "none"
+      const tuning = tune({
+        modelID, local: own,
+        ...(facts ? { facts } : {}),
+        ...(config ? { config } : {}),
+        ...(off ? { thinking: false } : request.thinking ? { thinking: true } : {}),
+        ...(request.effort && request.effort !== "none" ? { effort: request.effort } : {}),
+        ...(request.sampling ? { sampling: request.sampling } : {}),
+        ...(request.jsonSchema ? { jsonSchema: request.jsonSchema } : {}),
+        maxOutput: request.maxOutput ?? contextLimits(window.limit).maxOutput,
+      })
+      const patience = !own ? HOSTED_PATIENCE : facts?.kind === "llama.cpp" ? LLAMA_CPP_PATIENCE : LOCAL_PATIENCE
       const client = createOpenAICompatible({
         fetch: Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
           captureProviderRequest("openai-chat", id, input, init)
-          return globalThis.fetch(input, init)
+          return patientFetch(input, init, patience)
         }, { preconnect: globalThis.fetch.preconnect }),
         name: id,
-        apiKey: options.noKey || options.keyHeader ? "" : apiKey!,
-        ...(options.keyHeader && apiKey ? { headers: { [options.keyHeader]: options.keyHeader.toLowerCase() === "authorization" ? `Bearer ${apiKey}` : apiKey } } : {}),
+        // The key goes in as a header, so that probing and asking can't differ
+        apiKey: "",
+        headers,
         baseURL,
+        transformRequestBody: (body) => {
+          const { max_tokens, ...rest } = body
+          return {
+            ...rest,
+            // The current name, which OpenAI's reasoning models insist on and older servers don't know
+            ...(facts?.refuses?.includes("max_tokens") ? { max_completion_tokens: max_tokens } : { max_tokens }),
+            // A server renders the tools all the same, so its cached prompt still fits
+            ...(request.noToolCalls && body["tools"] ? { tool_choice: "none" } : {}),
+            ...tuning.body,
+          }
+        },
         // Without this, streaming responses carry no usage at all — in real runs MiniMax
         // returns 0 for both in/out with stream=true, while a non-streaming curl has
         // values. Token counts collapsing to 0 skew every context-budget and cost display.
@@ -83,7 +125,7 @@ export function openAICompatProvider(options: {
         // provider path verified is not the same as verified".
         model: wrapLanguageModel({
           model: client(modelID),
-          middleware: extractReasoningMiddleware({ tagName: "think" }),
+          middleware: [extractReasoningMiddleware({ tagName: "think" }), settledFinish],
         }),
         /**
          * There's no such thing as a signature on this path, so either send the text
@@ -116,22 +158,27 @@ export function openAICompatProvider(options: {
          *   choice for us that doesn't exist.
          */
         singleSystem: true,
+        baseURL,
+        ...(own ? { rawChunks: true } : {}),
+        callIDs: tuning.callIDs ?? "short",
+        plainSchemas: true,
         info: {
           ref: { providerID: id, modelID },
-          limit: declared ?? { context: DEFAULT_CONTEXT_LIMIT, output: DEFAULT_OUTPUT },
-          limitSource: declared ? "config" : "default",
-          supportsThinking: false,
-          promptTemplate: "default",
+          ...window,
+          profile: chooseProfile(config?.profile, { local: own, context: window.limit.context }),
+          supportsThinking: tuning.supportsThinking,
+          promptTemplate: CLAUDE_NAME.test(modelID) ? "anthropic" : "default",
           // prompt_tokens already includes prompt_tokens_details.cached_tokens; don't add
           // them again
           cacheInInput: true,
-          images: options.models?.[modelID]?.images ?? options.images ?? true,
+          images: config?.images ?? options.images ?? facts?.vision ?? true,
+          keepReasoning: tuning.keepReasoning,
+          ...(tuning.efforts ? { efforts: tuning.efforts } : {}),
+          ...(own ? { local: true } : {}),
+          ...(facts?.tokenRatio !== undefined ? { tokenRatio: facts.tokenRatio } : {}),
+          ...(facts?.kind ? { server: facts.kind } : {}),
+          ...(facts?.slots !== undefined ? { slots: facts.slots } : {}),
         },
-        temperature: 0,
-        // The key is the provider's own name up to the first dot: that's the namespace the
-        // compatible SDK reads (providerOptionsName in @ai-sdk/openai-compatible). An id
-        // with a dot in it would otherwise have its effort silently ignored
-        ...(effort ? { providerOptions: { [id.split(".")[0]!.trim()]: { reasoningEffort: effort } } } : {}),
       }
     },
   }

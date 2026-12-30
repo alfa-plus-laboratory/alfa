@@ -4,21 +4,42 @@
  */
 import { test, expect } from "bun:test"
 import { settings, type SettingsHost, type SettingsState } from "../src/cli/settings.ts"
+import type { Choice } from "../src/cli/form.ts"
+import { setInterfaceLanguage } from "../src/i18n/index.ts"
 import { InputCancelled } from "../src/cli/secret-input.ts"
 
 const state = (): SettingsState => ({ sandbox: true, limit: { context: 128000, output: 8192 }, model: "local/test", classifier: undefined, classifierOff: false, permission: "default", trust: "trusted", interface: "zh", reply: "auto", check: true, thinking: false, agentflow: 4, autoCompact: true, theme: "terminal", toolOutput: "compact", animation: "on", reasoning: "preview" })
 function host(commands: string[], current = state()): SettingsHost {
-  return { setLimit(limit) { current.limit = limit }, state: () => current, models: () => [current.model], command: async text => { commands.push(text); if (text === "/think on") current.thinking = true }, reload() {}, switch() { return undefined }, rememberBlockedBy: () => undefined, setClassifier(spec) { current.classifier = spec; return undefined }, setClassifierEnabled(on) { current.classifierOff = !on }, appearance() {}, access: { list: () => [], add() {}, async revoke() {} } }
+  return { setLimit(limit) { current.limit = limit }, state: () => current, models: () => [current.model], command: async text => { commands.push(text); if (text === "/think on") current.thinking = true }, reload() {}, async switch() { return undefined }, rememberBlockedBy: () => undefined, setClassifier(spec) { current.classifier = spec; return undefined }, setClassifierEnabled(on) { current.classifierOff = !on }, startInBypass() { commands.push("save bypass") }, appearance() {}, access: { list: () => [], add() {}, async revoke() {} } }
 }
 
 test("opening or cancelling settings triggers no check, compaction or toggle change", async () => {
   const commands: string[] = []
   await settings({ ask: async () => { throw new Error("must not ask for a typed command") }, say() {}, choose: async (_title, items) => {
     expect(items.find(item => item.value === "model")?.current).toBe("local/test")
-    expect(items.find(item => item.value === "interface")?.current).toBe("zh")
+    expect(items.find(item => item.value === "interface")?.current).toBe("中文")
     throw new InputCancelled()
   } }, host(commands))
   expect(commands).toEqual([])
+})
+
+test("the list says what a setting is, in the user's language, not how it is stored", async () => {
+  const shown = async (patch: Partial<SettingsState>) => {
+    let rows: Choice[] = []
+    await settings({ ask: async () => "", say() {}, choose: async (_title, items) => { rows = items; return "back" } }, host([], { ...state(), ...patch }))
+    return Object.fromEntries(rows.map((row) => [row.value, row.current]))
+  }
+  try {
+    for (const language of ["zh", "ja"] as const) {
+      setInterfaceLanguage(language)
+      const rows = await shown({ thinking: undefined, trust: "checking" })
+      for (const key of ["theme", "toolOutput", "animation", "reasoning", "thinking", "effort", "access", "trust", "interface", "reply", "check", "agentflow"]) {
+        expect(rows[key], key).toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/)
+      }
+      // One setting asked in two places has one name for "not set"
+      expect(rows["effort"]).toBe(rows["thinking"]!)
+    }
+  } finally { setInterfaceLanguage("en") }
 })
 
 test("cancelling a submenu returns to settings, and after a change the state is re-read and settings stay usable", async () => {
@@ -37,9 +58,21 @@ test("cancelling a submenu returns to settings, and after a change the state is 
 test("model selection offers the existing candidates, never asks to retype the model name", async () => {
   const commands: string[] = [], h = host(commands)
   let switched = ""
-  h.switch = spec => { switched = spec; return undefined }
+  h.switch = async spec => { switched = spec; return undefined }
   await settings({ ask: async () => { throw new Error("must not ask for a typed model name") }, say() {}, choose: async (_title, items) => { expect(items.some(item => item.value === "local/test")).toBe(true); return "local/test" } }, h, "model")
   expect(switched).toBe("local/test")
+})
+
+test("★ bypass is a decision of its own: a warning first, then this session or every start", async () => {
+  const pick = async (answer: string) => {
+    const commands: string[] = [], said: string[] = [], choices = ["permission", "bypass", answer, "back"]
+    await settings({ ask: async () => "", say: (text) => { said.push(text) }, choose: async () => choices.shift()! }, host(commands))
+    expect(said.join()).toContain("git push")
+    return commands
+  }
+  expect(await pick("keep")).toEqual([])
+  expect(await pick("session")).toEqual(["/permission bypass"])
+  expect(await pick("start")).toEqual(["save bypass", "/permission bypass"])
 })
 
 test("changing only the context window keeps the output limit and shows the new value at once", async () => {

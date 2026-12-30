@@ -1,94 +1,92 @@
 /**
- * Assembling the system prompt.
+ * Assembling the system prompt: templates and blocks, in the order that serves the cache.
  *
- * The default/Anthropic templates are adapted from opencode (MIT); their notices are in
- * NOTICE (a .txt template can't carry a header of its own — it goes to the model
- * verbatim). The changes go beyond renaming: much of the upstream template points at
- * Task / TodoWrite / WebFetch, tool names that **don't exist here**. Leaving them in is not
- * harmless — the model dutifully calls a tool that doesn't exist, gets an error, tries
- * again, and a whole turn burns on it. So those passages were deleted, not commented out.
+ * The default/Anthropic templates began as adaptations from opencode (MIT); their notices are
+ * in NOTICE (a .txt template can't carry a header of its own, it goes to the model verbatim).
  *
- * ── Why the return value is an array ──
- * Two parts, matching the two system messages that finally go out:
- *   [0] template                  — fully static, constant for the process lifetime;
- *                                   the longest cacheable prefix
- *   [1] environment + conventions — changes when the date, project or host
- *                                   permissions change
- * The order cannot be reversed: once something that changes goes first, however stable
- * the rest is does not help — the cache hits by prefix.
- * The Codex profile is separately authored and opt-in until repeated model evaluations
- * justify a default change. It shares the same safety/trust/environment tail. Length
- * alone is not a reason to delete instructions, and profile wording must not infer host
- * capabilities from a provider's name.
+ * ── Two parts ──
+ *   [0] template, safety, untrusted   the same in every session of every project
+ *   [1] everything of this session    built once when it starts, never again
+ * They become the two system messages with a cache breakpoint each. The order can't be
+ * reversed: a cache hits by prefix, so what changes most stands last. What changes *during*
+ * a session isn't in here at all; it is announced in the conversation (session-note.ts).
+ *
+ * ── Profiles ──
+ * "full" has three templates, because the models differ in how they finish, check and
+ * report; what is the same for all of them is in safety.ts and untrusted.ts. "compact" is
+ * for what a small machine runs: templates/local.txt says it all, and safety and untrusted
+ * are left out, being summed up there.
  */
 import ANTHROPIC_TEMPLATE from "./templates/anthropic.txt" with { type: "text" }
 import DEFAULT_TEMPLATE from "./templates/default.txt" with { type: "text" }
+import LOCAL_TEMPLATE from "./templates/local.txt" with { type: "text" }
 import CODEX_TEMPLATE from "./templates/openai-codex.txt" with { type: "text" }
 import { replyInstruction, type LanguageChoice } from "../i18n/index.ts"
-import { agentflowBlock } from "./agentflow.ts"
-import { MAX_FLOW_ALIVE_JOBS } from "../agent/flow.ts"
-import { mcpBlock } from "./mcp.ts"
-import { skillCatalogue, type SkillSet } from "./skills.ts"
+import type { ModelInfo, ModelProfile } from "../llm/types.ts"
+import { agentflowBlock, type FlowBlock } from "./agentflow.ts"
 import { environmentBlock, type EnvInput } from "./env.ts"
-import { planBlock } from "./plan.ts"
-import { safetyBlock } from "./safety.ts"
-import { untrustedBlock } from "./untrusted.ts"
 import { discoverInstructions, renderInstructions, type InstructionFile } from "./instructions.ts"
+import { mcpBlock } from "./mcp.ts"
+import { safetyBlock } from "./safety.ts"
+import { skillCatalogue, type SkillSet } from "./skills.ts"
+import { subagentBlock } from "./subagent.ts"
+import { untrustedBlock } from "./untrusted.ts"
 
-export type PromptTemplate = "anthropic" | "default"
+export type TemplateName = "anthropic" | "default" | "openai-codex"
+
+/**
+ * By the model's name, wherever it is served: a gateway lists `vendor/claude-…`, and there
+ * the Claude template fits as well as at the vendor. The Codex text comes only by an
+ * explicit setting, because it belongs together with apply_patch.
+ */
+export function templateFor(info: Pick<ModelInfo, "ref" | "promptTemplate" | "promptProfile">): TemplateName {
+  if (info.promptProfile === "openai-codex") return "openai-codex"
+  if (info.promptTemplate === "anthropic" || /(^|[/.])claude-/i.test(info.ref.modelID)) return "anthropic"
+  return "default"
+}
+
+const TEMPLATES: Record<TemplateName, string> = {
+  anthropic: ANTHROPIC_TEMPLATE.trim(),
+  default: DEFAULT_TEMPLATE.trim(),
+  "openai-codex": CODEX_TEMPLATE.trim(),
+}
+
+/** ★ The last section of all three templates. A subagent talks to nobody, so it is cut here */
+const FOR_THE_USER = "\n# Talking to the user\n"
 
 export interface SystemInput extends EnvInput {
-  template: PromptTemplate
-  /** Selected by model capabilities/config, never guessed from a provider's display ID. */
-  profile?: "generic" | "anthropic" | "openai-codex"
+  /** Only matters in the full profile */
+  template: TemplateName
+  profile?: ModelProfile
+  role?: "main" | "subagent"
   home?: string
   configDirectory?: string
-  /** If already discovered, pass them straight in to avoid re-reading disk every turn */
+  /** If already discovered, pass them in to avoid reading the disk again */
   instructions?: InstructionFile[]
+  /** Per file. See ContextLimits.instructionBytes */
+  instructionBytes?: number
+  /** See DiscoverInput */
+  closedBy?(path: string): string | undefined
   /** Language the model should answer in. Defaults to auto (follow the user's language) */
   replyLanguage?: LanguageChoice
-  /**
-   * If agentflow is on, the size of the concurrency window. Leave it out when it is off.
-   *
-   * ★ The subagent's copy of system **must not carry this section**: it has no `task` in
-   *   hand, and orchestration has nothing to do with it (see subagentSystem in
-   *   cli/main.ts).
-   */
-  agentflow?: number
-  /**
-   * The name typed on the command line, for the "how to configure a new provider" text
-   * (the alfa-config built-in skill, prompt/skills/alfa-config.md).
-   *
-   * Passed in from the cli layer rather than importing programName() here: to this day
-   * prompt/ does not depend on cli/, and adding that edge for one string is not worth it —
-   * besides, only cli knows this value in the first place.
-   */
-  program?: string
-  /**
-   * Which skills this session has. **Only the catalogue goes into system** (name + one
-   * line); the body is fetched by name through the `skill` tool — see the opening section
-   * of prompt/skills.ts.
-   */
+  /** Only when agentflow is on as the session starts. Never for a subagent: it has no `task` */
+  agentflow?: Omit<FlowBlock, "profile">
+  /** The catalogue, one line per skill. Not given = there is none, or no `skill` tool is declared */
   skills?: SkillSet
-  /**
-   * Names of the MCP servers already connected. Empty (or not given) → the whole section
-   * is not sent — someone who has not connected a single server should not pay a single
-   * token for it.
-   */
-  mcpServers?: string[]
+  /** Names of the MCP servers connected at the start */
+  mcpServers?: readonly string[]
+  /** Those of them whose tools are only reachable through more_tools */
+  mcpDeferred?: readonly string[]
+  /** And those of which that is so for some tools */
+  mcpPartlyDeferred?: readonly string[]
+  /** What a host program or a flag adds. Near the end, so it counts for more than the rest */
+  append?: string
   /**
    * Whether this folder's instruction files may go into the prompt. Defaults to true.
    *
-   * ★ When false, **not a word from the project-sourced ones is sent**; the global one
-   *   (`~/.config/alfa/AGENTS.md`) is still sent — the user wrote that to themselves, and
-   *   it has nothing to do with which repository they happen to be standing in.
-   *
-   *   The filtering lives here rather than in discoverInstructions because "which ones
-   *   were read" and "which ones go out this time" are two questions: `/instructions` has
-   *   to be able to list the blocked ones too, otherwise the user sees "I clearly wrote
-   *   AGENTS.md and it ignores it", with no clue anywhere on screen.
-   *
-   * For who decides this, see trustsProjectInstructions in config/folders.ts.
+   * ★ When false, not a word of the project's own is sent; the global file still is, the
+   *   user wrote that one. Filtered here and not in discoverInstructions, because
+   *   `/instructions` has to list the ones held back too.
    */
   trustProject?: boolean
 }
@@ -96,7 +94,7 @@ export interface SystemInput extends EnvInput {
 export interface SystemPrompt {
   /** Fed directly into LLMRequest.system */
   parts: string[]
-  /** Convention files actually in effect, for the CLI startup line "loaded AGENTS.md ×2" */
+  /** Instruction files actually in effect */
   instructions: InstructionFile[]
 }
 
@@ -108,64 +106,33 @@ export function buildSystem(input: SystemInput): SystemPrompt {
       root: input.root,
       ...(input.home ? { home: input.home } : {}),
       ...(input.configDirectory ? { configDirectory: input.configDirectory } : {}),
+      ...(input.instructionBytes ? { maxFileBytes: input.instructionBytes } : {}),
+      ...(input.closedBy ? { closedBy: input.closedBy } : {}),
     })
-  // See the star on SystemInput.trustProject
   const instructions = input.trustProject === false ? found.filter((file) => file.scope === "global") : found
+  const profile = input.profile ?? "full"
+  const subagent = input.role === "subagent"
 
-  const profile = input.profile ?? (input.template === "anthropic" ? "anthropic" : "generic")
-  const template = profile === "openai-codex" ? CODEX_TEMPLATE : profile === "anthropic" ? ANTHROPIC_TEMPLATE : DEFAULT_TEMPLATE
-
-  // Conventions first, environment after: conventions are long-lived project-level facts,
-  // while the environment carries a date that changes daily. Order inside one message
-  // does not affect caching; it affects the model's attention weighting — the later, the
-  // more likely to be followed, and "what's today's date" is precisely the one that least
-  // needs emphasis.
-  //
-  // The language instruction goes **last**: by the same logic, of these three it is the
-  // one that most needs to actually be obeyed. It changes with /language, so it breaks
-  // the prompt cache once — only once, whereas "told to use Japanese yet still replying
-  // in English" is something the user sees immediately.
-  // The judgement section goes first: it is the test the model applies to everything it
-  // does, not background information. The blocks after it (project conventions,
-  // environment, language) are all "facts", while this one is "how to think"
-  //
-  // ★ Project memory is **not here**. It was once spliced onto the tail of this part; it
-  //   now hangs in a memory part on the first message of a new session (see
-  //   session/schema.ts), added and removed via tool/memory.ts. The reason: it has to be
-  //   accounted for separately and have a change log of its own — spliced into system,
-  //   `/context` would only show "system 12k", and the question that report exists to
-  //   answer is exactly "which block to cut".
-  const tail = [
-    safetyBlock(),
-    // Right after safety. These two blocks are a pair: one judges "can this be undone
-    // once done", the other "who said this". The rest are all facts; only these two are
-    // tests
-    untrustedBlock(),
-    // After judgement, before facts: like safety, it is "how to work", not background
-    // information
-    planBlock(),
-    // Right after the plan section. When on, it covers the other half of the same thing:
-    // the plan answers "how many steps is this", this section answers "which of those
-    // steps should be dispatched, and who waits for whom"
-    input.agentflow !== undefined ? agentflowBlock(input.agentflow, MAX_FLOW_ALIVE_JOBS) : "",
-    renderInstructions(instructions),
-    environmentBlock(input),
-    // Right after the environment block: both speak to the same kind of thing — "where
-    // you are standing" and "what ready-made plays you have at hand". ★ **Only the
-    // catalogue** is here: one line per skill. It replaced "how to configure alfa itself",
-    // which used to be spliced in whole (5268 chars ≈ 1300 tokens, unconditionally in
-    // every request of every session, while only one percent of turns actually needed
-    // it) — that text is now the body of the alfa-config built-in skill, arriving only
-    // when named. The context tool follows the same on-demand criterion
+  const fixed = profile === "compact"
+    ? [LOCAL_TEMPLATE.trim()]
+    : [subagent ? forSubagent(TEMPLATES[input.template]) : TEMPLATES[input.template], safetyBlock(), untrustedBlock()]
+  const session = [
+    !subagent && input.agentflow ? agentflowBlock({ ...input.agentflow, profile }) : "",
+    subagent ? "" : mcpBlock(input.mcpServers ?? [], input.mcpDeferred, input.mcpPartlyDeferred),
     input.skills ? skillCatalogue(input.skills) : "",
-    // Right after the catalogue: both answer "what do you have at hand", and this one
-    // adds **where they are** — MCP tools look exactly like built-in ones in the tool
-    // list, yet calling them leaves this machine
-    mcpBlock(input.mcpServers ?? []),
+    renderInstructions(instructions),
+    environmentBlock(input, profile),
+    subagent ? "" : input.append?.trim() ?? "",
+    // Late, so it is really followed: "told to use Japanese, still answers in English" is
+    // something the user sees at once
     replyInstruction(input.replyLanguage ?? "auto"),
+    subagent ? subagentBlock(profile) : "",
   ]
-    .filter((block) => block.length > 0)
-    .join("\n\n")
+  const join = (blocks: string[]): string => blocks.filter((block) => block.length > 0).join("\n\n")
+  return { parts: [join(fixed), join(session)], instructions }
+}
 
-  return { parts: [template.trim(), tail], instructions }
+function forSubagent(template: string): string {
+  const at = template.indexOf(FOR_THE_USER)
+  return at < 0 ? template : template.slice(0, at).trimEnd()
 }

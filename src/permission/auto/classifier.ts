@@ -1,21 +1,12 @@
 /**
  * What a classifier backend is: evidence in, a probability per level per question out.
  *
- * ★ The backend only scores. Whether the operation runs is decided by policy.ts, in
- *   code, from those scores — so swapping the LLM for a dedicated classifier (Jev and the
- *   like) changes how fast and how calibrated the numbers are, never what they mean or
- *   what the agent is told. It also keeps arithmetic out of the model: "the highest of
- *   three scores against a threshold" is something a classifier is documented to be bad
- *   at and code is not.
+ * ★ It only scores. Whether the operation runs is decided in code, by policy.ts, so another
+ *   backend changes how fast and how calibrated the numbers are, never what they mean. A dedicated
+ *   classifier returns distributions, and "30% chance of severe harm" is worth acting on; a chat
+ *   model that names one level returns that one.
  *
- * Distributions rather than single levels because that is what a calibrated classifier
- * returns, and the policy can use it ("30% chance of severe harm" is worth acting on). An
- * LLM that only names a level returns a one-hot distribution, and the policy then reduces
- * to plain level comparisons.
- *
- * A backend throws ClassifierError when it cannot produce scores (unreadable answer,
- * provider error). That is a failure of the review, not a risk verdict, and the agent is
- * told so; see index.ts.
+ * It throws ClassifierError when it can't score. That is no risk verdict, see index.ts.
  */
 import type { AgentExecutionContext } from "../../llm/types.ts"
 import type { Dimension, ScoreQuestion } from "./rubric.ts"

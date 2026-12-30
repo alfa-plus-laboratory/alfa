@@ -64,12 +64,18 @@
  * ⚠ The tool list is **filtered, never reordered**: it is the earliest cache prefix, and
  *   the registry's sorted order is what makes it stable (see tool/registry.ts).
  */
+import { atPrompt } from "../env/reader.ts"
 import { forgetReads } from "../fs/freshness.ts"
 import { killAll as killProcessJobs } from "../tool/bash/jobs.ts"
+import { appendOutput, cursor, drain, exited, waitForChange, wake, type JobOutput } from "../tool/job-output.ts"
 import { inspectLocalText, LOCAL_SOURCES } from "../tool/untrusted.ts"
-import { newMessageID, newPartID, newSessionID } from "../session/id.ts"
+import { note } from "../prompt/note.ts"
+import { callHint } from "../tool/hint.ts"
+import { newSessionID } from "../session/id.ts"
+import { delay } from "../util/delay.ts"
+import { appendUserMessage } from "./user-message.ts"
 import type { Store } from "../session/store.ts"
-import type { MessageWithParts, ToolPart } from "../session/schema.ts"
+import type { ToolPart } from "../session/schema.ts"
 import type { LLMStreamFn, ModelInfo, ModelRef, ReasoningEffort, Tokens } from "../llm/types.ts"
 import type { ToolContext, ToolDef } from "../tool/types.ts"
 import {
@@ -81,10 +87,15 @@ import {
   type JobSnapshot,
   type StartAgentInput,
 } from "../tool/background.ts"
+import type { LanguageChoice } from "../i18n/index.ts"
+import { answerText } from "./answer.ts"
+import { createRelief } from "./auto-compact.ts"
+import { createCompactor } from "./compact.ts"
+import { fixedTokens } from "./context.ts"
 import { Emitter, type UIEvent } from "./events.ts"
 import { MAX_AGENT_JOBS, MAX_ALIVE_JOBS, MAX_FLOW_ALIVE_JOBS } from "./flow.ts"
 import { contextTokens } from "./tokens.ts"
-import { isSettled, Loop } from "./loop.ts"
+import { isSettled, Loop, type LoopDeps, type RunResult, type Verdict } from "./loop.ts"
 
 /**
  * The window and the total both live in agent/flow.ts — config validation and the
@@ -116,9 +127,6 @@ const HANDOFF_CHARS = 8_000
  * hundred ms buy "bad credentials show up on the spot"
  */
 const SETTLE_MS = 400
-
-/** Max characters of a subagent's output kept in memory */
-const MAX_KEEP_CHARS = 200_000
 
 /**
  * The line between the report and the process.
@@ -162,8 +170,11 @@ export interface SubagentDeps {
    * @param model The job's own model, when the task chose one. The list depends on it:
    *   the Responses codex profile swaps edit/write for apply_patch, and a subagent on that
    *   model with the main model's list would be handed tools its prompt never mentions
+   * @param only The task's own `tools`: then these are all declared, whatever the window
    */
-  tools(model?: ModelInfo): ToolDef<any>[]
+  tools(model?: ModelInfo, only?: readonly string[]): ToolDef<any>[]
+  /** Every name a task may put in `tools`, also those behind more_tools. Absent = what tools() lists */
+  toolNames?(model?: ModelInfo): string[]
   /**
    * The subagent's system. Static — the job itself goes in the first user message; don't
    * splice it in here and wreck the cache
@@ -172,7 +183,13 @@ export interface SubagentDeps {
    *   model (an OpenAI subagent must not get the Anthropic template), and so does the
    *   `model:` line the environment block reports
    */
-  system(model?: { spec: string; info: ModelInfo }): string[]
+  system(model?: { spec: string; info: ModelInfo }, only?: readonly string[]): string[]
+  /**
+   * What holds in the session, one sentence each (openingLines in prompt/session-note.ts).
+   *
+   * @param all also what a small model needs no word about
+   */
+  openingLines?(model?: ModelInfo, all?: boolean): string[]
   /**
    * Turn a task's `model` into something runnable, or throw a sentence the calling model
    * can act on (unknown provider, no key — and what is configured instead). Absent =
@@ -184,6 +201,8 @@ export interface SubagentDeps {
    * that doesn't set its own. Absent or undefined = the provider's default
    */
   effort?(): ReasoningEffort | undefined
+  /** The reply language, for the summary when a subagent's window is full. Absent = that of its job */
+  language?(): LanguageChoice
   /**
    * @param job Which subagent this call belongs to. **Not just the sessionID** — the
    *   permission dialog has to say who's asking: when a dialog pops up while the user is
@@ -234,15 +253,16 @@ export interface SubagentDeps {
    * Returns false / absent = off: window MAX_AGENT_JOBS, total MAX_ALIVE_JOBS.
    */
   flow?(): number | false
+  /** How many may be queued or running while agentflow is on. Default MAX_FLOW_ALIVE_JOBS */
+  flowTotal?(): number
 }
 
 export class TooManyAgentsError extends Error {
   constructor(limit: number, flow: boolean) {
     super(
-      `Too many subagents already queued or running (${limit}). ` +
-        `Their answers arrive on their own — wait for some of them, or stop the ones you no longer need ` +
-        `(job tool, action "kill").` +
-        (flow ? "" : ` If this job really does split into more parts than that, ask the user to turn on agentflow.`),
+      `Not started: ${limit} subagents are queued or running, and that is the limit. Send this one when a report has come in, ` +
+        `or stop one you no longer need with ${callHint("job")}, action kill.` +
+        (flow ? "" : atPrompt(" If the work really has more parts, the user can raise the limit with /agentflow.", "")),
     )
     this.name = "TooManyAgentsError"
   }
@@ -260,13 +280,13 @@ interface JobSetup {
 }
 
 export class UnknownAgentError extends Error {
-  constructor(id: string) {
-    super(`No subagent named "${id}". Use the job tool with action "list" to see what is running.`)
+  constructor(id: string, names: readonly string[]) {
+    super(`There is no job "${id}". You have: ${names.join(", ") || "none"}.`)
     this.name = "UnknownAgentError"
   }
 }
 
-interface AgentJob {
+interface AgentJob extends JobOutput {
   id: string
   /**
    * The first line of the brief. It's what the receipts and `job list` show — the name
@@ -280,7 +300,6 @@ interface AgentJob {
    */
   workdir: string
   controller: AbortController
-  status: "queued" | "running" | "exited"
   /**
    * Gone for good: no longer listed, read, messaged or woken — the same as a subagent of
    * another session (see owns). Only discard() sets it. Its session stays in the store.
@@ -295,7 +314,7 @@ interface AgentJob {
   awaiting?: (text: string) => void
   /**
    * The text it was given. **Held here while it's queued** — what actually goes out also
-   * has what the jobs it waits on hand back spliced in front (see briefFor), and those
+   * has what the jobs it waits on hand back put in front (see opening), and those
    * don't exist yet.
    */
   prompt: string
@@ -311,6 +330,8 @@ interface AgentJob {
    * AgentJobs.resume).
    */
   after: string[]
+  /** What it was last told about the session */
+  told?: string
   /** See JobSetup. Kept across resume */
   setup: JobSetup
   /**
@@ -354,17 +375,6 @@ interface AgentJob {
    * go; see deliverReport
    */
   parentSessionID: string
-  /** All the output produced so far */
-  seen: string
-  /**
-   * Length already handed to the model. Next time only the new part is given — the same
-   * cursor semantics as on the process side
-   */
-  cursor: number
-  /** The user's slash-command view advances independently from the model's context */
-  userCursor: number
-  waiters: Array<() => void>
-  exitWaiters: Array<() => void>
 }
 
 export class SubagentJobs implements AgentJobs {
@@ -434,7 +444,7 @@ export class SubagentJobs implements AgentJobs {
       this.deps.onChange?.()
       return snapshot(job, this.feedsOf(id))
     }
-    return this.launch(job, this.briefFor(job))
+    return this.launch(job)
   }
 
   /**
@@ -449,9 +459,9 @@ export class SubagentJobs implements AgentJobs {
    * last run. Dispatching a blank one instead means re-explaining the whole background, and
    * what it reads is the same batch of files all over again.
    */
-  async resume(id: string, prompt: string, kind: Delivery = "assignment"): Promise<JobSnapshot> {
+  async resume(id: string, prompt: string): Promise<JobSnapshot> {
     const job = this.mine(id) ?? this.bySession(id)
-    if (!job) throw new UnknownAgentError(id)
+    if (!job) throw new UnknownAgentError(id, this.names())
     id = job.id
     if (job.status !== "exited") {
       throw new Error(
@@ -490,7 +500,7 @@ export class SubagentJobs implements AgentJobs {
       this.deps.onChange?.()
       return snapshot(job, this.feedsOf(id))
     }
-    return this.launch(job, text, kind)
+    return this.launch(job)
   }
 
   /**
@@ -505,7 +515,7 @@ export class SubagentJobs implements AgentJobs {
    *
    * ⚠ "Running" writes into a session another loop is writing: the second writer the
    *   header of session/store.ts warns about. It is safe for the same reason the user's
-   *   mid-turn messages are (cli/main.ts injectUser): the loop only reads at step
+   *   mid-turn messages are (steer in host/session-turn.ts): the loop only reads at step
    *   boundaries, and a message landing after its last check is caught by the re-run in
    *   launch().
    * ★ It goes in as an ordinary user message, not a synthetic one: the dispatching agent
@@ -514,7 +524,7 @@ export class SubagentJobs implements AgentJobs {
    */
   async message(to: string, text: string): Promise<string> {
     const job = this.mine(to) ?? this.bySession(to)
-    if (!job) throw new UnknownAgentError(to)
+    if (!job) throw new UnknownAgentError(to, this.names())
     const body = text.trim()
     if (body.length === 0) throw new Error("text is required: the message itself.")
     if (job.awaiting) {
@@ -524,7 +534,8 @@ export class SubagentJobs implements AgentJobs {
       return `Delivered to "${job.id}". It was waiting on you; this is its answer, and it carries on now.`
     }
     if (job.status === "running") {
-      appendUserText(this.deps.store, job.sessionID, `${MESSAGE_HEADING}\n\n${body}`)
+      // Its loop may be running: see the ⚠ on message()
+      appendUserMessage(this.deps.store, { sessionID: job.sessionID, text: this.fromMainAgent(job, body) })
       this.append(job, `--- message from the main agent: ${firstLine(body).slice(0, 120)} ---`)
       return `Delivered to "${job.id}". It is working and reads this at its next step. Its answer still reaches you on its own.`
     }
@@ -532,7 +543,7 @@ export class SubagentJobs implements AgentJobs {
       job.prompt = `${job.prompt}\n\n# Added by the main agent before you started\n\n${body}`
       return `"${job.id}" has not started yet; this was added to its brief.`
     }
-    await this.resume(job.id, body, "message")
+    await this.resume(job.id, body)
     return `"${job.id}" had finished; this woke it with its whole conversation. Its answer will reach you on its own.`
   }
 
@@ -579,7 +590,7 @@ export class SubagentJobs implements AgentJobs {
    * twice and sooner or later you get "wound down on start, forgot to on wake-up", the kind
    * of bug that only shows itself on the second run.
    */
-  private async launch(job: AgentJob, prompt: string, kind: Delivery = "assignment"): Promise<JobSnapshot> {
+  private async launch(job: AgentJob): Promise<JobSnapshot> {
     const { id, sessionID } = job
     // ★ These two lines must come **before the first await**. pump() releases jobs one at
     //   a time and relies on the count from running() to know how many window slots are
@@ -599,18 +610,39 @@ export class SubagentJobs implements AgentJobs {
     const unsubscribe = emitter.on((event) => { this.observe(job, event); this.deps.onToolEvent?.(job.id, event) })
 
     const { model, tools } = job.setup
+    // Asked once per run: both stand at the front of every request, and a change in either
+    // makes the server read the whole conversation again
+    let equipment: { tools: ToolDef<any>[]; system: string[] } | undefined
+    const equip = () => (equipment ??= {
+      // Filtered, never reordered — see the ⚠ in the file header
+      tools: tools
+        ? this.deps.tools(model?.info, tools).filter((tool) => tools.includes(tool.id) || ALWAYS_GRANTED.has(tool.id))
+        : this.deps.tools(model?.info),
+      system: this.deps.system(model, tools),
+    })
     // Read at each start, like the model: a woken subagent that inherited its effort
     // follows an /effort changed since its last run
     const effort = job.setup.effort ?? this.deps.effort?.()
-    const loop = new Loop({
+    const info = () => model?.info ?? this.deps.info(), modelRef = () => model?.ref ?? this.deps.model()
+    // Of its own: nobody can type /compact here, so a subagent that filled its window was over
+    const relief = createRelief({
+      store: this.deps.store, emitter, cwd: this.deps.directory, info,
+      fixedTokens: () => fixedTokens(equip().system, equip().tools),
+      lines: () => [`Your name in this session is "${job.id}".`, ...(this.deps.openingLines?.(model?.info) ?? [])],
+      compact: createCompactor({
+        stream: this.deps.stream, model: modelRef, info, language: () => this.deps.language?.() ?? "auto",
+        execution: () => ({ sessionId: sessionID, rootSessionId: job.parentSessionID, agentInstanceId: sessionID, parentAgentInstanceId: job.parentSessionID, depth: 1 }),
+      }),
+    })
+    const loopDeps: LoopDeps = {
       store: this.deps.store,
       emitter,
       stream: this.deps.stream,
-      // Filtered, never reordered — see the ⚠ in the file header
-      tools: tools
-        ? () => this.deps.tools(model?.info).filter((tool) => tools.includes(tool.id) || ALWAYS_GRANTED.has(tool.id))
-        : () => this.deps.tools(model?.info),
-      system: () => this.deps.system(model),
+      info,
+      relieve: relief.relieve,
+      tools: () => equip().tools,
+      system: () => equip().system,
+      opening: () => this.opening(job),
       makeToolContext: (call) => this.deps.makeToolContext({ id, sessionID }, call),
       ...(this.deps.memory ? { memory: this.deps.memory } : {}),
       ...(this.deps.gitContext ? { gitContext: this.deps.gitContext } : {}),
@@ -619,7 +651,8 @@ export class SubagentJobs implements AgentJobs {
       //   runs in the background would both fight each other for the machine and report a
       //   "half-edited" intermediate state as a failure — a failure nobody can see, which
       //   would only leave the subagent wrestling with itself in the background
-    })
+    }
+    const loop = new Loop(loopDeps)
 
     const runOnce = (text?: string) => loop.run({
       execution: {
@@ -628,26 +661,21 @@ export class SubagentJobs implements AgentJobs {
         parentAgentInstanceId: job.parentSessionID, depth: 1,
       },
       sessionID,
-      model: model?.ref ?? this.deps.model(),
+      model: modelRef(),
       ...(effort ? { effort } : {}),
       ...(text !== undefined ? { text } : {}),
       abortSignal: job.controller.signal,
     })
-    // The tool receipt knows the reserved ID, but the worker cannot see that receipt.
-    // Keep identity with the assignment so all workers retain the shared system prefix.
-    const opening = `# Assigned subagent identity
-Your assigned job ID is ${JSON.stringify(id)}. Use this exact ID when asked for your own name or identity; do not infer it from the project or another agent's report.
-
-${kind === "message" ? MESSAGE_HEADING : "# Assignment"}
-${prompt}`
+    // Woken up, it reads this below a conversation of its own
+    const brief = this.deps.store.hasUserMessage(sessionID) ? this.fromMainAgent(job, job.prompt) : job.prompt
     const run = (async () => {
-      let result = await runOnce(opening)
+      let result = await runOnce(brief)
       let steps = result.steps
       // ★ A message from the main agent can land after the loop's last look at history
       //   and before this line: the loop has finished, but the session ends on a user
-      //   message nobody answered. Without this, its report would be empty (lastAssistantText
+      //   message nobody answered. Without this, its report would be empty (answerText
       //   stops at that message) and the message would go unread.
-      while (!result.error && !result.interrupted && !result.hitStepLimit && !isSettled(this.deps.store.listAll(sessionID))) {
+      while (result.verdict === "answered" && !isSettled(this.deps.store.listLive(sessionID))) {
         result = await runOnce()
         steps += result.steps
       }
@@ -662,9 +690,10 @@ ${prompt}`
         // Flagged here, where the report is born, because it leaves by three doors (the
         // task tool claiming it, delivery into the main session, a follow-up's brief) and
         // each would otherwise need its own check
-        const answer = this.finalAnswer(job, result.error, result.interrupted, result.hitStepLimit)
+        const answer = this.finalAnswer(job, result)
         const warning = inspectLocalText(answer, LOCAL_SOURCES.subagent)
-        job.report = warning.length === 0 ? answer : [...warning, answer].join("\n")
+        // Behind the text it is about: read first, it is forgotten by the end
+        job.report = [answer, ...warning].join("\n")
         this.append(job, `\n${REPORT_MARK}\n${job.report}`)
         this.settle(
           job,
@@ -702,7 +731,7 @@ ${prompt}`
 
   async read(id: string, waitMs = 0, reader: JobReader = "model"): Promise<JobReadResult> {
     const job = this.mine(id)
-    if (!job) throw new UnknownAgentError(id)
+    if (!job) throw new UnknownAgentError(id, this.names())
 
     let timedOut = false
     // Queued ones can be waited on too — output comes as soon as it starts running. Waiting
@@ -716,7 +745,7 @@ ${prompt}`
 
   async suspend(id: string, reader: JobReader = "model"): Promise<JobReadResult> {
     const job = this.mine(id)
-    if (!job) throw new UnknownAgentError(id)
+    if (!job) throw new UnknownAgentError(id, this.names())
     // Stopping it = the ones waiting on it will never get what they're waiting for. **The
     // cascade must happen on the spot, and be said out loud** — skip it and they hang in
     // the queue forever (once gateOf says cancel, someone still has to carry it out); don't
@@ -756,7 +785,7 @@ ${prompt}`
    */
   async discard(id: string, reader: JobReader = "model"): Promise<JobReadResult & { removed: boolean }> {
     const job = this.mine(id)
-    if (!job) throw new UnknownAgentError(id)
+    if (!job) throw new UnknownAgentError(id, this.names())
     const result = job.status === "exited" ? { job: this.snap(job), output: drain(job, reader), timedOut: false } : await this.suspend(id, reader)
     if (job.status === "exited") job.removed = true
     else job.removeWhenDone = true
@@ -835,12 +864,24 @@ ${prompt}`
   }
 
   private maxAlive(): number {
-    return typeof this.deps.flow?.() === "number" ? MAX_FLOW_ALIVE_JOBS : MAX_ALIVE_JOBS
+    return typeof this.deps.flow?.() === "number" ? this.deps.flowTotal?.() ?? MAX_FLOW_ALIVE_JOBS : MAX_ALIVE_JOBS
   }
 
-  /** Can this queued one be released now: dependencies done, and room in the window */
+  /**
+   * Has the server room for this one? A server of one's own answers only so many requests at
+   * the same time. One more would wait there, and push the cached conversation of another
+   * agent out of its memory meanwhile, which then has to be read again.
+   */
+  private served(job: AgentJob): boolean {
+    const infoOf = (one: AgentJob) => one.setup.model?.info ?? this.deps.info()
+    const info = infoOf(job)
+    if (info.slots === undefined) return true
+    return this.running().filter((one) => infoOf(one).ref.providerID === info.ref.providerID).length < Math.max(1, info.slots)
+  }
+
+  /** Can this queued one be released now: dependencies done, and room in the window and on its server */
   private admits(job: AgentJob): boolean {
-    return this.gateOf(job) === "go" && this.running().length < this.window()
+    return this.gateOf(job) === "go" && this.running().length < this.window() && this.served(job)
   }
 
   /**
@@ -888,7 +929,9 @@ ${prompt}`
       // Window full: stop right here. **Not continue** — the ones after this were queued
       // later, and there's no reason for them to jump ahead of this one
       if (this.running().length >= this.window()) return
-      void this.launch(job, this.briefFor(job))
+      // Only its own server is full, and the next one may use another
+      if (!this.served(job)) continue
+      void this.launch(job)
     }
   }
 
@@ -915,12 +958,13 @@ ${prompt}`
       }
       const barred = wanted.filter((name) => name === "task" || name === "ask")
       if (barred.length > 0) {
+        const names = barred.join(" or ")
         throw new Error(
-          `A subagent never gets ${barred.join(" or ")}: it cannot start subagents of its own or ask the user. ` +
-            `Drop ${barred.length > 1 ? "them" : "it"} from tools.`,
+          `Not started: a subagent cannot have ${names}, because it does not start subagents and does not ask the user. ` +
+            `Send the call again without ${names} in tools.`,
         )
       }
-      const available = this.deps.tools(setup.model?.info).map((tool) => tool.id)
+      const available = this.deps.toolNames?.(setup.model?.info) ?? this.deps.tools(setup.model?.info).map((tool) => tool.id)
       const unknown = wanted.filter((name) => !available.includes(name))
       if (unknown.length > 0) {
         throw new Error(
@@ -946,7 +990,7 @@ ${prompt}`
     for (const raw of ids) {
       const id = raw.trim()
       if (id.length === 0) continue
-      if (!this.mine(id)) throw new UnknownAgentError(id)
+      if (!this.mine(id)) throw new UnknownAgentError(id, this.names())
       if (!out.includes(id)) out.push(id)
     }
     return out
@@ -999,32 +1043,46 @@ ${prompt}`
     return doomed.map((job) => job.id)
   }
 
+  private names(): string[] {
+    return this.list().map((job) => job.id)
+  }
+
   /**
-   * The brief that actually goes out: what it waited for + its own job.
+   * What stands in front of a subagent's job: its name, what holds in this session, and the
+   * reports of those it waited for.
    *
-   * ── Why dependency reports are **spliced into the brief**, not left to `job output` ──
-   * A subagent has no `task`, and no reason to know what this orchestration looks like.
-   * Give it a brief it can get to work from as soon as it's read, and it's just an ordinary
-   * subagent — orchestration exists only inside the scheduler, instead of becoming a
-   * protocol every subagent has to understand.
+   * Notes of the program, and not part of the job. The job is what the subagent is to do,
+   * and what the auto classifier takes as the reason for its calls; a report is only
+   * something to know. The reports stand here and don't have to be fetched, because a
+   * subagent has no reason to know how the work was divided up.
    */
-  private briefFor(job: AgentJob): string {
-    if (job.after.length === 0) return job.prompt
-    const blocks: string[] = []
-    for (const id of job.after) {
+  private opening(job: AgentJob): string[] {
+    const reports = job.after.flatMap((id) => {
       const dep = this.jobs.get(id)
-      if (!dep) continue
-      const text = (dep.report ?? "(it finished without saying anything)").slice(0, HANDOFF_CHARS)
-      const failed = dep.exit !== 0 ? " — THIS ONE FAILED, take it into account" : ""
-      blocks.push(`## ${id}${failed}\nIt was asked to: ${dep.description}\n\n${text}`)
-    }
-    if (blocks.length === 0) return job.prompt
-    return (
-      `You were waiting on ${job.after.length === 1 ? "another subagent" : `${job.after.length} other subagents`}. ` +
-      `${job.after.length === 1 ? "It has" : "They have"} finished, and this is what ` +
-      `${job.after.length === 1 ? "it" : "they"} reported:\n\n` +
-      `${blocks.join("\n\n")}\n\n---\n\nNow, your own job:\n\n${job.prompt}`
-    )
+      if (!dep) return []
+      const failed = dep.exit === 0 ? "" : " (failed, take that into account)"
+      return ["", `## ${id}${failed}`, `Its job was: ${dep.description}`, "", (dep.report ?? "(it finished without a word)").slice(0, HANDOFF_CHARS)]
+    })
+    job.told = this.standing(job)
+    return [
+      note([`Your name in this session is "${job.id}". The main agent gives you the job below.`, ...(this.deps.openingLines?.(job.setup.model?.info) ?? [])].join("\n")),
+      ...(reports.length > 0 ? [note(["You waited for these subagents. Their reports, as information for your job:", ...reports].join("\n"))] : []),
+    ]
+  }
+
+  /**
+   * A message below the first. It counts as much as the job did, so its text stands outside
+   * the note. One that planned in plan mode is often woken to do the work, and would go on
+   * believing that nothing may be changed.
+   */
+  private fromMainAgent(job: AgentJob, text: string): string {
+    const now = this.standing(job), changed = job.told !== undefined && job.told !== now
+    job.told = now
+    return `${note([...(changed ? ["What holds now, in place of what you were told before:", now, ""] : []), "The main agent writes to you:"].join("\n"))}\n${text}`
+  }
+
+  private standing(job: AgentJob): string {
+    return (this.deps.openingLines?.(job.setup.model?.info, true) ?? []).join("\n")
   }
 
   private snap(job: AgentJob): JobSnapshot {
@@ -1146,40 +1204,22 @@ ${prompt}`
    * The final text it handed back. Taken from **the persisted copy**, not what the stream
    * accumulated — where an interrupt rewrote it, the store is authoritative
    */
-  private finalAnswer(
-    job: AgentJob,
-    error: Error | undefined,
-    interrupted: boolean,
-    hitStepLimit = false,
-  ): string {
+  private finalAnswer(job: AgentJob, { error, interrupted, verdict }: RunResult): string {
     if (error) return `It stopped with an error: ${describe(error)}`
-    const history = this.deps.store.listAll(job.sessionID)
-    const text = lastAssistantText(history)
-    // ★ An answer that hit the step cap must be **marked**. It still writes a wrap-up
-    //   paragraph (MAX_STEPS_PROMPT forces it to), which reads exactly like a finished
-    //   report — while it's actually cut off halfway. Unmarked, the main agent would treat
-    //   an unfinished investigation as a conclusion, and this kind of mistake raises no
-    //   error
-    const clipped = hitStepLimit
-      ? "\n\n(It ran out of steps before finishing — this answer may be incomplete.)"
-      : ""
-    if (text.length > 0) return text + (interrupted ? "\n\n(Stopped before finishing; this answer may be incomplete.)" : clipped)
+    const text = answerText(this.deps.store.listAll(job.sessionID))
+    // ★ An answer that wasn't finished must be **marked**. At the step limit it still writes a
+    //   wrap-up paragraph, which reads exactly like a finished report. Unmarked, the main
+    //   agent would treat an unfinished investigation as a conclusion, and this kind of
+    //   mistake raises no error
+    const how = interrupted ? "Stopped before finishing" : UNFINISHED[verdict]
+    if (text.length > 0) return how ? `${text}\n\n(${how}; this answer may be incomplete.)` : text
     if (interrupted) return "(stopped before a final answer)"
-    return "(it finished without a final answer)"
+    return how ? `(${how}, without a final answer)` : "(it finished without a final answer)"
   }
 
   private append(job: AgentJob, text: string): void {
     if (text.length === 0) return
-    job.seen += text.endsWith("\n") ? text : text + "\n"
-    if (job.seen.length > MAX_KEEP_CHARS) {
-      const over = job.seen.length - MAX_KEEP_CHARS
-      job.seen = job.seen.slice(over)
-      // The cursor has to move along with the cut — otherwise the part cut off would count
-      // as "already read"
-      job.cursor = Math.max(0, job.cursor - over)
-      job.userCursor = Math.max(0, job.userCursor - over)
-    }
-    wake(job)
+    appendOutput(job, text.endsWith("\n") ? text : text + "\n")
     this.deps.onChange?.()
   }
 
@@ -1197,9 +1237,9 @@ ${prompt}`
     forgetReads(job.sessionID)
     // ★ The snapshot must be taken **before** pump(). It carries feeds (who's waiting on
     //   this report), and whether the report goes into the main conversation is decided by
-    //   exactly that (see deliverReport in cli/main.ts) — once pump runs, the one waiting
+    //   exactly that (see deliverReport in host/session-messages.ts) — once pump runs, the one waiting
     //   goes from queued to running and feeds turns empty on the spot. The next worker
-    //   still gets the report (briefFor reads it straight off this job), but the main
+    //   still gets the report (opening() reads it straight off this job), but the main
     //   conversation now thinks "nobody's waiting" and gets a second copy stuffed into it
     const snap = this.snap(job)
     wake(job)
@@ -1208,7 +1248,7 @@ ${prompt}`
     // ★ One that ends inside its own settle window (a mistyped model, bad credentials) is
     //   announced a tick late. The task call that started it is still awaiting launch()
     //   and claims the report as soon as it resumes; announced synchronously, the host's
-    //   delivery (deliverReport in cli/main.ts) claimed it first, and the task call — the
+    //   delivery (deliverReport in host/session-messages.ts) claimed it first, and the task call — the
     //   one place the main agent reads "why didn't it start" — got "It said nothing."
     if (job.ran) {
       const notice = { kind: "exited" as const, job: snap }
@@ -1223,24 +1263,13 @@ ${prompt}`
 
 // ─────────────────────────────────────────────── Helpers
 
-/**
- * How a woken subagent's new text is headed. A message wakes it under its own heading so
- * it reads "the main agent is talking to me", not "a second assignment"
- */
-type Delivery = "assignment" | "message"
-
-const MESSAGE_HEADING = "# Message from the main agent (the one that dispatched you)"
-
-/**
- * One plain user message into a subagent's session, while its loop may be running. See
- * the ⚠ on SubagentJobs.message
- */
-function appendUserText(store: Store, sessionID: string, text: string): void {
-  const now = Date.now()
-  const id = newMessageID()
-  store.upsertMessage({ id, sessionID, role: "user", timeCreated: now })
-  store.upsertPart({ id: newPartID(), sessionID, messageID: id, timeCreated: now, type: "text", text })
-  store.touchSession(sessionID)
+/** How a run ended that has no error and no answer it stands behind */
+const UNFINISHED: Partial<Record<Verdict, string>> = {
+  "step-limit": "It ran out of steps before finishing",
+  loop: "It was stopped because it kept making the same calls",
+  truncated: "It was cut off by the length limit",
+  "leaked-tool-call": "It was stopped because its tool calls came out as text",
+  empty: "It stopped answering",
 }
 
 function snapshot(job: AgentJob, feeds: string[] = []): JobSnapshot {
@@ -1274,55 +1303,6 @@ function hasSetup(setup: JobSetup): boolean {
   return setup.model !== undefined || setup.effort !== undefined || setup.tools !== undefined
 }
 
-function cursor(job: AgentJob, reader: JobReader): number {
-  return reader === "user" ? job.userCursor : job.cursor
-}
-
-function drain(job: AgentJob, reader: JobReader = "model"): string {
-  const out = job.seen.slice(cursor(job, reader))
-  if (reader === "user") job.userCursor = job.seen.length
-  else job.cursor = job.seen.length
-  return out
-}
-
-function wake(job: AgentJob): void {
-  const waiters = job.waiters
-  job.waiters = []
-  for (const resolve of waiters) resolve()
-  if (job.status !== "exited") return
-  const leaving = job.exitWaiters
-  job.exitWaiters = []
-  for (const resolve of leaving) resolve()
-}
-
-/** @returns true = something happened (new output or it ended), false = timed out waiting */
-function waitForChange(job: AgentJob, ms: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (value: boolean) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(value)
-    }
-    const timer = setTimeout(() => finish(false), ms)
-    timer.unref?.()
-    job.waiters.push(() => finish(true))
-  })
-}
-
-function exited(job: AgentJob): Promise<void> {
-  if (job.status === "exited") return Promise.resolve()
-  return new Promise((resolve) => job.exitWaiters.push(resolve))
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
-}
-
 /**
  * One tool call written as one line.
  *
@@ -1345,28 +1325,6 @@ function firstHint(input: unknown): string | undefined {
     if (typeof value === "string" && value.length > 0) return firstLine(value).slice(0, 80)
   }
   return undefined
-}
-
-/**
- * What the last assistant message said. Synthetic messages don't count — those are
- * reminders fed back in, not its conclusion. Explicit commentary stays in the job
- * transcript, but must not masquerade as the final report handed to its parent. Stop at
- * the current dispatch's user boundary: resuming then interrupting a commentary-only run
- * must not resurrect the previous dispatch's successful answer.
- */
-function lastAssistantText(history: MessageWithParts[]): string {
-  for (let i = history.length - 1; i >= 0; i--) {
-    const entry = history[i]!
-    if (entry.info.role === "user") break
-    if (entry.info.role !== "assistant") continue
-    const text = entry.parts
-      .filter((part) => part.type === "text" && !part.synthetic && part.responses?.phase !== "commentary")
-      .map((part) => (part.type === "text" ? part.text : ""))
-      .join("")
-      .trim()
-    if (text.length > 0) return text
-  }
-  return ""
 }
 
 function firstLine(text: string): string {

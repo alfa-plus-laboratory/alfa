@@ -2,8 +2,8 @@
  * Paths are canonicalized before authorization. The old synchronous guard is kept for
  * hosts without an authorizer; test fixtures must not turn into allow-by-default.
  */
-import { realpathSync } from "node:fs"
-import { isAbsolute, relative, resolve } from "node:path"
+import { existsSync, readlinkSync, realpathSync as byLinks } from "node:fs"
+import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path"
 
 export class OutsideWorkspaceError extends Error {
   constructor(target: string, root: string) {
@@ -23,8 +23,7 @@ export class OutsideWorkspaceError extends Error {
  * 1. the literal path after resolve — blocks ../../etc/passwd
  * 2. the real path after realpath — blocks symlinks pointing outside the workspace
  *
- * When the target doesn't exist (a file about to be created), the realpath check is done
- * on the **parent directory**.
+ * A target that doesn't exist yet is checked where it would be created, see canonicalPath.
  */
 export function assertInsideWorkspace(target: string, opts: { cwd: string; root: string }): string {
   const absolute = isAbsolute(target) ? resolve(target) : resolve(opts.cwd, target)
@@ -40,6 +39,9 @@ export function assertInsideWorkspace(target: string, opts: { cwd: string; root:
   return absolute
 }
 
+/** ⚠ On Windows only the native one says the name on the disk. The other follows links and leaves `PROJECT` and `GIT~1` as they were typed */
+const realpathSync: (path: string) => string = process.platform === "win32" ? byLinks.native : byLinks
+
 export function within(path: string, root: string): boolean {
   if (path === root) return true
   const rel = relative(root, path)
@@ -54,32 +56,89 @@ function realpathSafe(path: string): string {
   }
 }
 
+/** macOS finds a file under both Unicode forms of its name, and lists it in the one it was made with. For comparing them */
+export const oneForm: (name: string) => string = process.platform === "darwin" ? (name) => name.normalize("NFC") : (name) => name
+
 /**
- * If the target exists, realpath the target; if not, realpath its nearest existing
- * ancestor and join the remaining relative part back on.
+ * For comparing with names. On Windows with forward slashes, and without what may stand behind a
+ * name there and still opens the same file: `.env.`, `.npmrc::$DATA`
+ */
+export const plainPath: (path: string) => string = process.platform !== "win32" ? (path) => path
+  : (path) => path.replaceAll("\\", "/").replace(/([^/:]{2,}):[^/]*/g, "$1").replace(/([^/. ])[. ]+(?=\/|$)/g, "$1")
+
+/** As many as Linux follows before it gives up */
+const MAX_LINKS = 40
+
+/**
+ * On Windows: is it on another computer? ⚠ Only looking at such a path signs the user in to the
+ * computer that it names, so nobody may touch it before the user has said yes to it.
+ */
+export function isNetworkPath(path: string): boolean {
+  if (process.platform !== "win32" || !/^[\\/]{2}/.test(path)) return false
+  const share = (each: string) => parse(resolve(each)).root.toLowerCase()
+  // A project may lie on one itself, and alfa runs in it
+  if (ownShare === undefined) try { ownShare = share(realpathSync(process.cwd())) } catch { ownShare = "" }
+  return share(path) !== ownShare
+}
+let ownShare: string | undefined
+
+/**
+ * Where a path really leads, whether something is there yet or not.
+ *
+ * ★ Written to, a link with nothing behind it creates the file it names. realpath fails for
+ *   one, and then the link's own place was taken for the real one: `notes -> ../.zshenv`, which
+ *   git clones as it is, passed every check as a file of the workspace. So where realpath
+ *   gives up, the links are followed one by one.
+ *
+ * ★ And of what is there the disk says the name. macOS and Windows open a folder under several:
+ *   in another case or Unicode form, `GIT~1` for `.git`, a drive letter that stands for a folder.
+ *   A new file in it was outside the workspace, or no file of `.git`, by the name that was typed.
  */
 export function canonicalPath(path: string): string {
+  if (isNetworkPath(path)) return resolve(path)
   try {
     return realpathSync(path)
   } catch {
-    // Walk up to the first ancestor that exists
-    let probe = path
-    const tail: string[] = []
-    for (;;) {
-      const parent = resolve(probe, "..")
-      if (parent === probe) return path // nothing exists all the way to the root; return as is
-      tail.unshift(relative(parent, probe))
-      probe = parent
-      try {
-        const realParent = realpathSync(probe)
-        return resolve(realParent, ...tail)
-      } catch {
-        continue
-      }
+    const end = followed(resolve(path))
+    for (let top = dirname(end); ; top = dirname(top)) {
+      try { return join(realpathSync(top), end.slice(top.length)) } catch { if (top === dirname(top)) return end }
     }
   }
 }
 
+function followed(path: string): string {
+  const names = (text: string) => text.split(process.platform === "win32" ? /[\\/]+/ : "/")
+  let at = parse(path).root, links = 0
+  const left = names(path.slice(at.length))
+  while (left.length > 0) {
+    const name = left.shift()!
+    if (name === "" || name === ".") continue
+    // What is in front has been followed already, so its parent is the parent
+    if (name === "..") { at = dirname(at); continue }
+    const next = join(at, name)
+    let target: string | undefined
+    try { target = readlinkSync(next) } catch { /* no link, or nothing there */ }
+    // In a circle nothing can be opened either
+    if (target === undefined || ++links > MAX_LINKS) { at = next; continue }
+    const { root } = parse(target)
+    if (root) at = root
+    left.unshift(...names(target.slice(root.length)))
+  }
+  return at
+}
+
+/**
+ * Small models write `/src/a.ts` for `src/a.ts`, and again after "not found". Taken as it
+ * is, the user is asked about a place outside the project where nothing is.
+ */
+function withoutSlash(target: string, opts: { cwd: string; root: string }): string | undefined {
+  const inside = target.replace(/^\/+/, "")
+  if (inside === target || inside === "" || within(resolve(target), resolve(opts.root)) || isNetworkPath(target) || existsSync(target)) return undefined
+  return existsSync(resolve(opts.cwd, inside)) ? inside : undefined
+}
+
 export async function authorizePath(target: string, ctx: import("../tool/types.ts").ToolContext, mode: "read" | "write"): Promise<string> {
+  const meant = withoutSlash(target, ctx)
+  if (meant !== undefined) throw new Error(`There is no ${target}, but the project folder has ${meant}. Send the call again with ${meant}, without the slash in front.`)
   return ctx.access ? ctx.access.authorize(target, ctx.cwd, mode, ctx.abortSignal, ctx.owner) : assertInsideWorkspace(target, ctx)
 }

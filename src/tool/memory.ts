@@ -26,68 +26,66 @@
  * next step is to fine-tune the note it just wrote with edit, it doesn't get blocked by
  * its own gate.
  */
-import { readdirSync, rmSync, writeFileSync } from "node:fs"
+import { lstatSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { ensureDirSync } from "../fs/dir.ts"
-import { dirname, join } from "node:path"
+import { dirname, join, relative } from "node:path"
 import { z } from "zod"
+import { canonicalPath } from "../fs/guard.ts"
 import { noteRead, stampOf } from "../fs/freshness.ts"
+import { isProtectedPath } from "../permission/auto/protected.ts"
+import { leadsAway } from "../permission/auto/secrets.ts"
+import { workspacePattern } from "../permission/pattern.ts"
 import { discoverMemories, MAX_MEMOS, MAX_MEMO_BYTES, MEMORY_DIR } from "../prompt/memory.ts"
 import type { ToolDef } from "./types.ts"
 
 const Parameters = z.object({
-  action: z.enum(["save", "delete", "list"]).describe("What to do"),
-  name: z
-    .string()
-    .optional()
-    .describe(
-      'Short kebab-case slug naming what the note says, e.g. "no-auto-commit" or "tests-need-redis". Required for "save" and "delete". Saving over an existing name replaces that note.',
-    ),
-  content: z
-    .string()
-    .optional()
-    .describe('The note itself, markdown, a few lines. Required for "save".'),
+  action: z.enum(["save", "delete", "list"]),
+  name: z.string().optional().describe("Short name such as tests-need-redis. Needed for save and delete."),
+  content: z.string().optional().describe("The note, a few lines. Needed for save."),
 })
 
 type Args = z.infer<typeof Parameters>
 
-const DESCRIPTION = `Keeps notes about this project that survive between sessions. Everything stored here is loaded automatically at the start of every later session in this project, so a note is something your future self reads as fact.
+const DESCRIPTION = `Keeps notes about this project for later sessions, where you will read them as facts.
 
-Save one when you learn something that will still matter next week and that you would otherwise have to work out again:
+Save what will still matter next week and would cost you work to find out again:
+- what the user told you to remember, or had to correct more than once;
+- a fact about this project or machine that is written down nowhere: a service that must run first, a test that fails for a known reason;
+- a decision and its reason, what was ruled out, and where unfinished work stands.
+Do not save progress reports, what git, AGENTS.md or the README already say, guesses, or secrets. When in doubt, do not save.
 
-- A preference the user has stated or corrected you on more than once — how they want things named, formatted, explained, committed.
-- A standing requirement they keep repeating: "never touch the generated files", "always run the migration before the tests", "ask before you push".
-- Something about this project or machine that cost you time to find out and is written down nowhere: a service that has to be running first, a command that only works from one directory, a test that is flaky for a known reason.
-- **A decision that shapes the work, and where that work stands.** Which approach was taken and what it beat; something deliberately NOT done and why; a piece of work that is half finished and what the next step was. The code says what it does — not why this and not the obvious alternative, and not what was already ruled out. Next session that is exactly what you will be missing.
-- Anything the user tells you to remember.
-
-Do not save: the step you are on right now, a running commentary of what you changed today (git already keeps that), something already in AGENTS.md or the README, anything you are guessing at, or a secret. **When in doubt, do not save it** — an uncertain note comes back to you as fact in every future session and nobody re-checks it.
-
-Usage rules:
-- One idea per note, named after what it says rather than when you learned it. Saving over an existing name REPLACES that note — do that rather than adding a second one on the same subject.
-- **A note about a piece of work is ONE note, saved over the same name as the work moves on.** Not one per session. Two notes on the same thread is a changelog, and a changelog that loads itself into every future session is exactly what this must not become.
-- Delete a note the moment it turns out to be wrong or obsolete, in the same turn you find out. A stale note does damage every session until someone notices.
-- Do not announce that you are saving one and do not ask permission first; the call itself is visible to the user. Just do it and carry on with the actual task.
-- Notes are what you worked out. AGENTS.md is the user's own file — suggest changes to it, do not fold it in here.`
+- One subject per note, named after what it says. Saving under an existing name replaces that note, so keep one note for a piece of work and update it.
+- Delete or correct a note as soon as you see that it is wrong.
+- Do not ask before saving and do not announce it; the user sees the call.`
 
 export const MemoryTool: ToolDef<Args> = {
   id: "memory",
   description: DESCRIPTION,
   parameters: Parameters,
+  compact: {
+    description: "Keeps notes about this project for later sessions. Save what the user told you to remember or had to correct twice, a fact that was hard to find and is written nowhere, a decision with its reason, and where unfinished work stands. Do not save guesses, secrets, today's steps, or what AGENTS.md or git already says. One note per subject: save under the same name to update it, and delete it when it is wrong. Save without asking or announcing it.",
+    parameters: z.object({
+      action: z.enum(["save", "delete", "list"]),
+      name: z.string().optional().describe("Short name for what the note says, such as tests-need-redis"),
+      content: z.string().optional().describe("The note, a few lines"),
+    }),
+  },
 
   async execute(args, ctx) {
     // It only touches that one directory in the workspace, and names go through
     // normalization — path separators in the argument can't get out. So what is asked
     // here is whether "memory" as such is allowed, not whether some path is allowed
-    await ctx.ask({ permission: "memory", patterns: ["*"] })
+    await ctx.ask({ permission: "memory", patterns: ["*"], metadata: { action: args.action } })
 
     const dir = join(ctx.root, MEMORY_DIR)
 
     if (args.action === "list") {
-      const { memos, dropped } = discoverMemories(ctx.root)
+      const { memos, dropped, closed = [] } = discoverMemories(ctx.root, undefined, undefined, ctx.closedBy)
       const lines = memos.map((memo) => `- ${slugOf(memo.name)} (${memo.content.length} chars)`)
-      if (dropped > 0) lines.push(`- [${dropped} more not loaded into this session — over the size limit]`)
+      if (dropped > 0) lines.push(`- [${dropped} more not loaded into this session — over the size limit, or links to files outside the project]`)
+      lines.push(...closed.map((each) => `- [${each}]`))
       return {
-        output: memos.length === 0 ? "No notes saved for this project yet." : lines.join("\n"),
+        output: lines.length === 0 ? "No notes saved for this project yet." : lines.join("\n"),
         title: `${memos.length} note${memos.length === 1 ? "" : "s"}`,
         metadata: { truncated: false, notes: memos.length, dropped },
       }
@@ -95,6 +93,13 @@ export const MemoryTool: ToolDef<Args> = {
 
     const name = slug(args.name)
     const path = join(dir, `${name}.md`)
+    if (leadsAway(path, ctx.root)) throw new Error(`${MEMORY_DIR}/${name}.md leads to a file outside this project. Notes are not kept there; tell the user.`)
+    // Nobody is asked about a note, so it can't be a way to a hook or to a source file
+    const real = canonicalPath(dir), home = canonicalPath(ctx.root)
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() || (real !== join(home, MEMORY_DIR) && isProtectedPath(relative(home, real), home))) {
+      throw new Error(`${MEMORY_DIR}/${name}.md is a link to another file. Notes are not kept there; tell the user.`)
+    }
+    await ctx.askRules?.({ permission: "edit", patterns: [workspacePattern(path, ctx.root)], metadata: { filePath: path } })
 
     if (args.action === "delete") {
       if (!stampOf(path)) {

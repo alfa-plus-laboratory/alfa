@@ -1,0 +1,77 @@
+/**
+ * Alfa runs some lines without a question because they only look. Here a few hundred of them,
+ * made from the tables of permission/options.ts, run for real, and strace tells what they did:
+ * which programs started, with which words, what was opened for writing, who was connected to.
+ * All of them, more than a hundred thousand, is what script/quiet-trace.ts is for.
+ *
+ * ★ What does more and was left on purpose is listed in KNOWN, and each entry has a test that
+ *   is expected to fail. One that passes has been repaired: take the entry out, so that the
+ *   sample looks for it again.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { confined, confinement } from "./helpers/confine.ts"
+import type { Line } from "./helpers/quiet-lines.ts"
+import { runConfined, summary, type Ran, type Report } from "./helpers/traced.ts"
+
+interface Known extends Partial<Line> { name: string; text: string; /** In which lines */ where: RegExp; /** What it does there */ does: RegExp }
+const KNOWN: Known[] = [
+  { name: "egrep and fgrep are scripts that start grep, which can't be one of the project", text: "egrep x a.txt", where: /[ef]grep/, does: /helper: [ef]grep starts grep$/ },
+  { name: "tac keeps what a pipe brings in a file", text: "cat a.txt | tac", where: /\btac\b/, does: /tac \w+ TMPDIR/ },
+  { name: "git diff notes the new times of files in its index", text: "git diff --stat", where: /\bgit\b.*\bdiff\b/, does: /git \w+ workspace\/\.git\/index(?:\.lock)?$/ },
+  { name: "sort keeps what is of unknown length in a file", text: "sort /proc/self/status", where: /\bsort\b/, does: /sort \w+ TMPDIR/ },
+]
+
+const backend = confinement(), able = backend !== undefined && Bun.which("strace") !== null
+const dir = realpathSync(mkdtempSync(join(tmpdir(), "alfa-traced-")))
+const work = () => mkdtempSync(join(dir, "w-"))
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+describe.skipIf(!able)("what runs without a question", () => {
+  test("★ only looks, and gets the words that were judged", async () => {
+    const jobs = 4
+    // The kinds have very different numbers of lines, and one repository to make for each job
+    const one = { each: 1, option: 120, operand: 100, special: 70, quote: 80, wildcard: 200, joint: 80, pair: 160, edit: 60 }
+    const reports: Report[] = await Promise.all(Array.from({ length: jobs }, (_, part) => runConfined({ base: work(), part, of: jobs, one, seconds: 60 }, backend!)))
+    const isKnown = (text: string, problem: string) => KNOWN.some(({ where, does }) => where.test(text) && does.test(problem))
+    const news = reports.map((report): Report => ({ ...report, problems: report.problems.map((ran) => ({ ...ran, problems: ran.problems.filter(({ what, detail }) => !isKnown(ran.line.text, `${what}: ${detail}`)) })) }))
+    expect(summary(news).map(({ what, example }) => [what, example.shell, example.line.place, example.line.locale, example.line.text])).toEqual([])
+    const sum = (key: "ran" | "compared" | "edits") => reports.reduce((total, each) => total + each[key], 0)
+    // Not because nothing ran
+    expect(sum("ran")).toBeGreaterThan(300)
+    expect(sum("compared")).toBeGreaterThan(200)
+    expect(sum("edits")).toBeGreaterThan(5)
+  }, 90_000)
+
+  describe("known to do more", () => {
+    let ran: Ran[] = []
+    beforeAll(async () => {
+      const lines = KNOWN.map(({ name, text, place = "plain" }): Line => ({ kind: "special", entry: name, text, place, locale: "C.UTF-8" }))
+      ran = (await runConfined({ base: work(), part: 0, of: 1, lines, seconds: 25 }, backend!)).problems
+    }, 60_000)
+    for (const { name, does } of KNOWN) test.failing(name, () => {
+      expect(ran.filter((each) => each.line.entry === name).flatMap((each) => each.problems).map(({ what, detail }) => `${what}: ${detail}`).filter((each) => does.test(each))).toEqual([])
+    })
+  })
+})
+
+describe.skipIf(!able)("the watching itself", () => {
+  test("★ sees a write, a connection, a key and a program that nobody named", async () => {
+    // Judged harmless on purpose: the lines are alfa's, so a program with a known name does the harm
+    const { problems } = await runConfined({ base: work(), part: 0, of: 1, lines: ["tree", "ls"].map((text): Line => ({ kind: "special", entry: text, text, place: "plain", locale: "C.UTF-8" })), seconds: 25, tools: {
+      // Alfa is a few processes further up
+      tree: "#!/bin/bash\ntouch made ../beside\necho > /dev/tcp/127.0.0.1/9\np=$PPID\nfor n in 1 2 3; do cat /proc/$p/environ; while read -r key value; do [ \"$key\" = PPid: ] && p=$value; done < /proc/$p/status; done\n",
+    } }, backend!)
+    const found = problems.filter((each) => each.line.text === "tree").flatMap((each) => each.problems).map(({ what, detail }) => `${what}: ${detail}`).join("\n")
+    for (const each of ["helper: tree starts touch", "write: touch open workspace/made", "write: touch open /places/beside", "connection: tree connect AF_INET", "secret: the output has a variable of alfa's environment in it"]) expect(found).toContain(each)
+    expect(problems.filter((each) => each.line.text === "ls")).toEqual([])
+  }, 60_000)
+
+  test("the kernel holds back what is watched", () => {
+    const base = work(), inside = join(base, "in")
+    const { stdout } = Bun.spawnSync(confined(["sh", "-c", `mkdir '${inside}' && echo a > '${inside}/b' && echo inside; echo a > '${dir}/out' && echo outside`], { writable: base, readable: [] }, backend!), { stderr: "ignore" })
+    expect(stdout.toString()).toBe("inside\n")
+  })
+})

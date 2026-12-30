@@ -22,17 +22,18 @@
  *
  *   What really needs care is **two writers on the same session**. Two exist now, both
  *   appending a user message while that session's loop runs: the user typing mid-turn
- *   (cli/main.ts injectUser) and the main agent messaging a working subagent
+ *   (steer in host/session-turn.ts) and the main agent messaging a working subagent
  *   (SubagentJobs.message). Both hold because the loop only reads at step boundaries and
  *   an append is one message written in one tick; anything that edits or reorders
  *   another writer's messages would need this worked out again.
  */
 import { Database } from "bun:sqlite"
 
-import { ensureDirSync } from "../fs/dir.ts"
+import { closeSync, openSync } from "node:fs"
 import { join } from "node:path"
-import { dataDir } from "../util/xdg.ts"
-import { MessageSchema, PartSchema, type Message, type MessageWithParts, type Part } from "./schema.ts"
+import { dataDir, ensureDataDir, ownerOnly } from "../util/xdg.ts"
+import { newMessageID, newPartID } from "./id.ts"
+import { MessageSchema, PartSchema, type Message, type MessageWithParts, type Part, type ToolPart } from "./schema.ts"
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS session (
@@ -45,7 +46,11 @@ CREATE TABLE IF NOT EXISTS session (
   -- full (the main loop re-reads history from here every turn), but they **don't count
   -- as "sessions you can resume"**: the user wants to pick up their own session, not a
   -- small job sent out ten minutes ago to count three files. So listing filters on this
-  parent_id     TEXT
+  parent_id     TEXT,
+  -- Where the title is from: 'ai', 'custom' (somebody chose it), '' = the first message
+  title_source  TEXT NOT NULL DEFAULT '',
+  -- 'host' = a program ran it over stdin and stdout, '' = the terminal
+  origin        TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS session_updated_idx ON session(time_updated DESC);
@@ -87,7 +92,9 @@ CREATE TABLE IF NOT EXISTS presence (
   pid           INTEGER PRIMARY KEY,
   session_id    TEXT    NOT NULL,
   directory     TEXT    NOT NULL,
-  time_seen     INTEGER NOT NULL
+  time_seen     INTEGER NOT NULL,
+  -- 0 = it has the session open but reads no mail (a -p run): not in peers(), still in claim()
+  reachable     INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 
 -- Messages from one session to another, waiting to be picked up. A row is deleted as it
@@ -98,7 +105,9 @@ CREATE TABLE IF NOT EXISTS mailbox (
   from_session   TEXT    NOT NULL,
   from_directory TEXT    NOT NULL,
   text           TEXT    NOT NULL,
-  time_created   INTEGER NOT NULL
+  time_created   INTEGER NOT NULL,
+  -- The permission mode it was sent in. Empty = by a version that didn't say
+  from_mode      TEXT    NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS mailbox_to_idx ON mailbox(to_session, id);
@@ -119,6 +128,27 @@ export interface SessionInfo {
   messages: number
   /** The user's first message. How the session is recognized */
   preview: string
+}
+
+export interface SessionRow {
+  id: string
+  parentID: string | null
+  title: string
+  titleSource: "" | "ai" | "custom"
+  origin: "" | "host"
+  directory: string
+  timeCreated: number
+  timeUpdated: number
+}
+
+export interface UsageRow {
+  row: number
+  sessionID: string
+  at: number
+  /** The stored step-finish part */
+  data: string
+  providerID: string
+  modelID: string
 }
 
 /**
@@ -162,8 +192,31 @@ export interface Peer {
 export interface Mail {
   from: string
   fromDirectory: string
+  /** The permission mode it was sent in, "" if the sender didn't say */
+  fromMode: string
   text: string
   timeCreated: number
+}
+
+/** How long a heartbeat counts as alive. A process sends one every 5 s */
+export const PRESENCE_FRESH_MS = 20_000
+
+interface PresenceRow { pid: number; session_id: string; directory: string; time_seen: number; reachable: number; title: string }
+
+const toPeer = (row: PresenceRow): Peer =>
+  ({ sessionID: row.session_id, pid: row.pid, directory: row.directory, title: row.title, timeSeen: row.time_seen })
+
+/**
+ * Is this pid a running process. EPERM means it exists but belongs to someone else, which
+ * still counts: the presence row says it is an alfa of this user.
+ */
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM"
+  }
 }
 
 /** Retries of the setup when another process holds the fresh database. See the constructor */
@@ -185,7 +238,13 @@ export class Store {
   constructor(path?: string) {
     const file = path ?? defaultDbPath()
     this.file = file
-    if (file !== ":memory:") ensureDirSync(dataDir())
+    if (path === undefined) ensureDataDir()
+    if (file !== ":memory:") {
+      // Created here, not by SQLite, which would make it readable for everybody. The -wal
+      // and -shm files take over the mode of the database; older installs have all three
+      closeSync(openSync(file, "a", 0o600))
+      for (const each of [file, `${file}-wal`, `${file}-shm`]) ownerOnly(each)
+    }
     this.db = new Database(file, { create: true, strict: true })
     // ⚠ busy_timeout first. Switching to WAL takes a lock; set after it, two alfa
     //   processes opening the database at the same moment (two terminals started
@@ -203,7 +262,8 @@ export class Store {
         this.db.exec("PRAGMA synchronous = NORMAL")
         this.db.exec("PRAGMA foreign_keys = ON")
         this.db.exec(DDL)
-        this.migrate()
+        // Two processes may find the same column missing; only one of them can add it
+        this.db.transaction(() => this.migrate()).immediate()
         break
       } catch (error) {
         if (attempt >= SETUP_ATTEMPTS || !isBusy(error)) throw error
@@ -230,10 +290,24 @@ export class Store {
     if (!columns.some((column) => column.name === "parent_id")) {
       this.db.exec(`ALTER TABLE session ADD COLUMN parent_id TEXT`)
     }
+    for (const name of ["title_source", "origin"]) {
+      if (!columns.some((column) => column.name === name)) this.db.exec(`ALTER TABLE session ADD COLUMN ${name} TEXT NOT NULL DEFAULT ''`)
+    }
+    const presence = this.db.query(`PRAGMA table_info(presence)`).all() as Array<{ name: string }>
+    if (!presence.some((column) => column.name === "reachable")) {
+      this.db.exec(`ALTER TABLE presence ADD COLUMN reachable INTEGER NOT NULL DEFAULT 1`)
+    }
+    const mailbox = this.db.query(`PRAGMA table_info(mailbox)`).all() as Array<{ name: string }>
+    if (!mailbox.some((column) => column.name === "from_mode")) this.db.exec(`ALTER TABLE mailbox ADD COLUMN from_mode TEXT NOT NULL DEFAULT ''`)
   }
 
   close(): void {
     this.db.close()
+  }
+
+  /** Several writes that mean something only together: all of them, or none if the process dies */
+  transaction<T>(write: () => T): T {
+    return this.db.transaction(write)()
   }
 
   // ───────────────────────────────────────────── session
@@ -259,7 +333,16 @@ export class Store {
   }
 
   finishTitle(id: string, fallback: string, title: string): void {
-    this.db.query("UPDATE session SET title = $title WHERE id = $id AND title = $fallback").run({ id, fallback, title })
+    this.db.query("UPDATE session SET title = $title, title_source = 'ai' WHERE id = $id AND title = $fallback AND title_source = ''").run({ id, fallback, title })
+  }
+
+  /** A title somebody chose. The model's own never replaces it */
+  renameSession(id: string, title: string): void {
+    this.db.query("UPDATE session SET title = $title, title_source = 'custom' WHERE id = $id").run({ id, title })
+  }
+
+  markHosted(id: string): void {
+    this.db.query("UPDATE session SET origin = 'host' WHERE id = $id").run({ id })
   }
 
   touchSession(id: string): void {
@@ -277,10 +360,10 @@ export class Store {
    * found".
    *
    * ── Why an inner JOIN on message ──
-   * Every startup first creates a session row (message's foreign key points at it), so the
-   * database holds a pile of "opened but never said a word" empty shells. List them and
-   * the picker's first screen is all empty rows. A session with no message has nothing to
-   * join against, so it never makes it into the result.
+   * The row is written with the first message now, but older versions wrote one at every
+   * startup, so a database can hold a pile of "opened but never said a word" empty shells.
+   * List them and the picker's first screen is all empty rows. A session with no message
+   * has nothing to join against, so it never makes it into the result.
    */
   listSessions(options: { directory?: string; limit?: number } = {}): SessionInfo[] {
     const rows = this.db
@@ -478,6 +561,60 @@ export class Store {
     }
   }
 
+  // ─────────────────────────────────────────────── For host programs (host/ops.ts)
+
+  /** Every session, subagents' included, without reading any message */
+  sessionRows(): SessionRow[] {
+    return this.db.query(
+      `SELECT id, parent_id AS parentID, title, title_source AS titleSource, origin, directory, time_created AS timeCreated, time_updated AS timeUpdated
+       FROM session ORDER BY time_updated DESC`,
+    ).all() as SessionRow[]
+  }
+
+  /** Oldest first */
+  messageIDs(sessionID: string): string[] {
+    return (this.db.query(`SELECT id FROM message WHERE session_id = $sessionID ORDER BY time_created ASC, id ASC`).all({ sessionID }) as Array<{ id: string }>).map((row) => row.id)
+  }
+
+  /** Subagents' sessions, in the order they were sent out */
+  childSessions(sessionID: string): string[] {
+    return (this.db.query(`SELECT id FROM session WHERE parent_id = $sessionID ORDER BY time_created ASC, rowid ASC`).all({ sessionID }) as Array<{ id: string }>).map((row) => row.id)
+  }
+
+  /** The calls of some tools, oldest first */
+  toolParts(sessionID: string, tools: readonly string[]): ToolPart[] {
+    const rows = this.db.query(
+      `SELECT data FROM part WHERE session_id = $sessionID AND type = 'tool' AND tool_name IN (${tools.map((_, at) => `$tool${at}`).join(", ")}) ORDER BY time_created ASC, id ASC`,
+    ).all({ sessionID, ...Object.fromEntries(tools.map((tool, at) => [`tool${at}`, tool])) }) as Array<{ data: string }>
+    return rows.map((row) => PartSchema.parse(JSON.parse(row.data)) as ToolPart)
+  }
+
+  /** What the user typed first and last, and how much is stored */
+  sessionDigest(sessionID: string): { messages: number; first: string; last: string; bytes: number } {
+    const typed = (order: "ASC" | "DESC"): string => {
+      const row = this.db.query(
+        `SELECT json_extract(p.data, '$.text') AS text FROM part p JOIN message m ON m.id = p.message_id
+         WHERE p.session_id = $sessionID AND m.role = 'user' AND p.type = 'text'
+           AND COALESCE(json_extract(p.data, '$.synthetic'), 0) = 0 AND json_extract(p.data, '$.text') <> ''
+         ORDER BY m.time_created ${order}, m.id ${order}, p.id ASC LIMIT 1`,
+      ).get({ sessionID }) as { text: string } | null
+      return row?.text ?? ""
+    }
+    const { messages } = this.db.query(`SELECT COUNT(*) AS messages FROM message WHERE session_id = $sessionID`).get({ sessionID }) as { messages: number }
+    const { bytes } = this.db.query(`SELECT COALESCE(SUM(octet_length(data)), 0) AS bytes FROM part WHERE session_id = $sessionID`).get({ sessionID }) as { bytes: number }
+    return { messages, first: typed("ASC"), last: typed("DESC"), bytes }
+  }
+
+  /** What every finished request reported, oldest first, from requests after a row id */
+  usageRows(after: number, limit: number): UsageRow[] {
+    return this.db.query(
+      `SELECT p.rowid AS row, p.session_id AS sessionID, p.time_created AS at, p.data AS data,
+              json_extract(m.data, '$.providerID') AS providerID, json_extract(m.data, '$.modelID') AS modelID
+       FROM part p JOIN message m ON m.id = p.message_id
+       WHERE p.type = 'step-finish' AND p.rowid > $after ORDER BY p.rowid ASC LIMIT $limit`,
+    ).all({ after, limit }) as UsageRow[]
+  }
+
   /** The most recently active session in a directory. That is what `--continue` resumes. */
   latestSession(directory: string): SessionInfo | undefined {
     return this.listSessions({ directory, limit: 1 })[0]
@@ -542,42 +679,59 @@ export class Store {
    * ⚠ Keyed by pid, not session: a /clear swaps the session under the same process, and a
    *   row per session would leave the old one looking alive until its heartbeat aged out.
    */
-  announce(pid: number, sessionID: string, directory: string): void {
+  announce(pid: number, sessionID: string, directory: string, reachable = true): void {
     this.db
       .query(
-        `INSERT INTO presence (pid, session_id, directory, time_seen) VALUES ($pid, $sessionID, $directory, $now)
-         ON CONFLICT(pid) DO UPDATE SET session_id = $sessionID, directory = $directory, time_seen = $now`,
+        `INSERT INTO presence (pid, session_id, directory, time_seen, reachable) VALUES ($pid, $sessionID, $directory, $now, $reachable)
+         ON CONFLICT(pid) DO UPDATE SET session_id = $sessionID, directory = $directory, time_seen = $now, reachable = $reachable`,
       )
-      .run({ pid, sessionID, directory, now: Date.now() })
+      .run({ pid, sessionID, directory, now: Date.now(), reachable: reachable ? 1 : 0 })
+  }
+
+  /**
+   * Take a session for this process. Returns the live process that already has it open, and
+   * then nothing has changed.
+   *
+   * Two processes running turns on one session write into the same history, and each loop
+   * answers the other's messages. Checked and taken in one transaction, or two of them
+   * started together would both find it free.
+   */
+  claim(pid: number, sessionID: string, directory: string, options: { reachable?: boolean; alive?(pid: number): boolean } = {}): Peer | undefined {
+    const alive = options.alive ?? processAlive
+    return this.db.transaction(() => {
+      const holder = this.present().find((row) => row.session_id === sessionID && row.pid !== pid && alive(row.pid))
+      if (holder) return toPeer(holder)
+      this.announce(pid, sessionID, directory, options.reachable ?? true)
+      return undefined
+    }).immediate()
   }
 
   withdraw(pid: number): void {
     this.db.query(`DELETE FROM presence WHERE pid = $pid`).run({ pid })
   }
 
-  /**
-   * Sessions whose process announced itself within the last `freshMs`. Rows older than
-   * that are dead processes, deleted on the way so the table doesn't grow.
-   */
-  peers(freshMs: number): Peer[] {
-    const since = Date.now() - freshMs
-    this.db.query(`DELETE FROM presence WHERE time_seen < $since`).run({ since })
-    return (
-      this.db
-        .query(
-          `SELECT p.pid, p.session_id, p.directory, p.time_seen, COALESCE(s.title, '') AS title
-           FROM presence p LEFT JOIN session s ON s.id = p.session_id
-           ORDER BY p.time_seen DESC`,
-        )
-        .all() as Array<{ pid: number; session_id: string; directory: string; time_seen: number; title: string }>
-    ).map((row) => ({ sessionID: row.session_id, pid: row.pid, directory: row.directory, title: row.title, timeSeen: row.time_seen }))
+  /** Sessions another process can write to: its heartbeat is fresh and it reads its mail */
+  peers(freshMs = PRESENCE_FRESH_MS): Peer[] {
+    return this.present(freshMs).filter((row) => row.reachable === 1).map(toPeer)
   }
 
-  post(mail: { to: string; from: string; fromDirectory: string; text: string }): void {
+  /** Rows older than `freshMs` are dead processes, deleted on the way */
+  private present(freshMs = PRESENCE_FRESH_MS): PresenceRow[] {
+    this.db.query(`DELETE FROM presence WHERE time_seen < $since`).run({ since: Date.now() - freshMs })
+    return this.db
+      .query(
+        `SELECT p.pid, p.session_id, p.directory, p.time_seen, p.reachable, COALESCE(s.title, '') AS title
+         FROM presence p LEFT JOIN session s ON s.id = p.session_id
+         ORDER BY p.time_seen DESC`,
+      )
+      .all() as PresenceRow[]
+  }
+
+  post(mail: { to: string; from: string; fromDirectory: string; fromMode: string; text: string }): void {
     this.db
       .query(
-        `INSERT INTO mailbox (to_session, from_session, from_directory, text, time_created)
-         VALUES ($to, $from, $fromDirectory, $text, $now)`,
+        `INSERT INTO mailbox (to_session, from_session, from_directory, from_mode, text, time_created)
+         VALUES ($to, $from, $fromDirectory, $fromMode, $text, $now)`,
       )
       .run({ ...mail, now: Date.now() })
   }
@@ -586,15 +740,15 @@ export class Store {
    * Everything waiting for `sessionID`, oldest first, removed as it is taken.
    *
    * ★ Read and delete in one transaction: two processes can have the same session open
-   *   (two terminals on one --continue), and each message must land in exactly one.
+   *   (a claim outlived by a suspended process), and each message must land in exactly one.
    */
   takeMail(sessionID: string): Mail[] {
     return this.db.transaction(() => {
       const rows = this.db
-        .query(`SELECT id, from_session, from_directory, text, time_created FROM mailbox WHERE to_session = $sessionID ORDER BY id`)
-        .all({ sessionID }) as Array<{ id: number; from_session: string; from_directory: string; text: string; time_created: number }>
+        .query(`SELECT id, from_session, from_directory, from_mode, text, time_created FROM mailbox WHERE to_session = $sessionID ORDER BY id`)
+        .all({ sessionID }) as Array<{ id: number; from_session: string; from_directory: string; from_mode: string; text: string; time_created: number }>
       if (rows.length > 0) this.db.query(`DELETE FROM mailbox WHERE to_session = $sessionID AND id <= $last`).run({ sessionID, last: rows.at(-1)!.id })
-      return rows.map((row) => ({ from: row.from_session, fromDirectory: row.from_directory, text: row.text, timeCreated: row.time_created }))
+      return rows.map((row) => ({ from: row.from_session, fromDirectory: row.from_directory, fromMode: row.from_mode, text: row.text, timeCreated: row.time_created }))
     })()
   }
 
@@ -624,6 +778,11 @@ export class Store {
       })
   }
 
+  /** With its parts. For a reply that was given up and is asked for again */
+  deleteMessage(id: string): void {
+    this.db.query(`DELETE FROM message WHERE id = $id`).run({ id })
+  }
+
   getMessage(id: string): Message | undefined {
     const row = this.db.query(`SELECT data FROM message WHERE id = $id`).get({ id }) as { data: string } | null
     return row ? MessageSchema.parse(JSON.parse(row.data)) : undefined
@@ -640,6 +799,7 @@ export class Store {
         `INSERT INTO part (id, message_id, session_id, type, tool_call_id, tool_name, tool_status, time_created, data)
          VALUES ($id, $messageID, $sessionID, $type, $toolCallID, $toolName, $toolStatus, $timeCreated, $data)
          ON CONFLICT(id) DO UPDATE SET
+           tool_name   = excluded.tool_name,
            tool_status = excluded.tool_status,
            data        = excluded.data`,
       )
@@ -684,20 +844,66 @@ export class Store {
 
   // ───────────────────────────────────────────── history
 
-  /**
-   * Read the full history, ascending by (time_created, id). The main loop calls this once
-   * per turn.
-   */
+  /** The full history, ascending by (time_created, id) */
   listAll(sessionID: string): MessageWithParts[] {
+    return this.listSince(sessionID, 0)
+  }
+
+  /** Whether the user, or whoever dispatched it, has spoken in this session yet */
+  hasUserMessage(sessionID: string): boolean {
+    return this.db.query(`SELECT 1 FROM message WHERE session_id = $sessionID AND role = 'user' LIMIT 1`).get({ sessionID }) !== null
+  }
+
+  /**
+   * The end of the history the main loop needs every step: whatever still reaches the model
+   * (liveHistory in agent/to-model-messages.ts), back to the last message somebody typed, or
+   * sent with nothing but an image in it.
+   *
+   * ★ That second bound isn't about the model. "Is this turn answered" and "which files did
+   *   this turn change" (agent/loop.ts) both walk back to the typed message, which a
+   *   compaction in the middle of a turn leaves far behind the compaction point. A synthetic
+   *   one isn't enough: a subagent's report would hide the edits made before it.
+   */
+  listLive(sessionID: string): MessageWithParts[] {
+    const mark = this.db
+      .query(
+        `SELECT m.time_created AS at, p.data FROM part p JOIN message m ON m.id = p.message_id
+         WHERE p.session_id = $sessionID AND p.type = 'compact'
+         ORDER BY m.time_created DESC, m.id DESC LIMIT 1`,
+      )
+      .get({ sessionID }) as { at: number; data: string } | null
+    if (!mark) return this.listAll(sessionID)
+    const keptFrom = (JSON.parse(mark.data) as { keptFrom?: string }).keptFrom
+    const kept = keptFrom === undefined ? undefined : this.timeOf(keptFrom)
+    const typed = this.db
+      .query(
+        `SELECT m.time_created AS at FROM message m
+         WHERE m.session_id = $sessionID AND m.role = 'user' AND EXISTS (
+           SELECT 1 FROM part p WHERE p.message_id = m.id AND (p.type = 'file' OR (p.type = 'text'
+             AND COALESCE(json_extract(p.data, '$.synthetic'), 0) = 0 AND json_extract(p.data, '$.text') <> '')))
+         ORDER BY m.time_created DESC, m.id DESC LIMIT 1`,
+      )
+      .get({ sessionID }) as { at: number } | null
+    return this.listSince(sessionID, Math.min(mark.at, kept ?? mark.at, typed?.at ?? 0))
+  }
+
+  private timeOf(messageID: string): number | undefined {
+    return (this.db.query(`SELECT time_created AS at FROM message WHERE id = $messageID`).get({ messageID }) as { at: number } | null)?.at
+  }
+
+  private listSince(sessionID: string, since: number): MessageWithParts[] {
     const messages = this.db
-      .query(`SELECT data FROM message WHERE session_id = $sessionID ORDER BY time_created ASC, id ASC`)
-      .all({ sessionID }) as Array<{ data: string }>
+      .query(`SELECT data FROM message WHERE session_id = $sessionID AND time_created >= $since ORDER BY time_created ASC, id ASC`)
+      .all({ sessionID, since }) as Array<{ data: string }>
 
     const parts = this.db
       .query(
-        `SELECT message_id, data FROM part WHERE session_id = $sessionID ORDER BY time_created ASC, id ASC`,
+        since > 0
+          ? `SELECT p.message_id, p.data FROM message m JOIN part p ON p.message_id = m.id
+             WHERE m.session_id = $sessionID AND m.time_created >= $since ORDER BY p.time_created ASC, p.id ASC`
+          : `SELECT message_id, data FROM part WHERE session_id = $sessionID ORDER BY time_created ASC, id ASC`,
       )
-      .all({ sessionID }) as Array<{ message_id: string; data: string }>
+      .all(since > 0 ? { sessionID, since } : { sessionID }) as Array<{ message_id: string; data: string }>
 
     const byMessage = new Map<string, Part[]>()
     for (const row of parts) {
@@ -711,6 +917,64 @@ export class Store {
       const info = MessageSchema.parse(JSON.parse(row.data))
       return { info, parts: byMessage.get(info.id) ?? [] }
     })
+  }
+
+  // ───────────────────────────────────────────── fork and rewind
+
+  /**
+   * Copy a session into a new one. The copy sends the model exactly what the original does.
+   *
+   * Message and part ids are keys across the whole database, so the copy gets new ones, and
+   * the two fields that point at a message (parentID, keptFrom) follow. Times are kept and
+   * the ids are minted in order: order is (time_created, id).
+   *
+   * @param options.before copy only what came before this message
+   * @returns how many messages were copied
+   */
+  fork(sourceID: string, targetID: string, options: { before?: string; directory?: string } = {}): number {
+    return this.db.transaction(() => {
+      const source = this.db.query(`SELECT title, directory FROM session WHERE id = $sourceID`).get({ sourceID }) as { title: string; directory: string } | null
+      if (!source) throw new Error(`No session ${sourceID}`)
+      if (this.db.query(`SELECT 1 FROM session WHERE id = $targetID`).get({ targetID })) throw new Error(`Session ${targetID} already exists`)
+      const history = this.listAll(sourceID)
+      const end = options.before === undefined ? history.length : history.findIndex((entry) => entry.info.id === options.before)
+      if (end < 0) throw new Error(`No message ${options.before} in session ${sourceID}`)
+
+      this.createSession(targetID, options.directory ?? source.directory)
+      if (source.title) this.claimTitle(targetID, source.title)
+      const copied = history.slice(0, end)
+      const ids = new Map(copied.map((entry) => [entry.info.id, newMessageID()] as const))
+      for (const { info, parts } of copied) {
+        const id = ids.get(info.id)!
+        this.upsertMessage(info.role === "assistant"
+          ? { ...info, id, sessionID: targetID, parentID: ids.get(info.parentID) ?? info.parentID }
+          : { ...info, id, sessionID: targetID })
+        for (const part of parts) {
+          const copy: Part = { ...part, id: newPartID(), sessionID: targetID, messageID: id }
+          if (copy.type === "compact" && copy.keptFrom !== undefined) copy.keptFrom = ids.get(copy.keptFrom) ?? copy.keptFrom
+          this.upsertPart(copy)
+        }
+      }
+      return copied.length
+    })()
+  }
+
+  /**
+   * Take a session back to before this message: it and everything after it are deleted, for
+   * good. A compaction point in that stretch goes too, and what it folded is live again.
+   *
+   * @returns how many messages were deleted
+   */
+  truncate(sessionID: string, fromMessageID: string): number {
+    return this.db.transaction(() => {
+      const history = this.db.query(`SELECT id FROM message WHERE session_id = $sessionID ORDER BY time_created ASC, id ASC`).all({ sessionID }) as Array<{ id: string }>
+      const from = history.findIndex((row) => row.id === fromMessageID)
+      if (from < 0) throw new Error(`No message ${fromMessageID} in session ${sessionID}`)
+      const remove = this.db.query(`DELETE FROM message WHERE id = $id`)
+      for (const { id } of history.slice(from)) remove.run({ id })
+      this.touchSession(sessionID)
+      return history.length - from
+    })()
   }
 }
 

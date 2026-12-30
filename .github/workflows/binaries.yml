@@ -1,0 +1,82 @@
+# Builds the binaries and runs each one on the system it is for. release.yml calls this for
+# every platform; ci.yml for two, so that a change that breaks the compiled program or the
+# Windows installer shows up on the pull request and not on release day.
+#
+# ── Why one runner per platform ──
+# Bun's ahead-of-time compiler can't cross-compile. Building natively also means the smoke
+# test runs the very file that ships, on the system it ships for. If GitHub drops one of
+# these runners, point that platform at any other one: script/build.ts sees that the machine
+# doesn't match and cross-compiles a bytecode binary instead. The smoke test then only works
+# where the file can run (darwin-x64 on an Apple silicon runner does, through Rosetta).
+name: binaries
+
+on:
+  workflow_call:
+    inputs:
+      targets:
+        description: JSON list of platforms, named as in script/build.ts
+        type: string
+        required: true
+
+env:
+  # ★ The one switch. "0" builds bytecode binaries everywhere: larger and slower to start,
+  # but they don't depend on the new compiler. For a release that AOT turns out to break
+  ALFA_AOT: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  binary:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.targets) }}
+    # Fixed images rather than -latest: a runner migration shouldn't change what a release is
+    # built on between two commits
+    runs-on: >-
+      ${{ fromJSON('{
+      "linux-x64": "ubuntu-24.04",
+      "linux-arm64": "ubuntu-24.04-arm",
+      "darwin-x64": "macos-15-intel",
+      "darwin-arm64": "macos-15",
+      "windows-x64": "windows-2025"
+      }')[matrix.target] }}
+    timeout-minutes: 20
+    env:
+      BINARY: dist/alfa-${{ matrix.target }}${{ startsWith(matrix.target, 'windows') && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build
+        run: bun script/build.ts --target ${{ matrix.target }} --outfile ${{ env.BINARY }}
+
+      - name: Smoke-test the binary
+        run: bun script/smoke-binary.ts ${{ env.BINARY }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alfa-${{ matrix.target }}
+          path: ${{ env.BINARY }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Lay the binary out as a release
+        run: bun script/release-assets.ts dist
+
+      - name: Install it with this platform's install script
+        run: bun script/smoke-install.ts dist
+
+      # ci.yml runs the whole suite on Linux and macOS, and much of it needs a POSIX system. These
+      # files don't, and the first one is about Windows alone
+      - name: Tests on Windows
+        if: matrix.target == 'windows-x64'
+        run: bun test ./test/windows.test.ts ./test/shell.test.ts ./test/shell-parse.test.ts ./test/keys.test.ts ./test/width.test.ts ./test/markdown.test.ts ./test/edit-replace.test.ts

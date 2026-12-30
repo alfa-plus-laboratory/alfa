@@ -32,7 +32,7 @@
 import { MAX_AGENT_JOBS } from "../agent/flow.ts"
 import { t, uiText } from "../i18n/index.ts"
 import { LANGUAGE_CHOICES } from "../i18n/index.ts"
-import { MODES } from "../permission/mode.ts"
+import { modeInfo, MODES } from "../permission/mode.ts"
 
 export interface CommandArg {
   value: string
@@ -82,7 +82,7 @@ export interface SlashCommand {
 /**
  * Candidates for `/model`.
  *
- * Injected by the host during wiring (see cli/main.ts), because this list has to ask the
+ * Injected by the host during wiring (see cli/terminal-view.ts), because this list has to ask the
  * registry — and this module doesn't know about providers, nor should it. Same approach as
  * i18n's setInterfaceLanguage: a pure-function module + data registered at runtime is
  * lighter than adding another parameter to complete() and threading it down layer by
@@ -95,6 +95,16 @@ let modelChoices: string[] = []
 
 export function setModelChoices(specs: string[]): void {
   modelChoices = specs
+}
+
+/**
+ * Skills that can be run as `/<name>`. Asked for each time: trusting the folder adds the
+ * project's in the middle of a session.
+ */
+let skillChoices = (): ReadonlyArray<{ name: string; description: string }> => []
+
+export function setSkillChoices(read: typeof skillChoices): void {
+  skillChoices = read
 }
 
 /**
@@ -119,40 +129,31 @@ function languageArgs(kind: "interface" | "reply"): CommandArg[] {
 
 export function commands(): SlashCommand[] {
   return [
-    { name: "/access", hint: "Directory access grants", args: [] },
+    { name: "/access", hint: uiText("folders outside the workspace that alfa may use", "允许 alfa 使用的工作区外目录", "alfa に許可したワークスペース外のフォルダー"), args: [] },
     {
       name: "/agents",
-      hint: "Subagent status and output",
+      hint: uiText("subagents: what they do and what they found", "查看子代理的进度和结果", "サブエージェントの状況と結果"),
       bareHint: uiText("list them", "列出全部", "一覧"),
-      args: [{ value: "kill", hint: uiText("kill every subagent for good", "彻底 kill 所有子代理", "すべてのサブエージェントを完全に kill") }],
+      args: [{ value: "kill", hint: uiText("stop all of them", "停止全部子代理", "すべて停止する") }],
     },
-    { name: "/detail", hint: "Full tool output", args: [] },
-    { name: "/jobs", hint: "Background processes", args: [] },
+    { name: "/detail", hint: uiText("a tool call in full", "查看一次工具调用的完整内容", "ツール呼び出しの全文"), args: [] },
+    { name: "/jobs", hint: uiText("commands running in the background", "查看后台运行的命令", "バックグラウンドで動くコマンド"), args: [] },
     {
       name: "/ssh",
-      hint: uiText("SSH host session grants", "SSH 主机会话授权", "SSH ホストのセッション許可"),
-      args: [{ value: "revoke", hint: "HOST|all" }],
+      hint: uiText("hosts alfa may use over ssh in this session", "本次会话中允许通过 ssh 连接的主机", "このセッションで ssh を許可したホスト"),
+      args: [{ value: "revoke", hint: uiText("<host> or all: ask again", "<主机> 或 all：恢复询问", "<ホスト> か all：再び確認する") }],
     },
     {
       name: "/permission",
       hint: t.cmdPermission,
       bareHint: t.bareCurrent,
       args: [
-        ...MODES.map((mode) => ({
-          value: mode,
-          hint: mode === "confirm" ? t.modeConfirmHint : mode === "default" ? t.modeDefaultHint : t.modeAutoHint,
-        })),
+        ...MODES.map((mode) => ({ value: mode, hint: modeInfo(mode).hint })),
         // Listed alongside the three modes because it answers the same question ("how are
         // tool calls approved"), and you can only revoke what you can see — a saved allow
         // rule with no visible way in is one you can't revoke
         { value: "forget", hint: t.modeForgetHint },
       ],
-    },
-    {
-      name: "/view",
-      hint: t.cmdView,
-      bareHint: t.bareCurrent,
-      args: [],
     },
     {
       name: "/language",
@@ -179,9 +180,10 @@ export function commands(): SlashCommand[] {
       name: "/effort",
       hint: t.cmdEffort,
       bareHint: t.bareCurrent,
-      // All five levels are listed, unlike /agentflow's numbers: which ones exist is
-      // exactly what someone typing this doesn't remember, and there are only five
+      // All the levels are listed, unlike /agentflow's numbers: which ones exist is
+      // exactly what someone typing this doesn't remember, and there are only a few
       args: [
+        { value: "none", hint: uiText("no thinking, where the model allows it", "不思考（如模型支持）", "思考なし（モデルが対応していれば）") },
         { value: "low", hint: t.effortLow },
         { value: "medium", hint: t.effortMedium },
         { value: "high", hint: t.effortHigh },
@@ -228,10 +230,11 @@ export function commands(): SlashCommand[] {
       aliases: ["/settings", "/config"],
     },
     { name: "/resume", hint: t.cmdResume },
+    { name: "/rewind", hint: t.cmdRewind },
     // `/content` is an alias: what fills the window is called context, but fingers type
     // content often enough that it's not worth an "unknown command" — accept both, list one
-    { name: "/cache-hit", hint: uiText("Cache usage for recent LLM calls", "近期 LLM 调用缓存情况", "最近の LLM 呼び出しのキャッシュ状況") },
-    { name: "/debugger", hint: uiText("Cache diagnostics and request details", "缓存诊断与请求详情", "キャッシュ診断とリクエスト詳細") },
+    { name: "/cache-hit", hint: uiText("how much of recent requests came from the cache", "近期请求命中缓存的比例", "最近のリクエストのキャッシュ利用率") },
+    { name: "/debugger", hint: uiText("each request to the model, in detail", "逐个查看发给模型的请求", "モデルへのリクエストを一件ずつ見る") },
     { name: "/context", hint: t.cmdContext, aliases: ["/content"] },
     // The argument is **free text** (what to be sure to preserve this time), so the only
     // candidates are the `auto` branch and "add nothing". Without bareHint, enter after
@@ -381,6 +384,10 @@ export function complete(text: string, cursor: number, files?: FileSource): Comp
     const items = commands()
       .filter((command) => command.name.startsWith(prefix))
       .map((command) => ({ value: command.name, hint: command.hint, ...(command.args ? { more: true } : {}) }))
+    // Behind the commands, and never in place of one: that is also the order they are run in
+    for (const { name, description } of skillChoices()) {
+      if (`/${name}`.startsWith(prefix) && !lookup(`/${name}`)) items.push({ value: `/${name}`, hint: description, more: true })
+    }
     if (items.length === 0) return undefined
     const only = items.length === 1 && items[0]!.value === text
     // Fully typed, and it takes no arguments: leaving the box up only blocks the view

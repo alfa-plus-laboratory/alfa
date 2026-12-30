@@ -10,11 +10,11 @@
  *     watching, nobody would ever notice.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { loadAuth, maskKey, removeCredential, saveAuth, setCredential } from "../src/config/auth.ts"
-import { InvalidProviderTypeError, loadConfig, rememberAgentflow, rememberClassifierEnabled, rememberClassifierModel, rememberEffort, removeProvider, repairProviderType, saveConfig, setProvider } from "../src/config/config.ts"
+import { InvalidProviderTypeError, loadConfig, rememberAgentflow, rememberClassifierEnabled, rememberClassifierModel, rememberEffort, rememberPermission, removeProvider, renewPermissionMode, repairProviderType, saveConfig } from "../src/config/config.ts"
 import { FLOW_WINDOW } from "../src/agent/flow.ts"
 import { buildRegistry, defaultModelSpec, resolveProviders } from "../src/llm/setup.ts"
 import { performReset, resetScope } from "../src/cli/reset.ts"
@@ -190,7 +190,7 @@ describe("config file", () => {
   })
 
   test("★ no secrets ever land in config.json", () => {
-    setProvider("minimax", { type: "anthropic", baseURL: "https://x/v1" }, conf)
+    saveConfig({ providers: { minimax: { type: "anthropic", baseURL: "https://x/v1" } } }, conf)
     setCredential("minimax", { apiKey: "sk-super-secret-value" }, auth)
     expect(readFileSync(conf, "utf8")).not.toContain("sk-super-secret")
   })
@@ -224,6 +224,29 @@ describe("config file", () => {
     expect(() => loadConfig(conf)).toThrow(/models\."a"\.limit must be/)
   })
 
+  test("a limit may give only the window or only the output; the other comes from the server or a default", () => {
+    writeFileSync(conf, JSON.stringify({ providers: { x: { type: "openai-chat", models: { a: { limit: { output: 4_000 } }, b: { limit: { context: 50_000 } } } } } }))
+    expect(loadConfig(conf).providers?.["x"]?.models).toEqual({ a: { limit: { output: 4_000 } }, b: { limit: { context: 50_000 } } })
+    writeFileSync(conf, JSON.stringify({ providers: { x: { type: "openai-chat", models: { a: { limit: {} } } } } }))
+    expect(() => loadConfig(conf)).toThrow(/models\."a"\.limit must be/)
+  })
+
+  test("a model's sampling, thinking budget, extra body and profile are kept, and checked", () => {
+    const tuned = { sampling: { temperature: 0.6, topP: 0.95, topK: 20, minP: 0, presencePenalty: 1.5 }, thinkingBudget: 2048, extraBody: { chat_template_kwargs: { enable_thinking: false } }, profile: "compact" }
+    const write = (model: unknown, provider: object = {}) => writeFileSync(conf, JSON.stringify({ providers: { x: { type: "openai-chat", ...provider, models: { a: model } } } }))
+    write(tuned, { local: true })
+    const config = loadConfig(conf)
+    expect(config.providers?.["x"]).toEqual({ type: "openai-chat", local: true, models: { a: tuned } } as any)
+    expect(resolveProviders({ config, env: {} }).find(one => one.id === "x")).toMatchObject({ local: true, models: { a: tuned } })
+    for (const [wrong, message] of [
+      [{ sampling: { temprature: 1 } }, "models.\"a\".sampling must be"], [{ sampling: { topP: "1" } }, "sampling must be"], [{ thinkingBudget: 0 }, "thinkingBudget must be"],
+      [{ extraBody: [] }, "extraBody must be"], [{ profile: "small" }, "profile must be"],
+    ] as const) {
+      write(wrong)
+      expect(() => loadConfig(conf)).toThrow(message)
+    }
+  })
+
   test("models accepts both forms; a wrong one says what it should look like", () => {
     writeFileSync(conf, JSON.stringify({ providers: { x: { type: "anthropic", models: "a" } } }))
     expect(() => loadConfig(conf)).toThrow(/models must be either/)
@@ -248,9 +271,94 @@ describe("config file", () => {
     expect(loadConfig(conf).model).toBe("minimax/M3")
   })
 
-  test("★ unrecognized permission modes all fall back to auto, no special case for any old name", () => {
-    writeFileSync(conf, JSON.stringify({ permission: "future-old-name" }))
-    expect(loadConfig(conf).permission).toBe("auto")
+  // It used to become auto, so a typing mistake for something strict switched the questions off
+  test("★ an unrecognized permission mode becomes the strictest one, never a looser one", () => {
+    for (const permission of ["future-name", "confrim", "", "yolo"]) {
+      writeFileSync(conf, JSON.stringify({ permission }))
+      expect(loadConfig(conf).permission).toBe("confirm")
+    }
+    writeFileSync(conf, JSON.stringify({ permission: "AcceptEdits" }))
+    expect(loadConfig(conf).permission).toBe("acceptEdits")
+  })
+
+  test("permission rules are read, and a mistake in them stops the start instead of being skipped", () => {
+    const permissions = { allow: ["Bash(npm test)"], ask: ["Bash(git push *)"], deny: ["Read(~/.ssh/**)", "Edit(//etc/**)", "mcp__mail"] }
+    writeFileSync(conf, JSON.stringify({ permissions }))
+    expect(loadConfig(conf).permissions).toEqual(permissions)
+    for (const [wrong, why] of [
+      [["Bash"], /must be an object/], [{ denied: ["Bash"] }, /no "denied"/], [{ deny: "Bash" }, /list of strings/],
+      [{ deny: ["Bash(rm *"] }, /is not a rule/], [{ deny: ["Edit()"] }, /nothing between/], [{ deny: ["mcp__mail(send)"] }, /no pattern/],
+      [{ deny: ["Reed(.env)"] }, /called Reed\. Did you mean Read\?$/], [{ deny: ["Execute(rm *)"] }, /called Execute\.$/],
+    ] as const) {
+      writeFileSync(conf, JSON.stringify({ permissions: wrong }))
+      expect(() => loadConfig(conf)).toThrow(why)
+    }
+  })
+
+  test("★ rules under another name than \"permissions\" stop the start too: nobody would notice that they don't hold", () => {
+    for (const [wrong, why] of [[{ deny: ["Bash(rm *)"] }, /"deny" belongs into "permissions"/], [{ Allow: ["Bash(ls)"] }, /"allow"/], [{ permisions: { deny: ["Bash(rm *)"] } }, /"permisions" is not a setting/], [{ rules: { ask: [] } }, /called "permissions"/]] as const) {
+      writeFileSync(conf, JSON.stringify(wrong))
+      expect(() => loadConfig(conf)).toThrow(why)
+    }
+    // What a newer version has is still passed over
+    writeFileSync(conf, JSON.stringify({ something: { of: ["its own"] }, permissions: {} }))
+    expect(loadConfig(conf).permissions).toEqual({})
+  })
+
+  test("the classifier's time limit is seconds in a sensible range", () => {
+    writeFileSync(conf, JSON.stringify({ classifier: { timeout: 90 } }))
+    expect(loadConfig(conf).classifier?.timeout).toBe(90)
+    for (const timeout of [0, 601, "20"]) {
+      writeFileSync(conf, JSON.stringify({ classifier: { timeout } }))
+      expect(() => loadConfig(conf)).toThrow(/timeout/)
+    }
+  })
+
+  test("★ a default saved by 0.19 is acceptEdits, what it did there; from then on default is default", () => {
+    const path = join(dir, "config.json"), saved = () => JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+    writeFileSync(path, JSON.stringify({ permission: "default", something: { of: "its own" } }))
+    expect(loadConfig(path).permission).toBe("acceptEdits")
+    expect(renewPermissionMode(path)).toBe(true)
+    expect(saved()).toEqual({ permission: "acceptEdits", something: { of: "its own" }, permissionModes: 2 })
+    expect(renewPermissionMode(path)).toBe(false)
+    // Chosen since, in the program or by hand
+    rememberPermission("default", path)
+    expect(loadConfig(path).permission).toBe("default")
+    writeFileSync(path, JSON.stringify({ ...saved(), permission: "default" }))
+    expect(renewPermissionMode(path)).toBe(false)
+    expect(loadConfig(path).permission).toBe("default")
+  })
+
+  test("★ saving something else doesn't turn that default into acceptEdits behind its author's back", () => {
+    const path = join(dir, "config.json"), saved = () => JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+    writeFileSync(path, JSON.stringify({ permission: "default" }))
+    saveConfig({ ...loadConfig(path), model: "a/b" }, path)
+    expect(saved()).toEqual({ permission: "default", model: "a/b" })
+    // The start in the terminal is what renews it, and says so
+    expect(renewPermissionMode(path)).toBe(true)
+    // Another choice is written down as one
+    writeFileSync(path, JSON.stringify({ permission: "default" }))
+    saveConfig({ ...loadConfig(path), permission: "confirm" }, path)
+    expect(saved()).toEqual({ permission: "confirm", permissionModes: 2 })
+  })
+
+  test("the update leaves other modes alone, and a default written by hand after it", () => {
+    const path = join(dir, "config.json")
+    writeFileSync(path, JSON.stringify({ permission: "confirm" }))
+    expect(renewPermissionMode(path)).toBe(false)
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), permission: "default" }))
+    expect(loadConfig(path).permission).toBe("default")
+    expect(renewPermissionMode(join(dir, "missing.json"))).toBe(false)
+    expect(existsSync(join(dir, "missing.json"))).toBe(false)
+  })
+
+  test("saving goes through a link instead of replacing it", () => {
+    const real = join(dir, "dotfiles.json"), path = join(dir, "config.json")
+    writeFileSync(real, "{}")
+    symlinkSync(real, path)
+    rememberPermission("plan", path)
+    expect(lstatSync(path).isSymbolicLink()).toBe(true)
+    expect(loadConfig(real).permission).toBe("plan")
   })
 
   test("a permission mode that isn't a string still errors", () => {
@@ -344,7 +452,7 @@ describe("★ environment vs. file precedence", () => {
     expect(provider.type).toBe("openai-chat")
   })
 
-  test("★ how reasoning is replayed is decided per provider, three different paths", () => {
+  test("★ how reasoning is replayed is decided per provider, each in its own way", () => {
     const registry = buildRegistry({
       config: {
         providers: {
@@ -359,8 +467,8 @@ describe("★ environment vs. file precedence", () => {
     })
     // The anthropic one goes by signature, no choice there: it can't accept unsigned ones
     expect(registry.resolve("minimax/MiniMax-M3").replayReasoning).toBe("signed")
-    // Responses summaries without item metadata can't be legally replayed
-    expect(registry.resolve("openai/gpt-5").replayReasoning).toBe("none")
+    // Responses takes its encrypted items back, never the summary of one
+    expect(registry.resolve("openai/gpt-5").replayReasoning).toBe("encrypted")
     // Compatible endpoints have no notion of signatures; by default send the text as is
     expect(registry.resolve("deepseek/x").replayReasoning).toBe("text")
     // An endpoint that errors on receiving reasoning_content gets it turned off in config

@@ -5,6 +5,14 @@
  * File headers/moves belong to other patch protocols and are rejected, never guessed.
  */
 export function applyV4A(source: string, diff: string, creating = false): string {
+  try {
+    return apply(source, diff, creating)
+  } catch (error) {
+    throw new Error(`Nothing changed: ${(error as Error).message}`)
+  }
+}
+
+function apply(source: string, diff: string, creating: boolean): string {
   if (diff.includes("\u0000") || source.includes("\u0000")) throw new Error("apply_patch only supports text files without NUL bytes")
   const patch = diff.replaceAll("\r\n", "\n").split("\n")
   if (patch.at(-1) === "") patch.pop()

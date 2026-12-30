@@ -2,6 +2,224 @@
 
 User-visible changes per release, starting with 0.12.20.
 
+## 0.20.0
+
+**alfa works with a model on your own machine, another program can drive it, and you can
+take back what it did.**
+
+This release also closes several security holes. Please update.
+
+Local models
+
+- alfa asks a local server (llama.cpp, vLLM, SGLang, Ollama, LM Studio) which window it
+  really runs with and plans with that number. 32K tokens are enough to work with. Below
+  16K setup and `/model` don't take a model and say how to start its server with more; a
+  start with one still opens, so that you can choose another.
+- **A server that doesn't say its window is taken to have 32K tokens**, no longer 256K, and
+  alfa says so below the banner. Set the real one in `/settings` → Model window. Models with
+  the name of a known hosted one (Claude, GPT, Gemini, …) behind a gateway of your own keep
+  the full window, and no session is folded because of an assumed number.
+- Local models and small windows get a short prompt and a short tool list. The other tools
+  are still there, behind one called `more_tools`. `"profile": "full"` or `"compact"` in a
+  model's settings chooses by hand.
+- Sampling, thinking and effort follow what the server and the model family expect.
+  `/effort none` turns thinking off where the server can. New settings per model:
+  `sampling`, `thinkingBudget`, `extraBody`; per provider: `local`.
+- While the server reads a long prompt, the running line shows how far it is. A server that
+  is still loading its model is waited for, one that isn't there is an error within seconds.
+- A tool call with a wrong name or a number written as text is put right and run. The same
+  call again and again, a call that is never valid, an empty reply, a call written as text, an
+  answer cut off half-way: alfa tells the model, and after a few tries ends the turn and says
+  why. Commands are always run; only the same result many times in a row ends the turn, so
+  waiting for a build is fine.
+- alfa also asks whether the server takes images. One that doesn't gets a note in place of an
+  image; before, every later message of that session failed.
+
+Hosted models
+
+- Claude and GPT models keep what they thought from one tool call to the next. With current
+  Claude models it was lost.
+- Claude Opus 5.6, Sonnet 5.6 and 5.5, Haiku 5.5 and Fable 5.2 are known with their window
+  of 1M tokens. A Claude released later gets the same.
+- A request the provider refuses, and a reply that breaks off, are errors with a reason. They
+  looked like a finished answer before.
+- A reply that broke off while the model was still thinking no longer spoils the requests
+  after it.
+
+Long work
+
+- Room is made whenever a request would not fit, also in the middle of a turn, with `-p`, in
+  a pipe and in subagents. Old tool results go first; only then is the older part
+  summarised. The request being worked on stays as you wrote it (a very long one is cut in the
+  middle), and so do the plan and the project notes.
+- The model can look up what a summary left out.
+- No single tool result fills the window any more. The rest of a long one is in a file that
+  the model can search.
+
+Undo
+
+- `/rewind` puts files, the conversation, or both back to before one of your messages. It
+  needs no git and still works after a restart. Changes made by shell commands are not
+  covered, and the list says so.
+
+Permissions
+
+- **`default` asks before edits now**, and before every command that does more than look.
+  What it was before is the new mode `acceptEdits`: edits in the workspace run, commands ask.
+  If `default` was your saved mode, alfa switches you to `acceptEdits` at the first start and
+  says so.
+- What "only looks" is short and strict: commands such as `ls`, `grep`, `head`, `git log` with
+  everyday options, joined by `|`, `&&`, `||` or `;`. Loops, variables, `$(…)`, `xargs`, `awk`
+  and options alfa doesn't know ask like other commands. `mkdir`, `touch`, `cp` and `mv` inside
+  the workspace count as edits. Where nobody can answer, the model is told what stood in the
+  way and what works instead. `docs/terminal.md` has the list.
+- `"permission": "default"` written by hand needs `"permissionModes": 2` next to it. Without
+  it `-p` and hosts say on stderr that they start in `acceptEdits`.
+- Tests and builds ask once, whatever they are written in, and "always" remembers them.
+  Before, `npm test` ran without a question and `./gradlew test` asked every time.
+- New modes: `acceptEdits`, `plan` and `bypass`. In `plan` nothing changes until you approve
+  the plan. `bypass` runs everything your own rules allow. It is only reached with
+  `--permission bypass`, `/permission bypass` or a host program and ends with the session; the
+  settings can keep it, after a warning. `--permission dontAsk` refuses what would have asked.
+- "Always allow" saves the command as it stands, and the card shows exactly what it saves. Only
+  a few everyday ones, such as `npm test`, `pytest`, `cargo build`, `git commit` and
+  `make lint`, are saved with whatever follows them. There is none for pushing, publishing,
+  throwing uncommitted work away or changing servers. An approval counts in the workspace
+  only, and wider ones saved by an older version are asked for again.
+- Leaving `auto` no longer stops the running turn, subagents and background commands. The new
+  mode holds from the next call on.
+- The plan stays in the transcript, and instead of a yes or no you can type what should
+  change.
+- An approval card says in one line, in your language, why it asks.
+- Your own rules: `permissions` with `allow`, `ask` and `deny` in `config.json`, for commands,
+  files, web sites and MCP tools. They hold in every mode, and `/permission` lists them. In a
+  shell line a rule is matched on the plain text, as a guardrail: with each command of the
+  line, also behind `sudo`, `env` or in `sh -c`, with redirections, and with the files named
+  behind everyday programs. A program can open any file and start any other; the border
+  against that is the sandbox and the rights of your account. A misspelt tool name and a rule
+  that could never apply, such as `Bash(a && b)` or `Read(.env, id_rsa)`, are errors that say
+  how to write it. Rules in a `.alfa/config.json` of the project don't apply, and the start
+  says so.
+- A message from another session that may do less than this one, or that only plans, waits until
+  you write. Before, it could have work done here that it wasn't allowed to do itself.
+- grep never stops to ask. It skips files that may hold secrets and names them.
+- In auto, throwing away uncommitted work, a forced push and publishing a package or an image
+  need your own words. After two failed checks in a row you are asked.
+  `classifier.timeout` sets how long a check may take.
+- A mode alfa doesn't know, in `config.json`, is taken as `confirm`. It was `auto`.
+
+Tools
+
+- `edit` no longer changes text that only resembles what it was asked to replace, and puts
+  the new text in as it is, dollar signs included. If the whole piece was only indented
+  differently, it fits the new text to the file. `write` refuses to overwrite a file that
+  is not UTF-8.
+- After a change to TypeScript, JavaScript, JSON, Python or shell files the model hears at
+  once about a syntax error that wasn't there before (Python and shell not on Windows).
+- A command returns when it ends, even if it leaves a server running. That server becomes a
+  background job you can read and stop. The result has the exit code of every part of a pipe,
+  except on Windows.
+- When a background command ends, the model hears of it and can go on or tell you. If you
+  have gone on to something else, it hears of it with your next message, or after a few
+  seconds. Closing the terminal window ends background commands; a run under nohup stays.
+- Searching a large repository no longer freezes the program. ripgrep is used when it is
+  installed. grep says when it searched no file at all, takes `*.ts,*.tsx` and `!*.md` as a
+  filter and searches a folder that git ignores when it is asked for that folder. glob finds
+  folders with brackets in their name, such as `app/[id]`.
+- The timeout of a command is given in seconds, 30 minutes at most. `webfetch` takes
+  `localhost:3000`.
+- Ordinary configuration files no longer raise the warning about injected instructions.
+
+MCP and skills
+
+- MCP servers can be addresses (`url` and `headers`) as well as programs. `tools.include` and
+  `tools.exclude` choose which tools of a server are offered.
+- A server that died is started again by the next call. `/mcp reconnect <name>` does it at
+  once. The first request waits up to 5 seconds for servers that are still connecting, so
+  `-p` sees their tools.
+- When the servers have too many tools for the list, those marked `anthropic/alwaysLoad` stay
+  in it as long as they fit. The others are behind `more_tools`.
+- `/<skill-name>` runs one of your skills. New built-in skill: `alfa-sandbox`. A skill's
+  description may go over several lines.
+
+For scripts and other programs
+
+- **`-p` writes only the final answer to stdout.** In a pipe or a file it comes in one piece at
+  the end; what the model says on the way, tool lines and notices go to stderr. A run you stop
+  writes the answer as far as it had come. The exit code is not 0 when the turn failed, was
+  interrupted, ran into a limit or gave no answer.
+- Text piped into `alfa -p "…"` is added to the prompt.
+- `--input-format stream-json --output-format stream-json` drives a whole session over stdin
+  and stdout, in the format of Claude Code. `alfa host <op>` looks after servers and stored
+  sessions. See `docs/host.md`.
+- New options: `--output-format json`, `--session-id`, `--resume <id>`, `--fork-session`,
+  `--append-system-prompt`, `--max-turns`, `--trust`, `--endpoint-stdin`,
+  `--permission-mode`. An option or a word alfa doesn't know is an error now, and so is
+  `--resume` without an id where nobody can choose from the list.
+- `alfa auth login --no-key --base-url …` sets up a server that needs no key.
+
+macOS and Windows
+
+- macOS: with the OS sandbox on, https, here-documents in zsh, the git and the compilers of
+  Xcode and Python environments work. The installer takes the program for Apple silicon also in
+  a terminal under Rosetta. A screenshot with AM or PM in its name can be attached by its path.
+- Windows: Git for Windows is found in any folder, by the `git` on your `PATH`. Alt-V pastes an
+  image, because Windows Terminal keeps Ctrl-V for itself. `docs/terminal.md` says what is
+  different there.
+
+Security
+
+- Shell commands are read by a real parser. What runs without a question goes through a second,
+  much stricter reader, and gets an environment without your keys in every mode.
+- A link in a repository that leads to a file which isn't there yet is followed before
+  anything is written. It could create a file outside the workspace, or a git hook, without
+  a question.
+- git that only looks starts no program a repository's configuration names, nor one of its
+  submodules', and alfa runs git in a folder only after you trusted it. Where the configuration
+  names one, and in a linked worktree, `git status` asks. Project instructions, skills and notes that are links
+  to files elsewhere are not loaded.
+- alfa starts git, ripgrep and bubblewrap only from outside the workspace, and without your
+  keys. With a folder of the project in `PATH`, a repository could bring its own `rg`, which
+  then ran before you trusted the folder.
+- On Windows a program in the project folder could start in place of the `npx` or `node` of an
+  MCP server, and in auto files such as `.npmrc` and `.kube\config` in your home folder were read
+  without a check.
+- `webfetch` looks up a host name only after the request is approved. If the name leads into
+  your own network, it asks again.
+- A `check` that only looks runs without your keys and settings, like any such command.
+- What zsh reads differently from bash is taken into account.
+- The approval of a project's MCP server belongs to its exact definition, and `/mcp` shows
+  the variables it is started with. If the repository changes it, alfa asks again. **Servers
+  you trusted before ask once more.**
+- `webfetch` refuses cloud metadata and other reserved addresses in every mode, and doesn't
+  follow a public page into the local network, nor any page to a site that a rule denies.
+- With the OS sandbox on, commands can no longer change git hooks, git's configuration or
+  `.alfa`, which would run later outside of it. Common tools that failed there work again.
+- Transcripts, keys and tool output can only be read by your own account, existing ones
+  included.
+- A web page or a tool's output can't pose as a message of alfa's to the model.
+
+Also
+
+- The program starts faster (on Linux about 40 ms instead of 190) and uses less memory.
+  Downloads are about half the size.
+- The status line shows the tokens this session has spent. `/think` and `/effort` are one
+  setting now: `/think off` holds until you choose an effort again, and the line shows either
+  at once.
+- An answer to a question may begin with a digit. A digit only moves the cursor; Enter
+  chooses.
+- The first setup knows llama.cpp, Ollama, LM Studio and vLLM by name, needs no key for a
+  server of your own, and Esc goes back to its beginning.
+- `/help` lists every command. Chinese and Japanese texts were gone through, and menus and
+  notices keep their shape on a narrow screen.
+- `ALFA_NO_UPDATE=1` turns off the daily question for a new version.
+- `/view` is gone. `--plain` and `--no-mouse` are accepted and do nothing.
+- A turn that failed no longer runs one more tool, and Ctrl-C or a signal takes background
+  jobs and MCP servers down with it, also with `-p`.
+- Two alfa processes can't work on the same session at the same time; the second is told
+  where it is open.
+- Building from source needs Bun 1.5.
+
 ## 0.19.3
 
 **Security: starting alfa in a folder no longer runs or loads that folder's files. Please

@@ -13,6 +13,10 @@ export async function collectFinalText(handle: { events: AsyncIterable<LLMEvent>
   let retained = 0
   for await (const event of handle.events) {
     if (event.type === "error") throw event.error
+    if (event.type === "restart") {
+      items.length = retained = 0
+      active.clear()
+    }
     if (event.type !== "text-start" && event.type !== "text-delta" && event.type !== "text-end") continue
     let item = active.get(event.id)
     if (!item) {

@@ -10,8 +10,12 @@
  */
 import { captureProviderRequest } from "../request-metrics.ts"
 import { createAnthropic } from "@ai-sdk/anthropic"
-import type { Provider, ResolvedModel } from "../registry.ts"
-import { clampEffort, DEFAULT_CONTEXT_LIMIT, REASONING_EFFORTS, type ReasoningEffort } from "../types.ts"
+import { wrapLanguageModel } from "ai"
+import type { ModelConfig, ModelLimit } from "../../config/config.ts"
+import { settledFinish } from "../finish-reason.ts"
+import { chooseProfile, CLAUDE_NAME, decideLimit, type Provider, type ResolvedModel } from "../registry.ts"
+import { HOSTED_PATIENCE, patientFetch } from "../transport.ts"
+import { clampEffort, DEFAULT_CONTEXT_LIMIT, REASONING_EFFORTS, type EffortLevel } from "../types.ts"
 
 /**
  * Known models use the table below; unknown ones fall back to the shared default (see
@@ -19,17 +23,24 @@ import { clampEffort, DEFAULT_CONTEXT_LIMIT, REASONING_EFFORTS, type ReasoningEf
  */
 const DEFAULT_OUTPUT = 32_000
 
+const CURRENT = { context: 1_000_000, output: 128_000 }
+
 /** Budget table for known models. A miss falls back to the defaults and doesn't block. */
 const LIMITS: Record<string, { context: number; output: number }> = {
-  "claude-fable-5-1": { context: 1_000_000, output: 128_000 },
-  "claude-fable-5": { context: 1_000_000, output: 128_000 },
-  "claude-opus-5-5": { context: 1_000_000, output: 128_000 },
-  "claude-opus-5": { context: 1_000_000, output: 128_000 },
-  "claude-opus-4-8": { context: 1_000_000, output: 128_000 },
-  "claude-opus-4-7": { context: 1_000_000, output: 128_000 },
-  "claude-opus-4-6": { context: 1_000_000, output: 128_000 },
-  "claude-sonnet-5": { context: 1_000_000, output: 128_000 },
-  "claude-sonnet-4-6": { context: 1_000_000, output: 128_000 },
+  "claude-fable-5-2": CURRENT,
+  "claude-fable-5-1": CURRENT,
+  "claude-fable-5": CURRENT,
+  "claude-opus-5-6": CURRENT,
+  "claude-opus-5-5": CURRENT,
+  "claude-opus-5": CURRENT,
+  "claude-opus-4-8": CURRENT,
+  "claude-opus-4-7": CURRENT,
+  "claude-opus-4-6": CURRENT,
+  "claude-sonnet-5-6": CURRENT,
+  "claude-sonnet-5-5": CURRENT,
+  "claude-sonnet-5": CURRENT,
+  "claude-sonnet-4-6": CURRENT,
+  "claude-haiku-5-5": CURRENT,
   "claude-opus-4-5": { context: 200_000, output: 64_000 },
   "claude-opus-4-1": { context: 200_000, output: 32_000 },
   "claude-sonnet-4-5": { context: 200_000, output: 64_000 },
@@ -88,27 +99,38 @@ export function isOfficialAnthropic(baseURL: string | undefined): boolean {
  * disabledCapsEffort: Opus 5 accepts `disabled` only at effort high or below —
  *   `disabled` + xhigh/max is a 400. This is the combination that kept effort out of
  *   this file entirely until it had a rule of its own.
+ * bound: a thinking block holds only for the exact conversation that produced it. Sent back
+ *   behind anything that changed since, it is a 400. See ModelInfo.thinkingBound.
  */
 interface Generation {
   thinking: "always" | "adaptive" | "budget"
   temperature: boolean
-  effort: readonly ReasoningEffort[]
+  effort: readonly EffortLevel[]
   disabledCapsEffort?: boolean
+  bound?: boolean
 }
 
 const ALL_EFFORTS = REASONING_EFFORTS
 /** xhigh arrived with Opus 4.7 */
-const NO_XHIGH: readonly ReasoningEffort[] = ["low", "medium", "high", "max"]
+const NO_XHIGH: readonly EffortLevel[] = ["low", "medium", "high", "max"]
 
 const ALWAYS: Generation = { thinking: "always", temperature: false, effort: ALL_EFFORTS }
+const BOUND: Generation = { ...ALWAYS, bound: true }
 const MODERN: Generation = { thinking: "adaptive", temperature: false, effort: ALL_EFFORTS }
 
 const GENERATIONS: Record<string, Generation> = {
-  "claude-fable-5-1": ALWAYS,
+  "claude-fable-5-2": BOUND,
+  "claude-mythos-5-2": BOUND,
+  "claude-fable-5-1": BOUND,
+  "claude-mythos-5-1": BOUND,
   "claude-fable-5": ALWAYS,
-  "claude-mythos-5-1": ALWAYS,
   "claude-mythos-5": ALWAYS,
-  "claude-opus-5-5": ALWAYS,
+  "claude-opus-5-6": BOUND,
+  "claude-opus-5-5": BOUND,
+  "claude-sonnet-5-6": BOUND,
+  // Its only "off" is a type of its own that forbids changing the effort afterwards
+  "claude-sonnet-5-5": BOUND,
+  "claude-haiku-5-5": { ...MODERN, disabledCapsEffort: true, bound: true },
   "claude-opus-5": { ...MODERN, disabledCapsEffort: true },
   "claude-opus-4-8": MODERN,
   "claude-opus-4-7": MODERN,
@@ -130,31 +152,44 @@ const NO_EFFORT = new Set(["claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus
 
 /**
  * Dated snapshots (`claude-haiku-4-5-20251001`) share their family's rules. Without this
- * a dated Haiku falls through to LEGACY and gets sent the effort field it 400s on.
+ * a dated Haiku falls through to LEGACY and gets sent the effort field it 400s on. So do
+ * names with their maker in front, as gateways write them.
  */
 function family(modelID: string): string {
-  return modelID.replace(/-\d{8}$/, "")
+  return modelID.replace(/^.*[/.](?=claude-)/i, "").replace(/-\d{8}$/, "")
 }
+
+/**
+ * A Claude released after this table was written. Each generation since 5 has kept the window
+ * and taken away the same request fields, so the newest rules are the best guess: with the
+ * ones for unknown names every request to a new model was a 400, or it worked in a quarter of
+ * its window.
+ */
+const isNewer = (name: string): boolean => /^claude-[a-z]+-(?:[5-9]|\d\d)(?:-\d{1,2})?$/.test(name)
 
 export function anthropicGeneration(modelID: string, official: boolean): Generation {
   if (!official) return LEGACY
   const name = family(modelID)
-  const known = GENERATIONS[name]
+  const known = GENERATIONS[name] ?? (isNewer(name) ? BOUND : undefined)
   if (known) return known
   return NO_EFFORT.has(name) ? { ...LEGACY, effort: [] } : LEGACY
 }
+
+/** The API refuses a smaller one */
+const MIN_THINKING_BUDGET = 1_024
 
 export function anthropicProvider(
   options: {
     apiKey?: string
     baseURL?: string
     noKey?: boolean
+    keyEnv?: string
   keyHeader?: string
   id?: string
     /** Candidate models + their windows. See ProviderConfig.models in config.ts */
-    models?: Record<string, { disabled?: boolean; images?: boolean; limit?: { context: number; output: number } }>
+    models?: Record<string, ModelConfig>
     /** This provider's default window. Used only for models that don't set their own */
-    limit?: { context: number; output: number }
+    limit?: ModelLimit
     /** See ModelConfig.images in config.ts. Default yes */
     images?: boolean
   } = {},
@@ -171,7 +206,7 @@ export function anthropicProvider(
     label: "Anthropic",
     missingCredentials() {
       if (apiKey || options.noKey) return undefined
-      return "set ANTHROPIC_API_KEY, or configure a provider with an explicit key"
+      return options.keyEnv ?? "ANTHROPIC_API_KEY"
     },
     /**
      * ★ That table describes **real Anthropic**, so it only serves as the candidate list
@@ -186,12 +221,14 @@ export function anthropicProvider(
      * Which models exist over there, only the config can say: providers.<id>.models.
      */
     models: () => (options.models ? Object.entries(options.models).filter(([, m]) => !m.disabled).map(([id]) => id) : official ? Object.keys(LIMITS) : []),
-    resolve(modelID, { thinking, effort }): ResolvedModel {
+    resolve(modelID, request): ResolvedModel {
+      const thinking = request.thinking === true && request.effort !== "none"
+      const effort = request.effort === "none" ? undefined : request.effort
       if (options.models?.[modelID]?.disabled) throw new Error(`Model disabled: ${modelID}`)
       const client = createAnthropic({
         fetch: Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
           captureProviderRequest("anthropic", id, input, init)
-          return globalThis.fetch(input, init)
+          return patientFetch(input, init, HOSTED_PATIENCE)
         }, { preconnect: globalThis.fetch.preconnect }), apiKey: options.noKey || options.keyHeader ? "" : apiKey!,
         ...(options.keyHeader && apiKey ? { headers: { [options.keyHeader]: options.keyHeader.toLowerCase() === "authorization" ? `Bearer ${apiKey}` : apiKey } } : {}), ...(baseURL ? { baseURL } : {}) })
 
@@ -209,13 +246,23 @@ export function anthropicProvider(
        *   config and nothing happened", with no error — a program that quietly ignores the
        *   user's config is far worse than one that errors.
        */
-      const declared = options.models?.[modelID]?.limit ?? options.limit
-      const known = LIMITS[modelID]
-      const limit = declared ?? known ?? { context: DEFAULT_CONTEXT_LIMIT, output: DEFAULT_OUTPUT }
+      const name = family(modelID)
+      const known = LIMITS[name] ?? (isNewer(name) ? CURRENT : undefined)
+      const window = decideLimit({
+        configured: { ...options.limit, ...options.models?.[modelID]?.limit },
+        ...(known ? { table: known } : {}),
+        fallback: { context: DEFAULT_CONTEXT_LIMIT, output: DEFAULT_OUTPUT },
+      })
+      const { limit } = window
 
       // See the note above GENERATIONS: only against the official endpoint do we dare
       // trim parameters by generation
       const generation = anthropicGeneration(modelID, official)
+      // How it treats its thinking is the model's, whoever passes the request on to it
+      const own = anthropicGeneration(modelID, true)
+      // A session taken up again may have another system prompt or other tools. Better without
+      // the old thinking than not at all
+      const binding = generation.bound ? { blockBinding: { prefixMismatchBehavior: "drop_block" as const } } : {}
 
       /**
        * ★ With thinking off we must still send disabled **explicitly**, not omit it — from
@@ -224,17 +271,18 @@ export function anthropicProvider(
        *   exception that can't be expressed at all: there `disabled` is a 400, so off can
        *   only mean "don't ask for it" (lower the effort instead).
        */
+      const budgetTokens = Math.min(16_000, Math.floor((request.maxOutput ?? limit.output) / 2))
       const thinkingOption =
         generation.thinking === "always"
-          ? thinking
-            ? ({ type: "adaptive" } as const)
+          ? thinking || generation.bound
+            ? ({ type: "adaptive", ...binding } as const)
             : undefined
           : generation.thinking === "adaptive"
             ? thinking
-              ? ({ type: "adaptive" } as const)
+              ? ({ type: "adaptive", ...binding } as const)
               : ({ type: "disabled" } as const)
-            : thinking
-              ? ({ type: "enabled", budgetTokens: Math.min(16_000, Math.floor(limit.output / 2)) } as const)
+            : thinking && budgetTokens >= MIN_THINKING_BUDGET
+              ? ({ type: "enabled", budgetTokens } as const)
               : undefined
 
       /**
@@ -256,21 +304,27 @@ export function anthropicProvider(
       }
 
       return {
-        model: client(modelID),
+        model: wrapLanguageModel({ model: client(modelID), middleware: settledFinish }),
         // Thinking within one tool loop must be sent back verbatim, and sending it back
-        // requires the signature. The entries without one (stream cut off midway; the
+        // requires the signature, also where its text is empty: that is how current models
+        // return it. The entries without one (stream cut off midway; the
         // signature rides on reasoning-end) can only be dropped — sending them back is a
         // 400, and stripping the signature and sending them back is **also** a 400
-        replayReasoning: "signed",
+        //
+        // ⚠ The setting that drops what no longer fits can't be sent with thinking off, so
+        //   then a bound model gets none of it
+        replayReasoning: own.bound && thinkingOption?.type === "disabled" ? "none" : "signed",
         info: {
           ref: { providerID: id, modelID },
-          limit,
-          // Order must match the order limit is taken in above. `/context` relies on this
-          // field to tell the truth: a gauge that draws a guessed window as a progress bar
-          // is likelier to lead someone to a wrong decision than no gauge at all
-          limitSource: declared ? "config" : known ? "model" : "default",
+          ...window,
+          profile: chooseProfile(options.models?.[modelID]?.profile, { local: false, context: limit.context }),
           supportsThinking: true,
-          promptTemplate: official || /^claude-/i.test(modelID) ? "anthropic" : "default",
+          // From 4.6 on a model uses its thinking of earlier turns, and a prompt that keeps it
+          // stays in the cache. The older ones only take that of the tool loop
+          ...(own.thinking !== "budget" ? { keepReasoning: "all" as const } : {}),
+          ...(own.bound ? { thinkingBound: true as const } : {}),
+          thinksUnasked: generation.thinking === "always",
+          promptTemplate: official || CLAUDE_NAME.test(modelID) ? "anthropic" : "default",
           // ★ This field describes the convention **as it reaches us**, not the raw
           //   Anthropic API's.
           //

@@ -18,7 +18,7 @@
  * machine people write code on, and its bundled bash keeps all three valid as they are.
  * So the order is:
  *
- *   $ALFA_SHELL → Git for Windows bash → bash on PATH → pwsh → powershell → cmd
+ *   $ALFA_SHELL → Git for Windows bash, next to the git on PATH too → bash on PATH → pwsh → powershell → cmd
  *
  * ★ bash on PATH must **exclude System32\bash.exe**: that's the WSL launcher, which sends
  *   the command into another filesystem namespace — `C:\repo` simply doesn't exist
@@ -89,14 +89,21 @@ export function resolveShell(options: ResolveOptions = {}): Shell {
   const exists = options.exists ?? defaultExists
   const which = options.which ?? defaultWhich
 
-  const resolved = platform === "win32" ? windowsShell(env, exists, which) : posixShell(env["SHELL"] || "/bin/bash")
+  const resolved = platform === "win32" ? windowsShell(env, exists, which) : posixShell(commandShell(env["SHELL"], exists))
   if (!fresh) cached = resolved
   return resolved
 }
 
-/** For tests: clear the cache */
-export function resetShellCache(): void {
-  cached = undefined
+/**
+ * The user's own shell only if it is bash or zsh. The model writes for bash, and the reader of
+ * the permission gate reads it that way: in fish, or with `$'…'` in dash, a text can mean one
+ * thing to the reader and another to the shell. And `nologin` runs nothing at all.
+ */
+function commandShell(own: string | undefined, exists: (path: string) => boolean): string {
+  const name = own ? baseName(own) : "bash"
+  if (own && (name === "bash" || name === "zsh")) return own
+  if (!own || exists("/bin/bash")) return "/bin/bash"
+  return /^(?:da|a|k|mk)?sh$/.test(name) ? own : "/bin/sh"
 }
 
 function posixShell(file: string): Shell {
@@ -107,6 +114,14 @@ function posixShell(file: string): Shell {
     label: baseName(file),
     detached: true,
   }
+}
+
+/**
+ * For a line that nobody looked at. zsh reads ~/.zshenv before every command, and what stands
+ * in there (keys, functions, aliases) would come back into an environment that has none of it.
+ */
+export function withoutStartFiles(shell: Shell): Shell {
+  return shell.label === "zsh" ? { ...shell, argsFor: (command) => ["-f", "-c", command] } : shell
 }
 
 function windowsShell(
@@ -133,9 +148,18 @@ function windowsShell(
     if (exists(candidate)) return classify(candidate, false)
   }
 
-  // bash on PATH — but not the WSL one (see file header)
-  const onPath = which("bash")
-  if (onPath && !isWSLLauncher(onPath)) return classify(onPath, false)
+  // Installed elsewhere, D:\Git say: its installer puts the folder of git.exe on PATH, and that of
+  // bash.exe only if asked to
+  const git = which("git")?.split(/[\\/]/)
+  for (const up of [2, 3]) {
+    const bash = git && git.length > up ? winPath(git.slice(0, -up).join("\\"), "bin", "bash.exe") : undefined
+    if (bash && exists(bash)) return classify(bash, false)
+  }
+
+  // bash on PATH — but not the WSL one (see file header), and there may be another one behind it
+  const path = Object.entries(env).find(([name]) => name.toUpperCase() === "PATH")?.[1] ?? ""
+  const onPath = [which("bash"), ...path.split(";").filter(Boolean).map((dir) => winPath(dir, "bash.exe")).filter(exists)].find((each) => each && !isWSLLauncher(each))
+  if (onPath) return classify(onPath, false)
 
   // Degraded tier. Getting here means this machine has no POSIX shell; statement
   // splitting and the rule table can no longer be trusted
@@ -172,10 +196,10 @@ function baseName(file: string): string {
 
 /**
  * `C:\Windows\System32\bash.exe` is the WSL launcher, not a shell that can operate on
- * local files
+ * local files. The Store puts one into WindowsApps
  */
 function isWSLLauncher(path: string): boolean {
-  return /[\\/]windows[\\/](system32|sysnative)[\\/]bash(\.exe)?$/i.test(path)
+  return /[\\/](?:windows[\\/](?:system32|sysnative)|windowsapps)[\\/]bash(\.exe)?$/i.test(path)
 }
 
 /**

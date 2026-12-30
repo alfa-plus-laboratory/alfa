@@ -6,6 +6,7 @@
  */
 import { z } from "zod"
 import type { McpToolInfo } from "./client.ts"
+import { match } from "../permission/wildcard.ts"
 import { envelope, sanitize, scanForInjection } from "../tool/untrusted.ts"
 import type { ToolContext, ToolDef, ToolResult } from "../tool/types.ts"
 
@@ -45,10 +46,13 @@ export const MCP_TOOL_PREFIX = "mcp__"
 const MAX_DESCRIPTION = 4_000
 
 /**
- * Cap on the text one call returns. Over it, keep the head, cut the tail and say so — a
- * list-type tool can return megabytes
+ * Cap on the text one call returns, where nobody else has one. Over it, keep the head, cut
+ * the tail and say so — a list-type tool can return megabytes
  */
 const MAX_OUTPUT = 60_000
+/** With a cap around it. More than this isn't worth scanning, nor keeping in a file */
+const MAX_KEPT = 4_000_000
+const MAX_ERROR = 1_000
 
 /**
  * Naming: `mcp__<server>__<tool>`.
@@ -93,7 +97,7 @@ export interface ToolCaller {
   call(
     name: string,
     args: unknown,
-    options: { signal?: AbortSignal },
+    options: { signal?: AbortSignal; onProgress?(text: string): void },
   ): Promise<{ text: string; isError: boolean; nonText: number }>
 }
 
@@ -103,6 +107,8 @@ export interface McpToolInput {
   caller: ToolCaller
   /** Tool names already taken. Pass the same Set when converting one batch together */
   taken?: Set<string>
+  /** Somebody around this tool fits its result into the window and keeps the rest in a file */
+  capped?: boolean
 }
 
 /**
@@ -119,6 +125,7 @@ const Parameters = z.record(z.string(), z.unknown()).default({})
 export function toToolDef(input: McpToolInput): ToolDef<Record<string, unknown>> {
   const { server, info, caller } = input
   const id = toolID(server, info.name, input.taken)
+  const max = input.capped ? MAX_KEPT : MAX_OUTPUT
   const description = sanitize(info.description ?? info.title ?? `The ${info.name} tool.`).text.slice(
     0,
     MAX_DESCRIPTION,
@@ -130,6 +137,7 @@ export function toToolDef(input: McpToolInput): ToolDef<Record<string, unknown>>
     parameters: Parameters,
     // Shape passed through as-is, not converted to zod (why: see rawSchema in tool/types.ts)
     rawSchema: info.inputSchema,
+    ...(info.alwaysLoad ? { alwaysLoad: true } : {}),
 
     async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
       /**
@@ -152,10 +160,13 @@ export function toToolDef(input: McpToolInput): ToolDef<Record<string, unknown>>
         metadata: { server, tool: info.name, arguments: args },
       })
 
-      const result = await caller.call(info.name, args, { signal: ctx.abortSignal })
+      const result = await caller.call(info.name, args, { signal: ctx.abortSignal, onProgress: (text) => ctx.onProgress(text) }).catch((error: unknown) => {
+        // The words of an error can be the server's own, and here they go without an envelope
+        throw new Error(sanitize(error instanceof Error ? error.message : String(error)).text.slice(0, MAX_ERROR))
+      })
 
-      const clipped = result.text.length > MAX_OUTPUT
-      const body = clipped ? result.text.slice(0, MAX_OUTPUT) : result.text
+      const clipped = result.text.length > max
+      const body = clipped ? result.text.slice(0, max) : result.text
       const clean = sanitize(body)
       const findings = scanForInjection(clean.text)
 
@@ -168,7 +179,7 @@ export function toToolDef(input: McpToolInput): ToolDef<Record<string, unknown>>
       }
       if (clipped) {
         notes.push(
-          `Only the first ${Math.round(MAX_OUTPUT / 1000)}k characters are shown. Ask the server for something narrower rather than repeating this call.`,
+          `Only the first ${Math.round(max / 1000)}k characters are shown. Ask the server for something narrower rather than repeating this call.`,
         )
       }
       if (result.nonText > 0) {
@@ -202,7 +213,19 @@ export function toToolDef(input: McpToolInput): ToolDef<Record<string, unknown>>
 }
 
 /** Convert a whole server's tools together — one batch shares one dedup table */
-export function toToolDefs(server: string, tools: McpToolInfo[], caller: ToolCaller, taken?: Set<string>): ToolDef<any>[] {
+export function toToolDefs(server: string, tools: McpToolInfo[], caller: ToolCaller, taken?: Set<string>, capped = false): ToolDef<any>[] {
   const seen = taken ?? new Set<string>()
-  return tools.map((info) => toToolDef({ server, info, caller, taken: seen }))
+  return tools.map((info) => toToolDef({ server, info, caller, taken: seen, capped }))
+}
+
+/**
+ * The tools a server's definition lets through (McpServerConfig.tools).
+ *
+ * `unknown` = names it includes that the server doesn't have. Without a word about them, a
+ * typo looks like a server without tools.
+ */
+export function pickTools(listed: McpToolInfo[], filter: { include?: string[]; exclude?: string[] } = {}): { offered: McpToolInfo[]; unknown: string[] } {
+  const { include, exclude = [] } = filter
+  const offered = listed.filter(({ name }) => (include === undefined || include.some((one) => match(one, name))) && !exclude.some((one) => match(one, name)))
+  return { offered, unknown: (include ?? []).filter((one) => !listed.some(({ name }) => match(one, name))) }
 }

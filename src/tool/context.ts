@@ -5,72 +5,39 @@
  * interface — so switching to non-interactive mode (-p one-shot runs) or to a TUI later
  * doesn't change a single line in the tools.
  */
-import type { AccessManager } from "../security/access.ts"
-import type { SkillSet } from "../prompt/skills.ts"
-import type { AgentJobs } from "./background.ts"
-import type { Answer, AskInput, ContextView, Question, ToolContext } from "./types.ts"
+import type { Answer, AskInput, PlanDecision, Question, ToolContext } from "./types.ts"
 
-export interface ToolContextDeps {
-  runtime?: ToolContext["runtime"]
-  ssh?: ToolContext["ssh"]
-  access?: AccessManager
-  cwd: string
-  root: string
-  sessionID: string
+/** What belongs to one call. The host hands in the functions that need the call id, and gets it filled in */
+type PerCall = "messageID" | "callID" | "abortSignal" | "ask" | "askRules" | "inquire" | "exitPlan" | "onProgress" | "metadata"
+
+export interface ToolContextDeps extends Omit<ToolContext, PerCall> {
   ask(input: AskInput): Promise<void>
-  /** Stop and ask the user something. Not wired = no UI on this path, see tool/ask.ts */
+  askRules?(input: AskInput): Promise<void>
+  /** Not wired = no UI on this path, see tool/ask.ts */
   inquire?(question: Question): Promise<Answer>
-  /**
-   * Start/watch/stop background subagents. Not wired = can't start any on this path, see
-   * agent/subagent.ts
-   */
-  agents?: AgentJobs
-  /** See ToolContext.messenger */
-  messenger?: import("./message.ts").Messenger
-  /** See ToolContext.nudge */
-  nudge?(toolId: string): string | undefined
-  /** If this path belongs to a subagent, its name. See ToolContext.owner */
-  owner?: string
+  /** The call is named so the question lands on its card */
+  exitPlan?(plan: string, callID: string): Promise<PlanDecision>
   onProgress(callID: string, text: string): void
   onMetadata(callID: string, patch: Record<string, unknown>): void
-  /**
-   * What the window holds right now. Not wired = this path has no such capability — see
-   * tool/context-window.ts
-   */
-  context?(): ContextView | undefined
-  skills?(): SkillSet | undefined
 }
 
+/**
+ * The call id is filled in here rather than passed by the tools: they shouldn't care how the
+ * UI matches a question or an output to its card (see AskInput.callID in types.ts).
+ */
 export function createToolContext(
-  deps: ToolContextDeps,
+  { ask, askRules, inquire, exitPlan, onProgress, onMetadata, ...rest }: ToolContextDeps,
   call: { messageID: string; callID: string; abortSignal: AbortSignal },
 ): ToolContext {
+  const { callID } = call
   return {
-    access: deps.access,
-    ...(deps.runtime ? { runtime: deps.runtime } : {}),
-    ...(deps.ssh ? { ssh: deps.ssh } : {}),
-    cwd: deps.cwd,
-    root: deps.root,
-    sessionID: deps.sessionID,
-    messageID: call.messageID,
-    callID: call.callID,
-    abortSignal: call.abortSignal,
-    // callID is filled in here rather than passed by the tools themselves: they shouldn't
-    // care how the UI matches a prompt to its card, and this spot happens to know (see
-    // AskInput.callID in types.ts)
-    ask: (input) => deps.ask({ ...input, callID: call.callID }),
-    onProgress: (text) => deps.onProgress(call.callID, text),
-    metadata: (patch) => deps.onMetadata(call.callID, patch),
-    ...(deps.context ? { context: deps.context } : {}),
-    // callID is filled in here too, for exactly the same reason as the permission one: tools
-    // shouldn't care how the UI matches "what was asked" to "which card"
-    ...(deps.inquire
-      ? { inquire: (question: Question) => deps.inquire!({ ...question, callID: call.callID }) }
-      : {}),
-    ...(deps.agents ? { agents: deps.agents } : {}),
-    ...(deps.messenger ? { messenger: deps.messenger } : {}),
-    ...(deps.nudge ? { nudge: deps.nudge } : {}),
-    ...(deps.skills ? { skills: deps.skills } : {}),
-    ...(deps.owner ? { owner: deps.owner } : {}),
+    ...rest,
+    ...call,
+    ask: (input) => ask({ ...input, callID }),
+    ...(askRules ? { askRules: (input: AskInput) => askRules({ ...input, callID }) } : {}),
+    onProgress: (text) => onProgress(callID, text),
+    metadata: (patch) => onMetadata(callID, patch),
+    ...(inquire ? { inquire: (question: Question) => inquire({ ...question, callID }) } : {}),
+    ...(exitPlan ? { exitPlan: (plan: string) => exitPlan(plan, callID) } : {}),
   }
 }

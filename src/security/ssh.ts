@@ -10,8 +10,10 @@
 import type { SshHostAccess } from "./ssh-access.ts"
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
+import { atPrompt } from "../env/reader.ts"
 import { buildChildEnv } from "../env/whitelist.ts"
 import type { PromptFn } from "../permission/gate.ts"
+import { uiText } from "../i18n/index.ts"
 import { killGroup } from "../tool/bash/kill.ts"
 import { streamDecoder } from "../util/decode.ts"
 import { redact } from "../util/redact.ts"
@@ -62,8 +64,12 @@ export async function runSsh(input: SshRequest, deps: {
   if (deps.signal.aborted) throw new Error("SSH cancelled before approval.")
   const request: Parameters<PromptFn>[0] = {
     permission: "ssh.host", patterns: [input.host], alwaysPatterns: [], forbidAlways: true, allowSession: true, signal: deps.signal,
-    reasons: ["Runs host OpenSSH outside the shell filesystem sandbox, using existing SSH config, keys and agent. Configured ProxyCommand / Match exec helpers may run locally. Choose once for this call, or session to allow subsequent configuration inspections and remote commands to this exact host alias, including subagents, until the conversation changes or alfa exits. Revoke with /ssh revoke HOST. Private keys are not copied into model context."],
-    metadata: { command: input.action === "inspect" ? `Inspect SSH configuration for ${input.host}` : `SSH host: ${input.host}\nRemote command:\n${input.command}`, ...(deps.owner ? { job: deps.owner } : {}) },
+    reasons: [uiText(
+      `connects with your SSH keys and configuration, programs it starts (ProxyCommand) included. For the session: every further command on ${input.host}, until the conversation ends${atPrompt(" or /ssh revoke", "")}`,
+      `用你的 SSH 密钥和配置连接，配置里的 ProxyCommand 等程序也会运行。选「本会话」则放行之后在 ${input.host} 上的所有命令，直到对话结束${atPrompt("或 /ssh revoke", "")}`,
+      `あなたの SSH 鍵と設定で接続し、設定にある ProxyCommand なども実行します。セッションの許可は、会話の終了${atPrompt("か /ssh revoke ", "")}まで ${input.host} でのすべてのコマンドに及びます`,
+    )],
+    metadata: { command: input.action === "inspect" ? `ssh -G ${input.host}` : `ssh ${input.host}\n${input.command}`, ...(deps.owner ? { job: deps.owner } : {}) },
   }
   const decision = deps.access ? await deps.access.authorize(request, deps.prompt, deps.auto) : deps.auto?.() ? "once" : await deps.prompt(request)
   if (decision === "reject" || deps.signal.aborted) throw new Error("SSH authorization rejected or cancelled. No SSH process was started.")

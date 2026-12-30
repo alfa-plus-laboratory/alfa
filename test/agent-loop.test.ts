@@ -7,11 +7,11 @@
  * wiring it in again here would only blur the cause of a failure.
  */
 import { describe, expect, test } from "bun:test"
-import { Loop, isSettled } from "../src/agent/loop.ts"
+import { Loop, isSettled, type LoopDeps } from "../src/agent/loop.ts"
 import { Emitter, type UIEvent } from "../src/agent/events.ts"
 import { Store } from "../src/session/store.ts"
 import { newMessageID, newPartID, newSessionID } from "../src/session/id.ts"
-import { MAX_STEPS, MAX_STEPS_PROMPT } from "../src/prompt/max-steps.ts"
+import { MAX_STEPS, maxStepsPrompt } from "../src/prompt/max-steps.ts"
 import { findUnpairedToolCalls, toLLMMessages } from "../src/agent/to-model-messages.ts"
 import { ContextOverflowError, type LLMEvent, type LLMRequest, type ModelInfo } from "../src/llm/types.ts"
 
@@ -42,6 +42,7 @@ function harness(
     verify?: (input: { touched: string[]; abortSignal: AbortSignal }) => Promise<string | undefined>
     memory?: () => { text: string; notes: number } | undefined
     gitContext?: () => string | undefined
+    relieve?: LoopDeps["relieve"]
   } = {},
 ) {
   const store = new Store(":memory:")
@@ -73,6 +74,7 @@ function harness(
     ...(options.verify ? { verify: options.verify } : {}),
     ...(options.memory ? { memory: options.memory } : {}),
     ...(options.gitContext ? { gitContext: options.gitContext } : {}),
+    ...(options.relieve ? { relieve: options.relieve, info: () => INFO } : {}),
     stream(request) {
       requests.push(request)
       const entry = script[Math.min(requests.length - 1, script.length - 1)]!
@@ -392,7 +394,7 @@ describe("Interruption", () => {
 // ─────────────────────────────────────────────── Step limit
 
 describe("Step limit", () => {
-  test("★ the turn that hits the cap injects MAX_STEPS_PROMPT and disables tools, with no turn after it", async () => {
+  test("★ the last request the cap allows says so in a message at the end, forbids tools, and none follows it", async () => {
     // Always calls a tool — without a cap this is an infinite loop
     const h = harness([() => callTool(`c${Math.floor(Math.random() * 1e9)}`, "tool-calls")])
     const result = await h.loop.run({
@@ -404,13 +406,16 @@ describe("Step limit", () => {
     expect(result.hitStepLimit).toBe(true)
 
     const last = h.requests[MAX_STEPS - 1]!
-    expect(last.system).toContain(MAX_STEPS_PROMPT)
+    // Not in the system prompt: a changed line there would have the server read everything again
+    expect(last.messages.at(-1)).toEqual({ role: "user", content: [{ type: "text", text: maxStepsPrompt(MAX_STEPS) }] })
     expect(last.activeTools).toEqual([])
 
     // None of the earlier turns should carry this
     const earlier = h.requests[MAX_STEPS - 2]!
-    expect(earlier.system).not.toContain(MAX_STEPS_PROMPT)
+    expect(userTexts(earlier)).not.toContain(maxStepsPrompt(MAX_STEPS))
     expect(earlier.activeTools).toBeUndefined()
+    expect(earlier.system).toEqual(last.system)
+    expect(last.messages.slice(0, earlier.messages.length)).toEqual(earlier.messages)
   })
 
   test("a normal finish doesn't count as hitting the cap", async () => {
@@ -550,6 +555,58 @@ const userTexts = (request: LLMRequest): string[] =>
     .filter((m) => m.role === "user")
     .flatMap((m) => (m.role === "user" ? m.content : []))
     .map((c) => (c.type === "text" ? c.text : ""))
+
+// ★ Compaction used to wait for the turn boundary, and one long turn reached 100% and died
+//   on overflow first. The gap between rounds is the other safe point
+describe("Making room", () => {
+  const full = (callID: string): LLMEvent[] => callTool(callID, "tool-calls").map((event) => event.type === "step-finish" ? { ...event, tokens: tokens(190_000, 10) } : event)
+
+  test("asked for before any request that would be over the line, the first of a turn too", async () => {
+    const calls: Array<[number, string]> = []
+    const h = harness([full("c1"), say("done"), say("done again")], {
+      relieve: async ({ reason, promptTokens }) => { calls.push([h.requests.length, reason]); expect(promptTokens).toBeGreaterThan(190_000); return "nothing" },
+    })
+    try {
+      const run = (text: string) => h.loop.run({ sessionID: h.sessionID, model: MODEL, text, abortSignal: new AbortController().signal })
+      await run("go")
+      // not before the first: nothing is known to be big yet. Not after the answer: no request follows
+      expect(calls).toEqual([[1, "pressure"]])
+      // "done" reported 100 tokens
+      await run("more")
+      expect(calls).toHaveLength(1)
+      h.store.upsertMessage({ ...h.store.listAll(h.sessionID).findLast(entry => entry.info.role === "assistant")!.info, tokens: tokens(190_000, 10) } as any)
+      await run("and more")
+      expect(calls).toEqual([[1, "pressure"], [3, "pressure"]])
+    } finally { h.store.close() }
+  })
+
+  test("★ what it wrote is in the very next request, and the turn carries on from it", async () => {
+    const h = harness([full("c1"), say("done")], {
+      relieve: async () => {
+        const id = newMessageID()
+        h.store.upsertMessage({ id, sessionID: h.sessionID, role: "user", timeCreated: Date.now() })
+        h.store.upsertPart({ id: newPartID(), sessionID: h.sessionID, messageID: id, timeCreated: Date.now(), type: "compact", text: "SUMMARY", folded: 2, tokensBefore: 1 })
+        return "freed"
+      },
+    })
+    try {
+      const result = await h.loop.run({ sessionID: h.sessionID, model: MODEL, text: "go", abortSignal: new AbortController().signal })
+      expect(result.steps).toBe(2)
+      expect(JSON.stringify(h.requests[1]!.messages)).toContain("SUMMARY")
+      expect(isSettled(h.store.listAll(h.sessionID))).toBe(true)
+    } finally { h.store.close() }
+  })
+
+  test("esc meanwhile stops the turn without another request", async () => {
+    const controller = new AbortController()
+    const h = harness([full("c1"), say("done")], { relieve: async () => { controller.abort(); return "nothing" } })
+    try {
+      const result = await h.loop.run({ sessionID: h.sessionID, model: MODEL, text: "go", abortSignal: controller.signal })
+      expect(result.interrupted).toBe(true)
+      expect(h.requests.length).toBe(1)
+    } finally { h.store.close() }
+  })
+})
 
 describe("Verification before wrapping up", () => {
   test("★ after editing files it verifies before wrapping up, and keeps working if problems are found", async () => {

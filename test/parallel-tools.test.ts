@@ -64,7 +64,7 @@ function twoCalls() {
           { type: "tool-call", toolCallId: "c2", toolName: "slow_b", input: JSON.stringify({}) },
           {
             type: "finish",
-            finishReason: "tool-calls",
+            finishReason: { unified: "tool-calls", raw: "tool_calls" },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
           },
         ] as never,

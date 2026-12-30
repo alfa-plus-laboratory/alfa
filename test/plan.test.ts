@@ -2,7 +2,7 @@
  * The plan: the tool, tidying up the list, windowing, and how it looks in the two views.
  */
 import { describe, expect, test } from "bun:test"
-import { planProgress, planRows, planWindow } from "../src/cli/plan.ts"
+import { planProgress, planRows } from "../src/cli/plan.ts"
 import { Renderer } from "../src/cli/render.ts"
 import { setColorEnabled } from "../src/cli/theme.ts"
 import { stripAnsi } from "../src/cli/width.ts"
@@ -25,8 +25,6 @@ function ctx(): ToolContext {
     metadata: () => {},
   }
 }
-
-const items = (...text: string[]): TodoItem[] => text.map((one) => ({ text: one, status: "pending" as const }))
 
 describe("todo tool", () => {
   test("the output's first line is the progress for the board", async () => {
@@ -136,26 +134,6 @@ describe("list rows", () => {
     ).toEqual({ done: 1, total: 3, active: "c" })
   })
 
-  test("★ when it doesn't fit, the window centers on the active item", () => {
-    const list: TodoItem[] = [
-      ...items("一", "二", "三"),
-      { text: "四", status: "active" },
-      ...items("五", "六"),
-    ]
-    const { shown, hidden } = planWindow(list, 3)
-    // keep one item above as an anchor, give the rest to what hasn't happened yet
-    expect(shown.map((one) => one.text)).toEqual(["三", "四", "五"])
-    expect(hidden).toBe(3)
-  })
-
-  test("shows everything when it fits", () => {
-    expect(planWindow(items("一", "二"), 5).shown).toHaveLength(2)
-    expect(planWindow(items("一", "二"), 5).hidden).toBe(0)
-  })
-
-  test("with no active item, starts from the top", () => {
-    expect(planWindow(items("一", "二", "三"), 2).shown.map((one) => one.text)).toEqual(["一", "二"])
-  })
 })
 
 // ─────────────────────────────────────────────────────── the two views
@@ -201,9 +179,9 @@ describe("the plan reminder", () => {
     const nudge = new PlanNudge(() => plan(["active", "pending"]))
     const first = calls(nudge, NUDGE_EVERY)
     expect(first.slice(0, -1).every((text) => text === undefined)).toBe(true)
-    expect(first.at(-1)).toContain("<plan-reminder>")
+    expect(first.at(-1)).toMatch(/^<alfa-note>The plan has not changed for \d+ tool calls\./)
     expect(calls(nudge, NUDGE_EVERY - 1).every((text) => text === undefined)).toBe(true)
-    expect(nudge.after("read")).toContain("<plan-reminder>")
+    expect(nudge.after("read")).toMatch(/^<alfa-note>The plan has not changed for \d+ tool calls\./)
   })
 
   test("a todo call starts the count over", () => {
@@ -224,5 +202,8 @@ describe("the plan reminder", () => {
     const reminder = calls(nudge, NUDGE_EVERY).at(-1)!
     expect(withoutNudge(`line 1\nline 2\n\n${reminder}`)).toBe("line 1\nline 2")
     expect(withoutNudge("plain output")).toBe("plain output")
+    // Sessions from before keep their old tag, and a note in the middle is part of the text
+    expect(withoutNudge("line 1\n\n<plan-reminder>\nold\n</plan-reminder>")).toBe("line 1")
+    expect(withoutNudge(`a\n${reminder}\nb`)).toBe(`a\n${reminder}\nb`)
   })
 })

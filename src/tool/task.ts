@@ -60,87 +60,50 @@ import { REASONING_EFFORTS } from "../llm/types.ts"
 import type { ToolDef } from "./types.ts"
 
 const Parameters = z.object({
-  name: z
-    .string()
-    .describe(
-      'What KIND of agent this is, in a couple of words — by its nature, not by this particular job: ' +
-        '"research agent", "test agent", "调查agent". Any language. It becomes the job\'s name, ' +
-        "and a second one of the same kind gets -2 after it.",
-    ),
-  after: z
-    .array(z.string())
-    .optional()
-    .describe(
-      "Names of subagents this one has to wait for. It does not start until they have all finished, and their " +
-        "reports are pasted into the top of its brief automatically — so the brief only needs to say what to DO " +
-        "with them. Use it to build a whole pipeline in one turn: several finders, then one that checks their " +
-        "findings, then one that writes them up. Only names you started earlier in this conversation.",
-    ),
-  model: z
-    .string()
-    .optional()
-    .describe(
-      'The model it runs on, as "provider/model" — or just a model name to stay on your own provider. ' +
-        "Leave it out to use your own model. A cheaper, faster model suits broad or mechanical work (finding, " +
-        "listing, summarising); keep a strong one for judgement calls. A wrong name fails with the list of what " +
-        "is configured.",
-    ),
-  effort: z
-    .enum(REASONING_EFFORTS)
-    .optional()
-    .describe(
-      "How hard it thinks. Leave it out to match this conversation. Lower is faster and cheaper — enough for " +
-        "finding and listing; keep it high where a subtle mistake is expensive.",
-    ),
-  tools: z
-    .array(z.string())
-    .optional()
-    .describe(
-      'The only tools it gets, by name — e.g. ["read", "grep", "glob"] for an investigation that cannot change ' +
-        "anything. It always keeps message, its line back to you. Leave it out to give it all of yours except task and ask.",
-    ),
-  prompt: z
-    .string()
-    .describe(
-      "The whole brief, sent to the subagent word for word: what to do, where to look, and exactly what to " +
-        "report back. It cannot see this conversation, so everything it needs has to be in here. Its first " +
-        "line is what the user sees in /agents, so make that line say what this job is.",
-    ),
+  name: z.string().describe("What kind of agent it is, in one to three words: research agent, test agent. It becomes the job name."),
+  after: z.array(z.string()).optional()
+    .describe("Names of subagents that must finish first. Their reports are put at the top of this brief. One that another subagent waits for delivers its answer to that one, not to you."),
+  model: z.string().optional().describe("provider/model. Leave out to use yours; set it only if the user asked or the job is clearly mechanical."),
+  effort: z.enum(REASONING_EFFORTS).optional().describe("How hard it thinks. Leave out to use yours."),
+  tools: z.array(z.string()).optional()
+    .describe('The only tools it gets, for example ["read", "grep", "glob"] for a job that must not change anything. Leave out to give it all it can have.'),
+  prompt: z.string().describe("The whole brief. Its first line is shown to the user, so let that line say what the job is."),
 })
 
 type Args = z.infer<typeof Parameters>
 
-const DESCRIPTION = `Hands one job to a subagent working in the background, and returns immediately.
+const DESCRIPTION = `Gives one job to a subagent, which works on it in the background with its own context window. The call returns at once.
 
-A subagent is a full agent with its own context: by default your model and your tools minus \`task\` and \`ask\` (\`model\`, \`effort\` and \`tools\` change that), the same permissions, its own conversation. Use it when the work would flood your own context with material you do not need to keep — finding where something lives in a large codebase, reading a directory to summarise it, digging out how one subsystem works. Only its final answer comes back to you, not the twenty files it read to get there. That is the point: you get the conclusion without paying for the search.
+Use it when a job means reading a lot for a short answer, when parts can be done at the same time, or when someone who did not do the work should check it. Work of two or three calls is faster to do yourself.
 
-ITS ANSWER IS DELIVERED TO YOU AUTOMATICALLY when it finishes, as a new message in this conversation. You do not poll for it, and you do not need the job tool to collect it.
+The brief:
+- The subagent sees nothing of this conversation. Write down the goal, where to start, which files are its own, what "done" means, and what to report and how much ("every call site as file:line").
+- If a skill covers the job, name it in the brief; do not paste its text.
+- It cannot ask the user, so settle the user's decisions first. It can ask you with \`message\`.
+- It can edit files, and nothing merges the work of two subagents. Split writers by file or folder.
 
-So after starting one:
-- Do NOT start doing the same work yourself. It is being done.
-- Start the other subagents too, if the job splits into independent parts. They run at the same time — and if more are started than there are slots, the rest queue up and start on their own as slots free.
-- If there is nothing useful left to do until the answers arrive, say so in one short line and stop. Stopping hands the conversation back to the user, who can keep talking to you while the work runs — you will be woken up when each answer lands.
-- If there IS something useful you can do meanwhile — work the user can use right now, or a question you can already answer — do it.
-
-Do not use it for work you can finish in two or three tool calls yourself: a subagent costs a whole conversation of its own.
-
-Usage rules:
-- The brief must stand alone. The subagent cannot see this conversation, your instructions, or what the user said. Spell out the goal, where to start, and what "done" looks like.
-- Say what to report back, and how much: "list every call site with file:line" gets you that; "look into X" gets you an essay.
-- It cannot ask the user anything, and it cannot start subagents of its own. If the work needs a decision from the user, get that decision first (ask tool), then send it in the brief. If something comes up mid-way it can ask you with \`message\`; answer it the same way.
-- **If a skill in your catalogue covers what you are sending out, name it in the brief** — "read the \`cut-a-release\` skill first". The subagent has the same catalogue and the same \`skill\` tool, but not the conversation that made that skill relevant, and a narrow brief gives it no reason to go looking. Naming it is enough; do not paste its text.
-- It CAN edit files and run commands, through the same permission gate you do — unless \`tools\` leaves those out. Two of them editing one file at the same time produce a mess, and nothing merges anything for you; waiting on each other does not prevent it, only the briefs do. Split writers by file or directory, or do the editing yourself once they report.
-
-Chaining: with \`after\` you can lay out the whole shape of the work in one turn — fan out, then one that checks or merges what came back. A subagent that another is waiting on delivers its answer to that one, not to you, so a dozen finders do not fill your context; \`job\` can still read any of them.
-
-Following up: a finished subagent keeps its whole conversation, and \`message\` to it wakes it — say only what is new. That is the normal way to keep working with one; when the user wants to continue with one, message it. Start a fresh one for unrelated work. \`message\` also reaches one that is still working, to correct its course or add something it needs.
-
-Setup: set \`model\`, \`effort\` or \`tools\` only when the user asked or the job clearly calls for it — a scout that misses the answer because it was cheap costs more than it saved. Leaving \`skill\` out of \`tools\` means it cannot open a skill you named.`
+After the call:
+- Its report is delivered to you as a message when it is done. Do not check on it and do not do the same work yourself.
+- Start the other independent parts in the same step. Then do what does not need the reports, or say in one line what is running and end your turn; you are woken when a report arrives.
+- To continue with a finished subagent, send it a \`message\`: it still knows everything it did. Start a new one for unrelated work.`
 
 export const TaskTool: ToolDef<Args> = {
   id: "task",
   description: DESCRIPTION,
   parameters: Parameters,
+  compact: {
+    description: `Gives one job to a subagent that works in the background with its own context. Use it for a job that needs much reading for a short answer, for a part that does not depend on the rest, or to have finished work checked.
+Its report arrives later as a message: do not do that job yourself and do not check on it. If nothing else is left to do, say in one line what is running and end your turn. To continue with a finished subagent, use message.`,
+    parameters: z.object({
+      name: z.string().describe("Kind of agent in one to three words, such as research agent"),
+      after: z.array(z.string()).optional().describe("Names of subagents that must finish first; their reports go into this job, not to you"),
+      model: z.string().optional().describe("provider/model, only if the user asked for one"),
+      tools: z.array(z.string()).optional().describe('Only these tools, for example ["read","grep","glob"] for a job that must change nothing'),
+      prompt: z.string().describe("The whole job. The subagent sees nothing of this conversation: give the goal, where to start, which files it may change, and what to report. The user sees the first line."),
+    }),
+  },
+  catalog: "task(name, prompt): give a job to a subagent",
+  compactFrom: 128_000,
 
   async execute(args, ctx) {
     if (!ctx.agents) {
@@ -178,20 +141,16 @@ export const TaskTool: ToolDef<Args> = {
       ...(args.effort ? { effort: args.effort } : {}),
       ...(args.tools ? { tools: args.tools } : {}),
     })
-    ctx.metadata({ job: job.id, description: job.command })
+    ctx.metadata({ job: job.id, session: job.sessionID, description: job.command })
 
     // The queued ones, too, must **say right away what they are waiting for**. Reply with
     // just "it has been dispatched" and a little later the model notices in `job list` that
     // it hasn't moved at all, then goes fishing in `job output` — when it hasn't done
     // anything yet
     if (job.status === "queued") {
-      const behind = after.length > 0 ? `waiting for ${after.join(", ")}` : "waiting for a free slot"
+      const when = after.length > 0 ? `when ${after.join(", ")} ${after.length === 1 ? "has" : "have"} finished, with ${after.length === 1 ? "its report" : "their reports"} in its brief` : "when a slot is free"
       return {
-        output:
-          `Subagent "${job.id}" is queued (${behind}): ${job.command}\n\n` +
-          `It starts on its own as soon as ${after.length > 0 ? "those have finished" : "a slot frees up"}` +
-          `${after.length > 0 ? ", with their reports already in its brief" : ""}. Carry on laying out the rest ` +
-          `of the work — you do not have to wait here, and you do not have to start it yourself later.`,
+        output: `Subagent "${job.id}" is queued: ${job.command}\nIt starts on its own ${when}.`,
         title: `${job.id} queued`,
         metadata: { truncated: false, job: job.id, started: true, queued: true },
       }
@@ -211,8 +170,8 @@ export const TaskTool: ToolDef<Args> = {
       const failed = job.exit !== 0
       return {
         output: failed
-          ? `The subagent "${job.id}" stopped without doing the work:\n\n${report}`
-          : `Subagent "${job.id}" was quick — it has already finished. Its answer:\n\n${report}`,
+          ? `Subagent "${job.id}" stopped without doing the work:\n\n${report}`
+          : `Subagent "${job.id}" has already finished. Its report:\n\n${report}`,
         title: failed ? `${job.id} failed to start` : `${job.id} · done`,
         metadata: { truncated: false, job: job.id, started: !failed, answered: !failed },
       }
@@ -220,10 +179,9 @@ export const TaskTool: ToolDef<Args> = {
 
     return {
       output:
-        `Subagent "${job.id}" is working on: ${job.command}\n\n` +
-        `Its answer will be delivered to you as a message when it is done — do not poll for it, and do not ` +
-        `do this work yourself in the meantime. Start any other subagents you need now. If there is nothing ` +
-        `else useful to do until the answers arrive, say so in one short line and stop; you will be woken up.`,
+        `Subagent "${job.id}" is working on: ${job.command}\n` +
+        `Its report arrives as a message; do not poll for it. Start the other subagents you need now, or do something ` +
+        `else that is useful. If nothing is left, say in one line what is running and end your turn.`,
       title: `${job.id} started`,
       metadata: { truncated: false, job: job.id, started: true },
     }

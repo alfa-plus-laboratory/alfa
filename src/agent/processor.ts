@@ -5,12 +5,13 @@
  * turns. Responses item metadata stays on each text part: the session part ID is local,
  * and discarding the provider item ID/phase would turn progress into an apparent answer.
  *
- * ── Why every event is persisted immediately ──
+ * ── Why every event is persisted, and deltas only twice a second ──
  * The main loop's correctness rests on "storage is the single source of truth": every turn
- * it re-reads the full history from the Store instead of carrying on with an in-memory
- * array. Only that way are interrupt wind-down, external history edits and post-crash
- * recovery all the same code path. The cost is one SQLite write per delta — bun:sqlite
- * writes the WAL synchronously, a few microseconds each, negligible next to network latency.
+ * it re-reads history from the Store instead of carrying on with an in-memory array. Only
+ * that way are interrupt wind-down, external history edits and post-crash recovery all the
+ * same code path. A save writes the whole part, so one per delta grew with the square of
+ * the reply: 16,000 deltas took 5 seconds and wrote 830 MB. The end of a block, a tool
+ * state and the wind-down always save; a crash loses at most SAVE_EVERY_MS of text.
  *
  * ── The single most important thing on interrupt ──
  * A tool part stuck at running must be rewritten to error. Leaving it running isn't a
@@ -18,7 +19,8 @@
  * with no result, and from then on **every** request gets a 400. See the top of
  * to-model-messages.ts.
  */
-import type { LLMEvent, ModelInfo, Tokens, ResponsesTextMetadata } from "../llm/types.ts"
+import { storedError } from "../llm/errors.ts"
+import { ContextOverflowError, type LLMEvent, type ModelInfo, type ResponsesTextMetadata, type Tokens } from "../llm/types.ts"
 import {
   type AssistantMessage,
   type Part,
@@ -29,7 +31,10 @@ import {
 } from "../session/schema.ts"
 import { newPartID } from "../session/id.ts"
 import type { Store } from "../session/store.ts"
+import { throughMoreTools } from "../tool/more_tools.ts"
 import { Emitter, type UIEvent } from "./events.ts"
+import { cutCall, cutSibling, type EndlessWatch } from "./recovery.ts"
+import { INTERRUPTED, NEVER_RAN } from "./to-model-messages.ts"
 import { accumulateBilled, emptyTokens } from "./tokens.ts"
 
 export interface ProcessorOutcome {
@@ -45,7 +50,24 @@ export interface ProcessorOutcome {
   interrupted: boolean
   /** How many tool calls the model made in this stream */
   toolCalls: number
+  /** The same and those whose arguments never came to an end */
+  tools: number
+  /** What it said, without progress notes */
+  text: string
+  /** Some of the text was a progress note, not an answer. See TextPart.responses */
+  commentary: boolean
+  reasoning: string
+  /** It made calls and not one of them ran, for a reason only the provider knows */
+  unrun: boolean
+  /** Tools whose calls were turned down before they ran: wrong arguments, or no such tool */
+  invalid: string[]
+  /** Tools that did run */
+  ranTools: string[]
+  /** It was going round in circles, or thinking without an end, and reading stopped there */
+  endless: boolean
 }
+
+const SAVE_EVERY_MS = 500
 
 export class Processor {
   private text = new Map<string, TextPart>()
@@ -53,29 +75,45 @@ export class Processor {
   private tools = new Map<string, ToolPart>()
   /** Metadata a tool has reported, held here while its part hasn't landed yet */
   private toolMetadata = new Map<string, Record<string, unknown>>()
+  /** Calls whose executor really began. "running" only says the arguments are complete */
+  private started = new Set<string>()
+  private turnedDown = new Set<string>()
+  /** When a streaming part was last saved. See saveSoon */
+  private savedAt = new Map<string, number>()
   private finishReason: string | undefined
   private contextTokens: Tokens = emptyTokens()
   private billedTokens: Tokens = emptyTokens()
   private error: Error | undefined
   private interrupted = false
   private toolCalls = 0
+  private endless = false
+  private unrun = false
   private done = false
+  /** Every text and thinking block of this message, ended ones too */
+  private written: Array<TextPart | ReasoningPart> = []
 
   constructor(
     private readonly store: Store,
     private readonly emitter: Emitter<UIEvent>,
     private readonly message: AssistantMessage,
     private readonly info: ModelInfo,
+    private readonly watch?: EndlessWatch,
   ) {}
 
   async run(events: AsyncIterable<LLMEvent>): Promise<ProcessorOutcome> {
     for await (const event of events) {
       this.handle(event)
+      const kind = event.type === "text-delta" ? "text" as const : event.type === "reasoning-delta" ? "reasoning" as const : undefined
+      if (kind && this.watch?.add(kind, (event as { text: string }).text)) {
+        this.endless = true
+        break
+      }
     }
     return this.outcome()
   }
 
-  private handle(event: LLMEvent): void {
+  /** Also for calls the loop makes itself, from a call the model wrote as text */
+  handle(event: LLMEvent): void {
     switch (event.type) {
       // ── Text ──
       case "text-start":
@@ -84,7 +122,7 @@ export class Processor {
       case "text-delta": {
         const part = this.openText(event.id)
         part.text += event.text
-        this.save(part)
+        this.saveSoon(part)
         this.emitter.emit({ type: "part.delta", part, delta: event.text })
         break
       }
@@ -106,7 +144,7 @@ export class Processor {
       case "reasoning-delta": {
         const part = this.openReasoning(event.id)
         part.text += event.text
-        this.save(part)
+        this.saveSoon(part)
         this.emitter.emit({ type: "part.delta", part, delta: event.text })
         break
       }
@@ -116,6 +154,7 @@ export class Processor {
         // The signature must be stored. If it's missing when fed back next turn, Anthropic
         // rejects the whole thinking block.
         if (event.signature) part.signature = event.signature
+        if (event.redacted) part.redacted = true
         if (part.time) part.time.end = Date.now()
         this.save(part)
         this.emitter.emit({ type: "part.end", part })
@@ -131,10 +170,21 @@ export class Processor {
         this.emitter.emit({ type: "tool.state", part })
         break
       }
+      case "tool-input-delta": {
+        const part = this.tools.get(event.callID)
+        if (part) this.emitter.emit({ type: "tool.input", part, delta: event.text })
+        break
+      }
       case "tool-call": {
         const part = this.openTool(event.callID, event.tool)
+        part.tool = event.tool
         this.toolCalls++
-        part.state = { status: "running", input: event.input, time: { start: Date.now() } }
+        const real = throughMoreTools(event.tool, event.input)
+        if (real) {
+          part.via = event.tool
+          part.tool = real.tool
+        }
+        part.state = { status: "running", input: real ? real.input : event.input, time: { start: Date.now() } }
         this.save(part)
         this.emitter.emit({ type: "tool.state", part })
         break
@@ -156,6 +206,7 @@ export class Processor {
       case "tool-error": {
         const part = this.openTool(event.callID, event.tool)
         const start = startOf(part)
+        if (!this.started.has(event.callID)) this.turnedDown.add(event.callID)
         part.state = {
           status: "error",
           input: inputOf(part),
@@ -167,6 +218,13 @@ export class Processor {
         this.emitter.emit({ type: "tool.state", part })
         break
       }
+
+      case "prefill":
+        this.emitter.emit({ type: "prefill", message: this.message, processed: event.processed, total: event.total, cached: event.cached })
+        break
+      case "restart":
+        this.restart()
+        break
 
       // ── step ──
       case "step-start": {
@@ -204,9 +262,65 @@ export class Processor {
 
       case "error":
         this.error = event.error
-        this.emitter.emit({ type: "error", error: event.error })
+        // The loop makes room and asks again; only if that fails is it news
+        if (!(event.error instanceof ContextOverflowError)) this.emitter.emit({ type: "error", error: event.error })
         break
     }
+  }
+
+  /**
+   * The text was nothing but a tool call, and is replaced by that call. Both in the history
+   * would show the model its own mistake as the way to do it.
+   */
+  dropText(): void {
+    for (const part of this.written) {
+      if (part.type !== "text" || part.text.length === 0) continue
+      part.text = ""
+      this.save(part)
+    }
+  }
+
+  /** The output limit ended this reply. Its calls are settled here, before the general wording */
+  private settleCut(now: number): void {
+    for (const part of this.tools.values()) {
+      if (part.state.status === "completed" || this.started.has(part.callID)) continue
+      // An error at this point is the SDK's complaint about half a JSON text
+      const half = part.state.status !== "running", raw = "input" in part.state ? part.state.input : undefined
+      const start = startOf(part)
+      part.state = {
+        status: "error",
+        input: typeof raw === "string" ? {} : inputOf(part),
+        error: half ? cutCall(part.tool, typeof raw === "string" ? raw.length : undefined) : cutSibling(part.tool),
+        metadata: { cut: true },
+        time: { start, end: now },
+      }
+      this.save(part)
+      this.emitter.emit({ type: "tool.state", part })
+    }
+  }
+
+  /** No tool has run yet, so nothing but the parts themselves has to go */
+  private restart(): void {
+    for (const part of [...this.text.values(), ...this.reasoning.values()]) this.emitter.emit({ type: "part.end", part })
+    this.text.clear()
+    this.reasoning.clear()
+    this.tools.clear()
+    this.turnedDown.clear()
+    this.written = []
+    this.toolCalls = 0
+    // The same words again aren't a reply that goes round in circles
+    this.watch?.reset()
+    this.store.clearParts(this.message.id)
+    this.emitter.emit({ type: "message.restart", message: this.message })
+  }
+
+  /** A call has run, so this reply can't be taken back any more */
+  get ran(): boolean {
+    return this.started.size > 0
+  }
+
+  toolStarted(callID: string): void {
+    this.started.add(callID)
   }
 
   /**
@@ -235,9 +349,10 @@ export class Processor {
    * exactly once**.
    *
    * @param reason "done" finished normally / "interrupted" was interrupted / "error"
-   *               aborted on an error
+   *               aborted on an error / "discarded" nobody will use it, and it is about to be
+   *               taken out of the store
    */
-  cleanup(reason: "done" | "interrupted" | "error", error?: Error): ProcessorOutcome {
+  cleanup(reason: "done" | "interrupted" | "error" | "discarded", error?: Error): ProcessorOutcome {
     if (this.done) return this.outcome()
     this.done = true
     if (error) this.error = error
@@ -254,27 +369,28 @@ export class Processor {
     this.text.clear()
     this.reasoning.clear()
 
+    if (this.finishReason === "length" && reason === "done") this.settleCut(now)
+
     // ★ Key point: every tool part that hasn't landed must be rewritten to error.
     //   Leaving a pending/running one in history = a 400 on every turn after.
     for (const part of this.tools.values()) {
       if (part.state.status === "completed" || part.state.status === "error") continue
       const start = startOf(part)
+      if (reason === "done" && this.started.size === 0) this.unrun = true
       part.state = {
         status: "error",
         input: inputOf(part),
         error:
           reason === "interrupted"
-            ? "Tool execution was interrupted by the user before it completed."
-            : // ★ This sentence has to make clear that **nothing happened**.
-              //
-              // Getting here means the turn ended before the call's arguments were
-              // fully sent (output truncated, the provider cut the stream midway, the
-              // step limit was hit): the tool **was never called at all**. It used to
-              // say only "Tool execution did not complete." — after reading that, the
-              // model couldn't tell whether the file had been written, so it either
-              // assumed it had (and kept editing on top) or wrote it again. For tools
-              // that change the disk, like write / edit, that ambiguity does real damage
-              `The ${part.tool} call never arrived complete — its arguments stopped mid-stream, so the tool was NOT run and nothing changed. Call it again with all required arguments.`,
+            ? INTERRUPTED
+            : // ★ Whether something happened is the point of all these texts. "Nothing changed"
+              //   about a command that did run has the model run it again; "did not complete"
+              //   about one that never started leaves it guessing what is on disk
+              this.started.has(part.callID)
+            ? `The connection to the model failed while ${part.tool} was running, so its result is lost. It may have taken effect: check before you call it again.`
+            : reason === "error"
+            ? `${part.tool} did not run, because the connection to the model failed. Nothing changed. Send it again if it is still needed.`
+            : `${NEVER_RAN} The reply had ended with "${this.finishReason ?? "nothing"}".`,
         metadata: { interrupted: reason === "interrupted" },
         time: { start, end: now },
       }
@@ -284,10 +400,12 @@ export class Processor {
 
     this.message.timeCompleted = now
     this.message.tokens = this.contextTokens
-    if (reason === "interrupted") this.message.finish = "interrupted"
-    else if (this.error) this.message.finish = "error"
+    // The loop goes on behind a reply whose calls ran, although its prompt was too long
+    const failed = reason === "done" && this.ran && this.error instanceof ContextOverflowError ? undefined : this.error
+    if (reason === "interrupted" || reason === "discarded") this.message.finish = reason
+    else if (failed) this.message.finish = "error"
     else this.message.finish = this.finishReason ?? "unknown"
-    if (this.error) this.message.error = { name: this.error.name, message: this.error.message }
+    if (failed) this.message.error = storedError(failed)
     this.store.upsertMessage(this.message)
     this.store.touchSession(this.message.sessionID)
     this.emitter.emit({ type: "message.end", message: this.message })
@@ -317,6 +435,7 @@ export class Processor {
       time: { start: Date.now() },
     }
     this.text.set(id, part)
+    this.written.push(part)
     this.save(part)
     this.emitter.emit({ type: "part.start", part })
     return part
@@ -335,6 +454,7 @@ export class Processor {
       time: { start: Date.now() },
     }
     this.reasoning.set(id, part)
+    this.written.push(part)
     this.save(part)
     this.emitter.emit({ type: "part.start", part })
     return part
@@ -373,6 +493,13 @@ export class Processor {
     return part
   }
 
+  private saveSoon(part: Part): void {
+    const now = performance.now()
+    if (now - (this.savedAt.get(part.id) ?? 0) < SAVE_EVERY_MS) return
+    this.savedAt.set(part.id, now)
+    this.save(part)
+  }
+
   private save(part: Part): void {
     this.store.upsertPart(part)
   }
@@ -385,7 +512,23 @@ export class Processor {
       ...(this.error ? { error: this.error } : {}),
       interrupted: this.interrupted,
       toolCalls: this.toolCalls,
+      tools: this.tools.size,
+      text: this.said((part) => part.type === "text" && part.responses?.phase !== "commentary"),
+      commentary: this.written.some((part) => part.type === "text" && part.responses?.phase === "commentary"),
+      reasoning: this.said((part) => part.type === "reasoning"),
+      unrun: this.unrun,
+      invalid: this.toolsOf(this.turnedDown),
+      ranTools: this.toolsOf(this.started),
+      endless: this.endless,
     }
+  }
+
+  private toolsOf(calls: ReadonlySet<string>): string[] {
+    return [...new Set([...calls].flatMap((callID) => this.tools.get(callID)?.tool ?? []))]
+  }
+
+  private said(which: (part: TextPart | ReasoningPart) => boolean): string {
+    return this.written.filter(which).map((part) => part.text).join("").trim()
   }
 
   /** For the main loop to judge context pressure */
