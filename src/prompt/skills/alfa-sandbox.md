@@ -54,4 +54,4 @@ The shell's `$TMPDIR` and the file tools share one temporary folder, named in th
 
 ## SSH hosts
 
-The `ssh` tool uses the user's own OpenSSH setup outside the sandbox and never shows key contents. `inspect` reads the configuration without connecting; `run` with the command `true` tests the connection. Outside auto and bypass mode the first use of a host asks, once or for this conversation. `/ssh` lists these hosts, and `/ssh revoke HOST` or `/ssh revoke all` ends the grant; they are never saved. A `ProxyCommand` or `Match exec` in the configuration runs on this machine and is covered by the same yes.
+Not on Windows yet. The `ssh` tool uses the user's own OpenSSH setup outside the sandbox and never shows key contents. `inspect` reads the configuration without connecting; `run` with the command `true` tests the connection. Outside auto and bypass mode the first use of a host asks, once or for this conversation. `/ssh` lists these hosts, and `/ssh revoke HOST` or `/ssh revoke all` ends the grant; they are never saved. A `ProxyCommand` or `Match exec` in the configuration runs on this machine and is covered by the same yes.

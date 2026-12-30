@@ -45,7 +45,7 @@ This is the user's decision. Say that a server is waiting and what it would run,
 `/mcp` lists every server with its state, the reason for a failure and the file it came from. In the order they usually occur:
 
 1. `needs-approval`: from the project, and not trusted yet. Not a fault.
-2. `could not start "<command>"`: the program is not on `PATH`. Run that exact command in a terminal.
+2. `could not start "<command>"`: the program is not on `PATH`. Run that exact command in a terminal. On Windows a program in the project folder doesn't count, and one that is a `.cmd`, as `npx` is, takes no argument with `& % ^ | < > "` in it: put such a value into `env`, or start `node` with the server's script.
 3. A variable that is not set: the message names it.
 4. The process ended at once, or the address did not answer: the server's own error. `ALFA_DEBUG=1` keeps its stderr in alfa's log file.
 5. `off`: `enabled` is false.

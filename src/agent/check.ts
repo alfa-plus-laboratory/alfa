@@ -38,6 +38,7 @@ import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { resolveShell } from "../env/shell.ts"
+import { killGroup } from "../tool/bash/kill.ts"
 import { streamDecoder } from "../util/decode.ts"
 
 export interface Checker {
@@ -199,13 +200,8 @@ export async function runCheck(
       resolve(outcome)
     }
 
-    const kill = () => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL")
-      } catch {
-        // already gone
-      }
-    }
+    // Windows has no groups, so a negative number ended nothing there, and said nothing about it
+    const kill = () => void killGroup(child)
 
     const timer = setTimeout(() => {
       kill()

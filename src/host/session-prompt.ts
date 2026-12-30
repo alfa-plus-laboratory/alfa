@@ -109,7 +109,8 @@ export function createPrompt({ options, settings, models, tools, builtinTools, m
   }
 
   const unattended = options.unattended === true
-  const sshConfigured = ["config", "known_hosts"].some((name) => existsSync(join(homedir(), ".ssh", name)))
+  // The tool starts /usr/bin/ssh and nothing else, see security/ssh.ts
+  const sshConfigured = process.platform !== "win32" && ["config", "known_hosts"].some((name) => existsSync(join(homedir(), ".ssh", name)))
   const profileOf = (info: ModelInfo): ModelProfile => info.profile ?? "full"
   /** A server answers no more at the same time than it has slots, and the scheduler keeps to that */
   const atOnce = (info: ModelInfo, window: number): number => Math.min(window, Math.max(1, info.slots ?? window))

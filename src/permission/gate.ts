@@ -519,6 +519,7 @@ export class PermissionGate {
   private plainly(input: AskInput): string | undefined {
     const view = this.view(input)
     if (!view) return undefined
+    if (!view.posix) return `Without approval no command runs on this machine, because it has no POSIX shell. Use ${callHint("read")}, ${callHint("grep")} or ${callHint("glob")}.`
     // Not the command that was approved or has an allow. In plan mode neither counts
     const [first] = this.mode === "plan" ? view.commands.filter((each) => each.harmless !== "looks") : this.undecided(view), why = first?.harmless ? "it changes files" : first?.why ?? view.why
     return `Without approval only a plain command runs, one that just looks at things${why ? `, and here ${why}` : ""}. Use ${callHint("read")}, ${callHint("grep")} or ${callHint("glob")}, or simple commands such as \`git log --oneline -20\` or \`ls src | head\`, without loops, variables or $(…).`

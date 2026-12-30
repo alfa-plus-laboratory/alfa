@@ -189,7 +189,10 @@ async function killTree(proc: ChildProcess, pid: number): Promise<KillOutcome> {
     //   fails, what is really listening on the port in `cmd /c npm run dev` is the
     //   grandchild layer, which Node's kill can't reach. So carry taskkill's failure
     //   reason up regardless
-    return why ? { stopped: true, detail: `${why} — its child processes may still be running` } : { stopped: true }
+    if (why) return { stopped: true, detail: `${why} — its child processes may still be running` }
+    // ★ Nor when it succeeds, behind Git Bash. A shell in there that hands over to another program
+    //   (`exec`, a pipe, an npm script) ends, and /T, which goes from parent to child, stops there
+    return /\b(?:ba|z)?sh(?:\.exe)?$/i.test(proc.spawnfile) ? { stopped: true, detail: "that is the shell; on Windows a program it started may go on" } : { stopped: true }
   }
   return { stopped: false, detail: why ?? "the process did not exit" }
 }

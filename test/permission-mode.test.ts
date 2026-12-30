@@ -216,6 +216,14 @@ describe("what runs, asks and is refused", () => {
     await later.ask(bash("docker run x"))
   })
 
+  test("★ where commands run in PowerShell, a refusal doesn't recommend the command that it refused", async () => {
+    const gate = new PermissionGate(async () => "once", { root: ROOT }), command = "git log --oneline -20"
+    gate.setMode("plan")
+    const refused = await gate.ask({ permission: "bash", patterns: [command], metadata: { command, workdir: ROOT, shellPosix: false } }).then(() => "", (error: Error) => error.message)
+    expect(refused).toContain("it has no POSIX shell. Use `read`, `grep` or `glob`.")
+    expect(refused).not.toContain("simple commands such as")
+  })
+
   test("★ an approval doesn't reach into plan mode", async () => {
     const gate = new PermissionGate(async () => "always", { root: ROOT, rules: [{ allow: ["Bash(docker run *)", "Edit"] }] })
     await gate.ask(bash("npm install"))

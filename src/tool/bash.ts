@@ -82,14 +82,10 @@ type Args = z.infer<typeof Parameters>
 
 /** What to know about this machine's shell. In front: a restriction read after the examples comes too late */
 function shellNote(): string {
-  const shell = resolveShell()
-  if (!shell.posix) {
-    return `This machine has no POSIX shell. Commands run in ${shell.label} on Windows, so head, tail, wc, sed, awk and grep do not exist: use the read, grep and glob tools, or Select-Object -First, Measure-Object -Line and Select-String. Quote paths with spaces. The user may have to approve each command, so keep it short and give it a single purpose. Git for Windows would give this session a real bash.\n\n`
-  }
   // Only we know this, because we chose the shell. A model saw `taskkill /F /PID 1234` fail
   // for a reason that had nothing to do with what it wrote, and tried one rewording after another
   if (process.platform === "win32") {
-    return `This is git-bash on Windows. It turns an argument that starts with a slash into a path, so \`taskkill /F /PID 1234\` fails. Put \`MSYS_NO_PATHCONV=1\` in front of a command with such arguments. To stop something you started in the background, use ${callHint("job")}.\n\n`
+    return `This is git-bash on Windows. It turns an argument that starts with a slash into a path, so \`taskkill /F /PID 1234\` fails. Put \`MSYS_NO_PATHCONV=1\` in front of a command with such arguments. Write paths with forward slashes or in quotes, and /dev/null, never nul. Of a pipe only the last command's exit code is reported: put \`set -o pipefail;\` in front when it counts. To stop something you started in the background, use ${callHint("job")}.\n\n`
   }
   return ""
 }
@@ -100,11 +96,29 @@ function fileTools(): string {
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "the file tools"
 }
 
+/**
+ * For PowerShell and cmd. ★ A text of its own: a note in front of the usual one said that there is
+ * no grep, and behind it still stood `git log | grep`, `&&`, which Windows PowerShell doesn't
+ * know, and that plain lines run without waiting. There none does.
+ */
+const WITHOUT_POSIX = (shell: string) => `Runs a command in ${shell} on Windows and returns its output and exit code.
+
+- Use it to run things: tests, builds, git, package managers, programs. For files use ${fileTools()}. For a web page use webfetch.
+- This machine has no POSIX shell, so \`&&\`, head, tail, wc, sed, awk and grep may not exist. In PowerShell there are Select-Object -First, Measure-Object -Line and Select-String. Quote paths with spaces.
+- The user may have to approve each command, and where nobody can, none runs. Keep it short and give it a single purpose.
+- Every call starts in the workspace folder; a change of folder and variables do not carry over to the next call.
+- Of a long output only the end comes back. The rest is in a file whose path you get: search that file with grep instead of running the command again.
+- There is no terminal and nobody to type. A program that asks for something fails or waits, so pass its option for that (\`-y\`, \`--no-edit\`).
+- Set \`background: true\` for a server, a watcher or anything longer than the timeout. You get a job name at once, a message when it ends, and the \`job\` tool reads and stops it.
+
+Git for Windows would give this session a real bash.`
+const COMPACT_WITHOUT_POSIX = (shell: string) => `Runs a command in ${shell} on Windows: tests, builds, git, package managers. For files use read, edit, grep and glob. There is no POSIX shell, so do without &&, head and grep, and make one call for each step. Every call starts in the project folder. You get the end of a long output and the path of the full log. Nobody can type into the command, so pass options such as -y.`
+
 const description = () => `Runs a shell command and returns its output and exit code.
 
 - Use it to run things: tests, builds, git, package managers, programs. For files use ${fileTools()} instead of cat, sed or a heredoc, because they keep track of what you have read and show the user a diff. For a web page use webfetch.
 - Every call starts in the workspace folder; \`cd\` and variables do not carry over to the next call. Join steps that belong together with \`&&\`.
-- Ask for the answer, not for everything: \`git log --oneline -20 | grep -i migration\`, \`git diff --stat\`. The result gives the exit code of every part of a pipe, so look at the one that counts. Do not hide error output.
+- Ask for the answer, not for everything: \`git log --oneline -20 | grep -i migration\`, \`git diff --stat\`.${resolveShell().detached ? " The result gives the exit code of every part of a pipe, so look at the one that counts." : ""} Do not hide error output.
 - Of a long output only the end comes back. The rest is in a file whose path you get: search that file with grep instead of running the command again.
 - A plain line that only looks runs without waiting for the user: \`ls\`, \`cat\`, \`grep\`, \`git log\` and the like, joined by \`|\` or \`&&\`. Loops, variables, \`$(…)\`, awk and xargs may need an approval even when they only look, so do without them where a plain line or a file tool will do.
 - There is no terminal and nobody to type. A program that asks for something fails or waits, so pass its option for that (\`-y\`, \`--no-edit\`).
@@ -174,9 +188,9 @@ export const BashTool: ToolDef<Args> = {
   id: "bash", // Hard-coded: the permission-rule key; renaming it voids every rule the user saved.
   outputSource: "command",
   keep: "end",
-  description: () => shellNote() + description(),
+  description: () => { const { posix, label } = resolveShell(); return posix ? shellNote() + description() : WITHOUT_POSIX(label) },
   parameters: Parameters,
-  compact: { description: () => shellNote() + COMPACT_DESCRIPTION, parameters: compactParameters },
+  compact: { description: () => { const { posix, label } = resolveShell(); return posix ? shellNote() + COMPACT_DESCRIPTION : COMPACT_WITHOUT_POSIX(label) }, parameters: compactParameters },
   compactFrom: 32_000,
 
   async execute(args, ctx) {
@@ -354,10 +368,10 @@ export const BashTool: ToolDef<Args> = {
     const failed = exitCode !== 0
     const notes: string[] = []
     if (outcome.kind === "timeout") {
-      const how = killed?.stopped ? "was stopped" : `could not be stopped (${killed?.detail ?? "no reason known"})`
+      const how = killed?.stopped ? `was stopped${killed.detail ? ` (${killed.detail})` : ""}` : `could not be stopped (${killed?.detail ?? "no reason known"})`
       notes.push(timeoutNote(args.timeout, how))
     }
-    if (outcome.kind === "abort") notes.push(`[The user stopped this command. Part of its work may be done.${killed?.stopped ? "" : ` It could not be ended: ${killed?.detail ?? "no reason known"}.`}]`)
+    if (outcome.kind === "abort") notes.push(`[The user stopped this command. Part of its work may be done.${killed?.stopped ? (killed.detail ? ` It was stopped (${killed.detail}).` : "") : ` It could not be ended: ${killed?.detail ?? "no reason known"}.`}]`)
     if (job) notes.push(`[A process that this command started is still running. It is now background job ${job}: read or stop it with ${callHint("job")}.]`)
     if (left === "outside") notes.push("[A process that this command started is still running outside alfa's reach, so it can't be read or stopped here. Start a server with background set to true.]")
     if (failed && outcome.kind === "exit") {
