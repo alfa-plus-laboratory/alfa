@@ -15,12 +15,12 @@ import { cleanOutput } from "../src/tool/bash/output.ts"
 import { describePipe, parsePipeStatus, withPipeStatus } from "../src/tool/bash/pipe.ts"
 import { scan } from "../src/tool/bash/scan.ts"
 import { JobTool } from "../src/tool/job.ts"
-import { withReach } from "../src/tool/hint.ts"
+import { setMainReach, withReach } from "../src/tool/hint.ts"
 import type { ToolContext } from "../src/tool/types.ts"
 import { failure, workspace, type Workspace } from "./helpers/tool.ts"
 
 let space: Workspace
-beforeEach(() => { space = workspace("bash"); __resetForTest() })
+beforeEach(() => { space = workspace("bash"); __resetForTest(); setMainReach(undefined) })
 afterEach(async () => { await killAll(); __resetForTest(); space.dispose() })
 
 const bash = (command: string, over: object = {}, ctx: Partial<ToolContext> = {}) => BashTool.execute({ command, ...over }, space.ctx(ctx))
@@ -157,6 +157,9 @@ describe("the end of a command, in words", () => {
   })
 
   test("what a command may have missed is named when the failure is about signing in", async () => {
+    // As on a CI runner: a crowd of names that only look like it stands in front
+    const crowd = Array.from({ length: 12 }, (_, at) => `GITHUB_FIXTURE_${at}`)
+    for (const name of crowd) process.env[name] = "x"
     process.env["FIXTURE_API_TOKEN"] = "synthetic"
     try {
       expect((await bash("echo 'HTTP 401 Unauthorized'; exit 1")).output).toContain("[Not passed to the command, because they look like secrets: ")
@@ -164,7 +167,7 @@ describe("the end of a command, in words", () => {
       expect((await bash('test -n "$FIXTURE_API_TOKEN"')).output).toContain("FIXTURE_API_TOKEN")
       expect((await bash("echo 2 tests failed; exit 1")).output).not.toContain("Not passed")
       expect((await bash("echo unauthorized")).output).not.toContain("Not passed")
-    } finally { delete process.env["FIXTURE_API_TOKEN"] }
+    } finally { for (const name of [...crowd, "FIXTURE_API_TOKEN"]) delete process.env[name] }
   })
 })
 

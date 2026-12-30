@@ -138,10 +138,16 @@ const DENY_SUBSTRINGS = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", 
 
 const DENY_PREFIXES = ["AWS_", "GOOGLE_", "GCP_", "AZURE_", "GITHUB_", "GH_", "GITLAB_", "NPM_", "DOCKER_", "KUBE_", "OPENAI_", "ANTHROPIC_"]
 
+/** The name says so itself, as in `GITHUB_TOKEN`. `GITHUB_SHA` only belongs to a service that has secrets */
+export function saysSecret(key: string): boolean {
+  const upper = key.toUpperCase()
+  return DENY_SUBSTRINGS.some((s) => upper.includes(s))
+}
+
 /** By its name alone. Also decides which of the dropped names a failed command is told about */
 export function looksSecret(key: string): boolean {
   const upper = key.toUpperCase()
-  return DENY_SUBSTRINGS.some((s) => upper.includes(s)) || DENY_PREFIXES.some((p) => upper.startsWith(p))
+  return saysSecret(key) || DENY_PREFIXES.some((p) => upper.startsWith(p))
 }
 
 /** For a line that nobody looked at before it runs, see permission/quiet.ts */

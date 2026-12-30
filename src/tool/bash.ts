@@ -24,7 +24,7 @@ import { spawn } from "node:child_process"
 import { statSync } from "node:fs"
 import { relative, resolve } from "node:path"
 import { resolveShell } from "../env/shell.ts"
-import { looksSecret } from "../env/whitelist.ts"
+import { looksSecret, saysSecret } from "../env/whitelist.ts"
 import { readShell, type ShellView } from "../permission/shell.ts"
 import { uiText } from "../i18n/index.ts"
 import { streamDecoder } from "../util/decode.ts"
@@ -394,7 +394,8 @@ export const BashTool: ToolDef<Args> = {
  * output is about one of them, or about signing in at all.
  */
 function keptBack(dropped: readonly string[], text: string): string[] {
-  const secrets = dropped.filter(looksSecret)
+  // Those that are secrets for certain first: only a few are named, and a CI runner has forty GITHUB_*
+  const secrets = dropped.filter(looksSecret).sort((a, b) => Number(saysSecret(b)) - Number(saysSecret(a)))
   const named = secrets.filter((name) => text.includes(name))
   return named.length > 0 ? named : /\b(?:40[13]|unauthori[sz]ed|forbidden|credentials?|api[ _-]?key|token|not logged in|authenticat\w*)\b/i.test(text) ? secrets : []
 }
