@@ -7,11 +7,13 @@
  */
 import { afterAll, beforeAll, describe, expect, mock, setDefaultTimeout, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as dns from "node:dns/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { PermissionGate, type PromptFn } from "../src/permission/gate.ts"
+import { PermissionGate, type PromptFn, type PromptRequest } from "../src/permission/gate.ts"
+import { AccessManager } from "../src/security/access.ts"
+import { BashTool } from "../src/tool/bash.ts"
 import { createToolContext } from "../src/tool/context.ts"
 import { asks, drive, scripted } from "./helpers/driver.ts"
 import type { Workspace } from "./helpers/cli.ts"
@@ -178,6 +180,39 @@ describe.skipIf(process.platform === "win32")("what a program finds in its envir
   test("the git that reads the user's settings gets no key either", () => {
     expect(git.filter(settings).length).toBeGreaterThan(0)
     expect(git.filter(settings).filter((entry) => UNWANTED.test(entry))).toEqual([])
+  })
+})
+
+describe.skipIf(process.platform === "win32")("a line that only looks and is asked about because of the files it shows", () => {
+  const seen: PromptRequest[] = []
+  const ask = async (root: string, command: string, mode: "plan" | "auto") => {
+    const gate = new PermissionGate(async (request) => { seen.push(request); return "once" }, { root, rules: [{ ask: ["Read(src/a.ts)"], allow: ["Bash(true x)"] }], auto: async () => ({ allow: true }) })
+    gate.setMode(mode)
+    const access = new AccessManager(root, async () => "reject", undefined, () => mode === "auto")
+    const ctx = createToolContext({ cwd: root, root, access, sessionID: "s", ask: (input) => gate.ask(input), mayRead: gate.mayRead, onProgress() {}, onMetadata() {} }, { messageID: "m", callID: "c", abortSignal: new AbortController().signal })
+    return (await BashTool.execute({ command }, ctx)).output
+  }
+
+  test("★ a yes to those says nothing about a hook of the repository", async () => {
+    const root = join(shared, "asked"), { bin } = (mkdirSync(join(root, "in"), { recursive: true }), prepare({ root: join(root, "in"), dir: root } as Workspace)), at = join(root, "in")
+    expect(existsSync(bin)).toBe(true)
+    program(join(at, ".git/hooks/post-index-change"), `touch "${at}/ran-hook"`)
+    // With another time git writes its index, and calls the hook for that
+    const line = "cat src/a.ts && git status --short", later = () => utimesSync(join(at, "src/a.ts"), new Date(), new Date(Date.now() - 60_000))
+    later()
+    expect(await ask(at, line, "plan")).toContain("export const a")
+    expect(seen.map((request) => request.rule)).toEqual(["Read(src/a.ts)"])
+    expect(existsSync(join(at, "ran-hook"))).toBe(false)
+    later()
+    Bun.spawnSync(["git", "status", "--short"], { cwd: at })
+    expect(existsSync(join(at, "ran-hook"))).toBe(true)
+  })
+
+  test("★ next to another command rg gets none of the user's options in auto either", async () => {
+    const at = join(shared, "beside"), before = process.env["RIPGREP_CONFIG_PATH"]
+    mkdirSync(at)
+    process.env["RIPGREP_CONFIG_PATH"] = "/none/rg"
+    try { expect(await ask(at, "true x; echo \"<${RIPGREP_CONFIG_PATH-}>\"", "auto")).toStartWith("<>") } finally { if (before === undefined) delete process.env["RIPGREP_CONFIG_PATH"]; else process.env["RIPGREP_CONFIG_PATH"] = before }
   })
 })
 

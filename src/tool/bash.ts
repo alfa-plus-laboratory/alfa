@@ -236,7 +236,10 @@ export const BashTool: ToolDef<Args> = {
     // ── 3. Execute ──
     const timeout = timeoutMs(args.timeout)
     const cwd = workdir
-    const { shell, dropped } = shellFor({ cwd, root: ctx.root, harmless: (read ?? view()).harmless !== undefined }, ctx.access)
+    // ★ A line may only look and still be asked about, because of the files it shows. Whoever said
+    // yes to those said nothing about what git may start here
+    const harmless = (read ?? view()).harmless ?? readShell(args.command, workdir, ctx.root, { posix, mayRead: null }).harmless
+    const { shell, dropped } = shellFor({ cwd, root: ctx.root, harmless: harmless !== undefined }, ctx.access)
 
     // Background: authorization went down **the same** path above (same rule table, same
     // prompt); here we just hand the process over to the job table instead of standing

@@ -28,7 +28,9 @@ export function shellFor({ cwd, root, harmless }: LineToRun, access?: AccessMana
   const shell = access ? sandboxShell(plain, access, [{ path: cwd, mode: "read", directory: true, persistent: false }]) : plain
   if (harmless) return { shell: { ...shell, env: { ...plainEnv(), ...lookingGitEnv(root), HOME: homedir(), PWD: cwd, ...temporary(shell.env) } }, dropped: [] }
   const { env, dropped } = buildChildEnv(process.env, process.platform, access?.unrestricted)
-  return { shell: { ...shell, env: { ...env, ...shell.env } }, dropped }
+  // An rg next to another command runs by itself, too, and was judged without the user's options for it: `--hidden` prints `.env`
+  const { RIPGREP_CONFIG_PATH: _, ...whole } = { ...env, ...shell.env }
+  return { shell: { ...shell, env: whole }, dropped }
 }
 
 /** The sandbox's own folder. In auto the rest of what it sets is the user's whole environment */
