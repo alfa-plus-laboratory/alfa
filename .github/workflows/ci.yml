@@ -55,6 +55,13 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           rg --version && zsh --version && bwrap --ro-bind / / --unshare-user --unshare-pid --proc /proc true
 
+      # macOS has zsh and its sandbox by itself
+      - name: Install what tests need (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: brew install ripgrep && rg --version
+
       - name: Typecheck
         run: bun run typecheck
 
