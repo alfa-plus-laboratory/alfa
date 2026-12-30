@@ -345,7 +345,7 @@ describe.skipIf(process.platform === "win32")("which repository git looks at", (
   test("a setting nobody has listed, and any way to more settings, is one too many", () => {
     for (const [name, config] of Object.entries({
       filter: "[filter \"x\"]\nclean = x", driver: "[merge \"x\"]\ndriver = x", textconv: "[diff \"x\"]\ntextconv = x", external: "[diff]\nexternal = x", pager: "[pager]\nlog = x", ssh: "[core]\nsshCommand = x", gpg: "[gpg]\nprogram = x", alias: "[alias]\nstatus = !x", worktree: "[core]\nworktree = ..", include: "[include]\npath = x", includeIf: "[includeIf \"gitdir:/\"]\npath = x",
-      attributes: "[core]\nattributesFile = x", spread: "[fil\\\nter \"x\"]\nclean = x", inline: "[core] filemode = true\n[merge \"x\"] driver = x", merges: "[log]\ndiffMerges = remerge", unknown: "[something]\nnew = x", relative: "[diff]\nrelative = true", gpgAsked: "[branch]\nsort = signature", quoted: "[blame]\nignoreRevsFile = .env",
+      attributes: "[core]\nattributesFile = x", spread: "[fil\\\nter \"x\"]\nclean = x", inline: "[core] filemode = true\n[merge \"x\"] driver = x", merges: "[log]\ndiffMerges = remerge", unknown: "[something]\nnew = x", relative: "[diff]\nrelative = true", gpgAsked: "[branch]\nsort = signature", quoted: "[blame]\nignoreRevsFile = .env", lines: "[core]\nfsmonitor = \"false\\n./x\"", quotedLines: "[blame]\nignoreRevsFile = \".git-blame-ignore-revs\\nx\"",
     })) {
       const repo = at(`with-${name}`)
       appendFileSync(join(repo, ".git/config"), `${config}\n`)

@@ -100,10 +100,10 @@ function obstacle(dir: string, root: string): string | undefined {
   return overridden && submodulesStayOut(top, dir, root) ? undefined : unusual
 }
 
-/** The settings of the repository, and ours in front of them */
+/** The settings of the repository, and ours in front of them. ⚠ A value may have line breaks in it: `false\n./evil` was a harmless `false` */
 function settingsOf(dir: string, root: string): Array<{ key: string; value: string; ours: boolean }> {
   const said = look(["config", "--list", "-z", "--show-scope"], dir, root)?.split("\0").slice(0, -1) ?? []
-  return said.flatMap((scope, at) => { const [key = "", value = ""] = (said[at + 1] ?? "").split("\n"); return at % 2 === 0 ? [{ key, value, ours: scope === "command" }] : [] })
+  return said.flatMap((scope, at) => { const [key = "", ...value] = (said[at + 1] ?? "").split("\n"); return at % 2 === 0 ? [{ key, value: value.join("\n"), ours: scope === "command" }] : [] })
 }
 
 /**
