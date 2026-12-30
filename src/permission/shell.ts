@@ -38,6 +38,8 @@ export interface CommandView {
   why?: string
   /** Files outside the workspace whose contents it shows, if it is harmless; system files left out */
   outside: string[]
+  /** See Judged in quiet.ts */
+  guarded?: true
   /** Where it runs, as far as that can be told */
   dir: string
   /** It runs outside the workspace, or nobody can tell where. An approval given here doesn't count for that */

@@ -262,7 +262,8 @@ Neither is offered for `git push`, publishing (`npm publish`, `docker push`,
 `gh release create` and their like), throwing uncommitted work away (`git reset --hard`,
 `git checkout .`, `git clean -f`, `git stash clear`), `terraform apply`, `kubectl apply` and
 `delete`, `helm upgrade` and their like, for redirects, `$(…)`, loops, conditions and groups, in
-a folder outside the workspace, and where the line names a protected file or one with secrets.
+a folder outside the workspace, and where the line names a protected file or one with secrets,
+or would show one.
 What is stored counts for a command that stands by itself or in a row.
 
 A command that only looks runs without a question if it is plain: `git status`, `rg name src`,
@@ -333,8 +334,9 @@ and times, as from `ls`, `stat` and `find`, are plain. In `.git`, `node_modules`
 outside the workspace is asked about by itself, as with the file tools.
 
 Next to a command that isn't plain but approved, as in `npm test && git status`, the plain ones
-still run by themselves. Behind it wildcards, searches and patches from git ask, because it may
-have changed the files, and so does git where the repository has submodules or names a program.
+still run by themselves. Behind it wildcards, searches and patches from git ask each time, because
+it may have changed the files, and so does git where the repository has submodules or names a
+program.
 
 Everything else goes the way of the mode: loops, conditions, variables, `$(…)`, comments,
 `xargs`, `awk`, `find -exec`, an option nobody has listed. That is most often harmless, and

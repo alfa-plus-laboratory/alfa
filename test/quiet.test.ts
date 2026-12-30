@@ -9,7 +9,7 @@ import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpa
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { GitOfLine, lookingGitEnv, onlyLooks } from "../src/env/git.ts"
-import { PermissionGate } from "../src/permission/gate.ts"
+import { PermissionGate, type PromptRequest } from "../src/permission/gate.ts"
 import { ALL_MODES, type PermissionMode } from "../src/permission/mode.ts"
 import { GIT_LOOKING, readOptions, type Known } from "../src/permission/options.ts"
 import { judge, split } from "../src/permission/quiet.ts"
@@ -412,6 +412,22 @@ describe.skipIf(process.platform === "win32")("next to a command that was approv
     expect(await asks(shows)).toEqual(shows)
     const fine = ["npm test && git status", "git add -A && git commit -m x && git log --oneline -1 && git diff --stat", "npm test 2>&1 | tail -5", "npm test; cat src/a.ts", "npm test && ls src", "git diff && npm test", "cat src/* | wc -l; npm test"]
     expect(await asks(fine)).toEqual([])
+  })
+
+  test("★ whoever has said always to such a command is asked again: what it shows now may be a file with secrets", async () => {
+    const seen: PromptRequest[] = [], gate = new PermissionGate(async (request) => { seen.push(request); return "always" }, { root: at, rules: [{ allow: ["Bash(make ok)"] }] })
+    const ask = (command: string) => gate.ask({ permission: "bash", patterns: [command], shell: () => readShell(command, at, at, { mayRead: gate.mayRead }), metadata: { command, workdir: at } })
+    for (const line of ["make ok && git diff --cached", "make ok && grep -rn KEY src", "make ok && cat src/*"]) {
+      await ask(line)
+      expect([line, seen.at(-1)]).toMatchObject([line, { forbidAlways: true, reasons: [expect.stringContaining("in front of it may change which files")] }])
+    }
+    // As older versions have stored it
+    gate.restoreApproved(["git diff --cached", "grep -rn KEY src", "git add *"].map((pattern) => ({ permission: "bash", pattern, action: "allow" })))
+    await ask("git diff --cached")
+    expect(seen).toHaveLength(3)
+    put(".env", "KEY=1\n"); put("src/.env", "KEY=1\n"); git(at, "add", "-A")
+    for (const line of ["git diff --cached", "git add -A && git diff --cached", "grep -rn KEY src"]) { const before = seen.length; await ask(line); expect([line, seen.length - before]).toEqual([line, 1]) }
+    git(at, "rm", "-q", "--cached", ".env", "src/.env"); rmSync(join(at, ".env")); rmSync(join(at, "src/.env"))
   })
 
   test("★ git runs without the settings that keep it from starting something, so it needs a repository that names nothing", async () => {

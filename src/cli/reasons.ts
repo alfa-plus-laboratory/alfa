@@ -42,6 +42,7 @@ const PLAIN: ReadonlyArray<[RegExp, (what: string) => string]> = [
   // The reasons of permission/quiet.ts that are about a file
   [/^(?:it would also search files, and )?(.+) may hold a secret$/, (what) => uiText(`may hold passwords or keys: ${what}`, `可能含有密码或密钥：${what}`, `パスワードや鍵を含む可能性があります：${what}`)],
   [/^(?:it would also search files, and )?a rule of the user is about (.+)$/, (what) => uiText(`one of your rules is about this file: ${what}`, `你的规则涉及这个文件：${what}`, `あなたのルールの対象です：${what}`)],
+  [/^a command in front of it may change which files it shows$/, () => uiText("a command before it may change which files this one shows", "前面的命令可能改变它会显示哪些文件", "前のコマンドによって、表示されるファイルが変わる可能性があります")],
   [/^(.+) is a file that other programs run or trust$/, (what) => uiText(`other programs run or trust this file: ${what}`, `其他程序会运行或信任这个文件：${what}`, `他のプログラムが実行または信頼するファイルです：${what}`)],
   [/^plain http /, () => uiText("http without encryption: the page can be changed on its way here", "未加密的 http，内容可能在途中被改动", "暗号化されない http です。途中で改変される可能性があります")],
 ]

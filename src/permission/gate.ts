@@ -366,9 +366,9 @@ export class PermissionGate {
     return view.commands.filter((each) => !this.runs(each.harmless) && !isKnown(each))
   }
 
-  /** `cp x .git/hooks/pre-commit`, `cat .env`: like the same thing with the file tools it is asked about every time */
+  /** `cp x .git/hooks/pre-commit`, `cat .env`, a `git diff` with `.env` in it: like the same thing with the file tools it is asked about every time */
   private touchesGuarded(view: ShellView): boolean {
-    return view.commands.some(({ runs }) => runs.some(({ reads, writes }) => reads.some((path) => isSecretPath(path, this.root)) || writes.some((path) => isGuarded(path, this.root))))
+    return view.commands.some(({ runs, guarded }) => guarded || runs.some(({ reads, writes }) => reads.some((path) => isSecretPath(path, this.root)) || writes.some((path) => isGuarded(path, this.root))))
   }
 
   /**

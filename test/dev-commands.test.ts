@@ -184,6 +184,8 @@ describe("a day of commands", () => {
       expect([mode, await tries(mode, { allow: [`Read(/${dir}/**)`] }, [line])]).toEqual([mode, [[], []]])
     }
     expect(await tries("default", { allow: ["Bash(tail *)"] }, [line])).toEqual([[], []])
+    // The names that a wildcard finds, and not one called `*`
+    expect(await tries("default", {}, ["cat ../other/M*"])).toEqual([[outside], []])
     // An allow for its neighbour is none for it, in no mode
     for (const mode of ["default", "acceptEdits", "plan", "auto"] as const) expect([mode, await tries(mode, { allow: ["Bash(git status)"] }, [`git status; ${line}`])]).toEqual([mode, [[outside], []]])
     for (const mode of ["default", "acceptEdits", "auto"] as const) expect([mode, await tries(mode, { allow: ["Bash(npm test *)"] }, [`npm test && ${line}`])]).toEqual([mode, [[outside], []]])
