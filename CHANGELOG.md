@@ -115,9 +115,10 @@ Tools
   differently, it fits the new text to the file. `write` refuses to overwrite a file that
   is not UTF-8.
 - After a change to TypeScript, JavaScript, JSON, Python or shell files the model hears at
-  once about a syntax error that wasn't there before.
+  once about a syntax error that wasn't there before (Python and shell not on Windows).
 - A command returns when it ends, even if it leaves a server running. That server becomes a
-  background job you can read and stop. The result has the exit code of every part of a pipe.
+  background job you can read and stop. The result has the exit code of every part of a pipe,
+  except on Windows.
 - When a background command ends, the model hears of it and can go on or tell you. If you
   have gone on to something else, it hears of it with your next message, or after a few
   seconds. Closing the terminal window ends background commands; a run under nohup stays.
@@ -157,6 +158,15 @@ For scripts and other programs
   `--resume` without an id where nobody can choose from the list.
 - `alfa auth login --no-key --base-url …` sets up a server that needs no key.
 
+macOS and Windows
+
+- macOS: with the OS sandbox on, https, here-documents in zsh, the git and the compilers of
+  Xcode and Python environments work. The installer takes the program for Apple silicon also in
+  a terminal under Rosetta. A screenshot with AM or PM in its name can be attached by its path.
+- Windows: Git for Windows is found in any folder, by the `git` on your `PATH`. Alt-V pastes an
+  image, because Windows Terminal keeps Ctrl-V for itself. `docs/terminal.md` says what is
+  different there.
+
 Security
 
 - Shell commands are read by a real parser. What runs without a question goes through a second,
@@ -171,6 +181,9 @@ Security
 - alfa starts git, ripgrep and bubblewrap only from outside the workspace, and without your
   keys. With a folder of the project in `PATH`, a repository could bring its own `rg`, which
   then ran before you trusted the folder.
+- On Windows a program in the project folder could start in place of the `npx` or `node` of an
+  MCP server, and in auto files such as `.npmrc` and `.kube\config` in your home folder were read
+  without a check.
 - `webfetch` looks up a host name only after the request is approved. If the name leads into
   your own network, it asks again.
 - A `check` that only looks runs without your keys and settings, like any such command.

@@ -219,7 +219,7 @@ Host keys are checked strictly, and there is no interactive terminal on the othe
 Settings → OS sandbox (experimental) keeps shell commands inside the workspace, in every
 permission mode. It is off by default, because not every system supports it. Switching it
 stops running commands and subagents first. Approvals and the rules for the file tools are
-separate from it.
+separate from it. On macOS `ps` and `top` don't run in it.
 
 Settings → Model window edits the current model's context and maximum output
 limits in tokens. Empty input keeps the current value. A change holds at once and after a
