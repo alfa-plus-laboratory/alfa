@@ -34,7 +34,8 @@ const runtime = [
   "/usr", "/bin", "/sbin", "/lib", "/lib64", "/nix/store", "/run/current-system", "/home/linuxbrew/.linuxbrew",
   ...["alternatives", "ca-certificates", "crypto-policies", "debian_version", "fonts", "gai.conf", "gitconfig", "group", "host.conf", "hosts", "java", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "localtime", "lsb-release", "maven", "mime.types", "nsswitch.conf", "os-release", "passwd", "pki", "protocols", "resolv.conf", "services", "ssl", "timezone"].map((name) => `/etc/${name}`),
   "/System", "/Library/Apple", "/Library/Developer/CommandLineTools", "/Library/Frameworks", "/Library/Java/JavaVirtualMachines", "/opt/homebrew", "/opt/local", "/private/var/db/dyld", "/private/var/db/timezone",
-  ...["group", "hosts", "passwd", "protocols", "resolv.conf", "services", "ssl"].map((name) => `/private/etc/${name}`),
+  // Python opens the list of file types as soon as it is there, and pip gives up when it may not
+  ...["apache2/mime.types", "group", "hosts", "passwd", "paths", "paths.d", "protocols", "resolv.conf", "services", "shells", "ssl"].map((name) => `/private/etc/${name}`),
 ]
 
 /**
