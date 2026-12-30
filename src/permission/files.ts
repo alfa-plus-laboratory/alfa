@@ -135,8 +135,8 @@ export function leavesOut(name: string, { options }: Pick<ReadOptions, "options"
   const inFolder = (file: string, folder: string) => relative(folder, file).split("/").some((part, at, { length }) => folders.includes(part) && (at < length - 1 || isFolder(file)))
   // With an --exclude in front of it, grep also searches what neither of the two names
   if (wanted.length > 0 && wanted.every((glob) => /^\*\.\w+$/.test(glob)) && !options.has("exclude")) return (file, folder) => (!wanted.some((glob) => file.endsWith(glob.slice(1))) && !THIRD_PARTY.has(basename(file))) || inFolder(file, folder)
-  // Next to an --include the last of the two that fits counts
-  if (name !== "rg") return (file, folder) => (wanted.length === 0 && plain("exclude").includes(basename(file))) || inFolder(file, folder)
+  // Next to an --include the last of the two that fits counts. --exclude is about files: grep goes into a folder of that name
+  if (name !== "rg") return (file, folder) => (wanted.length === 0 && plain("exclude").includes(basename(file)) && !isFolder(file)) || inFolder(file, folder)
   if (wanted.length > 0 || options.has("hidden")) return () => false
   return (file, folder) => relative(folder, file).split("/").some((part) => part.startsWith(".")) && !broughtBack(file)
 }

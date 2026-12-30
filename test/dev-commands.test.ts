@@ -217,6 +217,11 @@ describe("a day of commands", () => {
     // rg leaves hidden files out, --include the others and git grep untracked ones; the rest shows .env
     for (const command of ["rg foo", "rg -t ts foo", "rg -g '*.ts' foo", "grep -rn --include='*.ts' foo .", "grep -rn foo src"]) expect([command, await gateIn("plan").runs(command)]).toEqual([command, true])
     for (const command of ["rg --hidden foo", "rg -uu foo", "rg -t sh foo", "grep -rn foo .", "grep -rn --exclude='*.lock' --include='*.ts' foo .", "cat .env"]) expect([command, await gateIn("plan").runs(command)]).toEqual([command, false])
+    // --exclude is about files. grep goes into a folder of that name, and there a rule may have closed one
+    mkdirSync(join(ROOT, "node_modules/p"), { recursive: true }); writeFileSync(join(ROOT, "node_modules/p/x.txt"), "")
+    const { gate, runs } = gateIn("plan")
+    gate.setHostRules({ deny: ["Read(node_modules/p/x.txt)"] })
+    for (const [option, quiet] of [["--exclude", false], ["--exclude-dir", true]] as const) expect([option, await runs(`grep -rn foo . --exclude=.env ${option}=node_modules`)]).toEqual([option, quiet])
     // A rule about a file makes a search that comes across it no longer quiet, and refuses nothing
     const denied = gateIn("bypass")
     denied.gate.setHostRules({ deny: ["Read(.env)"] })
