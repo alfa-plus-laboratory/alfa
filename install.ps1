@@ -134,7 +134,13 @@ function Install-Alfa {
         #   mirrors).
         $expected = $sums[$file]
         if ($expected) {
-            $actual = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $tmp $file)).Hash.ToLower()
+            # Not Get-FileHash: Windows PowerShell 5.1 has it in a script module, and started by a
+            # program that runs under PowerShell 7 it finds the module of 7 and can't load it
+            $data = [IO.File]::OpenRead((Join-Path $tmp $file))
+            $sha  = [Security.Cryptography.SHA256]::Create()
+            try { $actual = ([BitConverter]::ToString($sha.ComputeHash($data)) -replace '-').ToLower() } finally {
+                $sha.Dispose(); $data.Dispose()
+            }
             if ($actual -ne $expected) { throw "checksum mismatch - expected $expected, got $actual" }
             Write-Host '  checksum ok'
         } elseif ($env:ALFA_SKIP_CHECKSUM -eq '1') {
