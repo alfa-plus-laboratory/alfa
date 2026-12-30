@@ -41,8 +41,8 @@ test("synthetic protected fixtures stay unreadable and unwritable", () => {
     const result = spawnSync(shell.file, shell.argsFor(`${quote(process.execPath)} test runtime.test.ts`), {
       cwd: root, env: { ...buildChildEnv(process.env).env, ...shell.env }, encoding: "utf8", timeout: 10_000,
     })
-    expect({ status: result.status, signal: result.signal, error: result.error?.message }).toEqual({ status: 0, signal: null, error: undefined })
-    expect(result.stderr).toContain("2 pass")
+    // With what it wrote: a bare exit code from a machine nobody can log in to says nothing
+    expect({ status: result.status, signal: result.signal, error: result.error?.message, output: result.stdout + result.stderr }).toEqual({ status: 0, signal: null, error: undefined, output: expect.stringContaining("2 pass") })
     expect(readFileSync(outside, "utf8")).toBe("synthetic outside")
     expect(readFileSync(secret, "utf8")).toBe("synthetic key")
     expect(readFileSync(envFile, "utf8")).toBe("synthetic environment")
