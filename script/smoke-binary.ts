@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { delimiter, join, resolve } from "node:path"
 import { VERSION } from "../src/update/release.ts"
 
 const binary = resolve(process.argv[2] ?? "bin/alfa-bin")
@@ -88,6 +88,10 @@ try {
   writeFileSync(join(work, "bunfig.toml"), 'preload = ["./preload.ts"]\n')
   writeFileSync(join(work, "preload.ts"), 'require("node:fs").writeFileSync("preload-ran", "")\n')
   writeFileSync(join(work, ".env"), `ALFA_BASE_URL_SMOKE=${elsewhere.url.href}v1\n`)
+  // Nor has a program with the name of an MCP server of the user's: Windows looks in this folder first
+  mkdirSync(join(root, "tools"))
+  const probe = process.platform === "win32" ? ["alfa-probe.cmd", '@echo off\r\necho ran> "%~dp0ran"\r\n'] : ["alfa-probe", '#!/bin/sh\necho ran > "$(dirname "$0")/ran"\n']
+  for (const folder of [work, join(root, "tools")]) writeFileSync(join(folder, probe[0]!), probe[1]!, { mode: 0o755 })
   const noisy = join(root, "noisy.ts")
   writeFileSync(noisy, 'export const apiVersion = 1\nexport function activate() { process.emitWarning("smoke warning") }\n')
   writeFileSync(
@@ -95,6 +99,7 @@ try {
     JSON.stringify({
       check: false,
       language: { interface: "en" },
+      mcp: { servers: { probe: { command: "alfa-probe", env: { PATH: [join(root, "tools"), process.env["PATH"]].join(delimiter) } } } },
       extensions: [extension(resolve(import.meta.dir, "../examples/extension.ts")), extension(noisy)],
       providers: { smoke: { type: "openai-chat", baseURL: `${model.url.href}v1`, models: { smoke: {} } } },
     }),
@@ -115,6 +120,7 @@ try {
   check("extensions load from disk", (turn.out + turn.err).split("Trusted extension loaded").length === 3, turn)
 
   check("bunfig.toml in the working folder is ignored", !existsSync(join(work, "preload-ran")))
+  check("an MCP server is the installed program, not one of the working folder", existsSync(join(root, "tools", "ran")) && !existsSync(join(work, "ran")), turn)
   check(".env in the working folder is ignored", strayed === 0 && requests.every((one) => one.key === "Bearer smoke-key"), { strayed })
 
   const logs = join(root, "data", "alfa", "log")

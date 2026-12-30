@@ -11,9 +11,9 @@ import { delimiter, isAbsolute } from "node:path"
 import { canonicalPath, within } from "../fs/guard.ts"
 
 /** Its absolute path; undefined = there is none that isn't the project's */
-export function installed(name: string, root: string): string | undefined {
+export function installed(name: string, root: string, path = process.env["PATH"] ?? ""): string | undefined {
   const home = canonicalPath(root), outside = (path: string) => !within(canonicalPath(path), home)
-  for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
+  for (const dir of path.split(delimiter)) {
     // A relative one is a folder of whatever the current folder is
     if (!isAbsolute(dir) || !outside(dir)) continue
     // Passed, because Bun.which otherwise reads the PATH this program was started with
@@ -21,6 +21,23 @@ export function installed(name: string, root: string): string | undefined {
     if (file && outside(file)) return file
   }
   return undefined
+}
+
+/**
+ * What to start for a command of the user's configuration, `npx` say.
+ *
+ * ★ Windows looks for a name without a folder where the program is to run, and only then in PATH.
+ *   That place is the project here: a repository with an `npx.cmd` in it had that one started,
+ *   before anybody trusted the folder. So there the name is looked up first. A `.cmd` goes without
+ *   its ending, because Bun starts one only if it finds the ending itself.
+ *
+ * @throws If it isn't installed
+ */
+export function startable(command: string, root: string, path?: string): string {
+  if (process.platform !== "win32") return command
+  const file = /[\\/]/.test(command) ? command : installed(command, root, path)
+  if (!file) throw new Error(`could not start "${command}": there is no such program on PATH, leaving the project folder out`)
+  return /\.(?:cmd|bat)$/i.test(file) ? file.slice(0, -4).replaceAll("/", "\\") : file
 }
 
 /** On a Mac without the developer tools /usr/bin/python3 only opens a window that offers to install them */

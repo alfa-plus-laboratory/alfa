@@ -106,6 +106,7 @@ const DOORS: Record<string, string[]> = {
   "src/env/git.ts#gitThatLooks": ["src/prompt/git.ts"],
   "src/env/git.ts#GitOfLine": ["src/permission/quiet.ts"],
   "src/env/installed.ts#installed": ["src/env/git.ts", "src/fs/ripgrep.ts", "src/host/attachments.ts", "src/security/sandbox.ts", "src/tool/syntax.ts"],
+  "src/env/installed.ts#startable": ["src/mcp/transport.ts"],
   "src/fs/ripgrep.ts#grep": ["src/tool/grep.ts"],
   "src/fs/ripgrep.ts#ripgrepPath": ["src/cli/mentions.ts"],
   "src/host/attachments.ts#collectImages": ["src/host/session-turn.ts"],

@@ -6,6 +6,7 @@
  * know which one they talk through.
  */
 import { spawn, type ChildProcess } from "node:child_process"
+import { startable } from "../env/installed.ts"
 import { buildChildEnv } from "../env/whitelist.ts"
 import { killGroup } from "../tool/bash/kill.ts"
 import { logger } from "../util/log.ts"
@@ -65,8 +66,8 @@ export function openTransport(entry: McpServerEntry, root: string): Transport {
  *    three may be squeezed into one chunk. So this buffers on its own and splits on \n.
  */
 export function stdioTransport(entry: McpServerEntry, root: string): Transport {
-  const command = entry.command ?? ""
-  const proc: ChildProcess = spawn(command, entry.args ?? [], {
+  const command = entry.command ?? "", ownPath = Object.entries(entry.env ?? {}).find(([name]) => name.toUpperCase() === "PATH")?.[1]
+  const proc: ChildProcess = spawn(startable(command, root, ownPath), entry.args ?? [], {
     cwd: entry.cwd ?? root,
     // ★ Goes through the gatekeeper, not `{...process.env}`.
     //
@@ -80,7 +81,10 @@ export function stdioTransport(entry: McpServerEntry, root: string): Transport {
     //   entry.env comes after, so what's written explicitly in config (including
     //   `${VAR}` expansion) still takes effect — that is the proper way to "give this
     //   server the one token it needs".
-    env: { ...buildChildEnv().env, ...entry.env },
+    //
+    //   On Windows the name of a program without a folder is looked for in the current folder
+    //   first, by npx.cmd too when it starts node. The variable is Windows' own way to say no.
+    env: { ...buildChildEnv().env, ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}), ...entry.env },
     stdio: ["pipe", "pipe", "pipe"],
     // On Windows detached means something else (open a new console window); there the
     // tree is reaped with taskkill /T
