@@ -25,7 +25,7 @@ When it is on, shell commands, background jobs and checks, also those of subagen
 
 `Permission denied`, `EPERM` or `EACCES` alone does not show that the sandbox is the cause. Look at the file's own permissions and at `environment` first. If a command needs another folder, offer `/access add`; switching the sandbox off is not the first answer.
 
-macOS uses Seatbelt and Linux uses bubblewrap. Without a working one, shell commands are refused while the sandbox is on.
+macOS uses Seatbelt and Linux uses bubblewrap. Without a working one, shell commands are refused while the sandbox is on. On macOS `ps` and `top` do not run in it, a program that writes to its own cache in `~/Library` or `~/.cache` may complain, and a line about `xcrun_db` from git or the compilers is harmless.
 
 ### `setting up uid map: Permission denied`
 

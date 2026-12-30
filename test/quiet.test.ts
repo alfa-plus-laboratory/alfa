@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { GitOfLine, lookingGitEnv, onlyLooks } from "../src/env/git.ts"
+import { GitOfLine, gitsOwnFiles, lookingGitEnv, onlyLooks } from "../src/env/git.ts"
 import { PermissionGate, type PromptRequest } from "../src/permission/gate.ts"
 import { ALL_MODES, type PermissionMode } from "../src/permission/mode.ts"
 import { GIT_LOOKING, readOptions, type Known } from "../src/permission/options.ts"
@@ -367,6 +367,19 @@ describe.skipIf(process.platform === "win32")("which repository git looks at", (
     appendFileSync(join(usual, ".git/config"), "[core]\nsshCommand = x\n")
     expect(judge("git status", usual, usual)).toMatchObject({ why: expect.stringContaining("doesn't know the setting core.sshcommand"), about: [expect.stringContaining("core.sshcommand")] })
     expect(judge("git status", dir, dir).why).toBe("git finds no repository of yours here")
+  })
+
+  test("★ the files of the user's git are found with what they include, for a sandbox that has to open them", () => {
+    const repo = at("own-files"), home = join(dir, "own-home"), before = { HOME: process.env["HOME"], XDG_CONFIG_HOME: process.env["XDG_CONFIG_HOME"] }
+    mkdirSync(join(home, "dot"), { recursive: true })
+    const put = (path: string, text: string) => writeFileSync(join(home, path), text)
+    put(".gitconfig", `[include]\n\tpath = ~/dot/work\n\tpath = dot/empty\n[includeIf "gitdir:${repo}/"]\n\tpath = dot/here\n[includeIf "gitdir:/nowhere/"]\n\tpath = dot/there\n`)
+    put("dot/work", "[core]\n\texcludesfile = ~/dot/ignore\n[user]\n\tname = two\\nlines\n"); put("dot/empty", ""); put("dot/here", "[user]\n\tname = x\n")
+    Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: join(home, "none") })
+    try {
+      expect(gitsOwnFiles(repo).toSorted()).toEqual([".gitconfig", "dot/empty", "dot/here", "dot/ignore", "dot/work"].map((path) => join(home, path)))
+      expect(gitsOwnFiles(dir)).not.toContain(join(home, "dot/here"))
+    } finally { for (const [name, value] of Object.entries(before)) if (value === undefined) delete process.env[name]; else process.env[name] = value }
   })
 
   test("★ a .git that isn't an ordinary folder leads elsewhere", () => {

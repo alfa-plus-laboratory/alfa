@@ -9,8 +9,13 @@
  * uses Seatbelt to deny file reads and writes by default. macOS ICU timezone data is
  * a read-only runtime dependency outside /System; denying it makes Bun/JSC SIGTRAP
  * before tests can execute. Grant its version-independent container, never all of /var.
+ *
+ * ★ The two differ in what a program sees of a closed file: with bubblewrap there is none, and
+ * Seatbelt says "Operation not permitted". Many programs go on without a file that is missing and
+ * give up at a refusal, git and curl among them. So Seatbelt has to open what they look for.
  */
-import { installed } from "../env/installed.ts"
+import { gitsOwnFiles } from "../env/git.ts"
+import { developerFolder, installed } from "../env/installed.ts"
 import { buildChildEnv, plainEnv } from "../env/whitelist.ts"
 import { configDir, dataDir } from "../util/xdg.ts"
 import { existsSync, mkdirSync, readdirSync, statSync, type Dirent } from "node:fs"
@@ -19,6 +24,7 @@ import { join } from "node:path"
 import type { Shell } from "../env/shell.ts"
 import type { AccessManager, Grant } from "./access.ts"
 import { canonicalPath, within } from "../fs/guard.ts"
+import { isSecretPath } from "../permission/auto/secrets.ts"
 
 /**
  * What programs need to start at all. Debian and Ubuntu link awk, cc and java through
@@ -27,7 +33,7 @@ import { canonicalPath, within } from "../fs/guard.ts"
 const runtime = [
   "/usr", "/bin", "/sbin", "/lib", "/lib64", "/nix/store", "/run/current-system", "/home/linuxbrew/.linuxbrew",
   ...["alternatives", "ca-certificates", "crypto-policies", "debian_version", "fonts", "gai.conf", "gitconfig", "group", "host.conf", "hosts", "java", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "localtime", "lsb-release", "maven", "mime.types", "nsswitch.conf", "os-release", "passwd", "pki", "protocols", "resolv.conf", "services", "ssl", "timezone"].map((name) => `/etc/${name}`),
-  "/System", "/Library/Apple", "/Library/Developer/CommandLineTools", "/opt/homebrew", "/private/var/db/dyld", "/private/var/db/timezone",
+  "/System", "/Library/Apple", "/Library/Developer/CommandLineTools", "/Library/Frameworks", "/Library/Java/JavaVirtualMachines", "/opt/homebrew", "/opt/local", "/private/var/db/dyld", "/private/var/db/timezone",
   ...["group", "hosts", "passwd", "protocols", "resolv.conf", "services", "ssl"].map((name) => `/private/etc/${name}`),
 ]
 
@@ -39,6 +45,7 @@ const TOOLCHAINS = [
   ".asdf", ".bun", ".cargo/bin", ".cargo/env", ".cargo/config.toml", ".cargo/git", ".cargo/registry", ".config/git/attributes", ".config/git/config", ".config/git/ignore", ".deno", ".fnm", ".gitconfig",
   ".local/bin", ".local/lib", ".local/pipx", ".local/share/fnm", ".local/share/mise", ".local/share/pipx", ".local/share/pnpm", ".local/share/uv/python", ".local/share/uv/tools",
   ".npm-global", ".nvm", ".pyenv", ".rbenv", ".rustup", ".rvm", ".sdkman/candidates", ".volta", "go/bin", "go/pkg/mod",
+  "Library/Application Support/fnm", "Library/Python", "Library/pnpm",
 ]
 
 /** Hidden even where the user opened a directory around them */
@@ -48,6 +55,12 @@ const PRIVATE = [
 ]
 
 const readable = (): string[] => [...runtime, ...TOOLCHAINS.map((path) => join(homedir(), path))].filter((path) => existsSync(path))
+
+/** With Xcode the programs in /usr/bin only lead there. Its libraries lie next to the folder with the tools */
+function xcode(): string[] {
+  const chosen = process.platform === "darwin" ? developerFolder() : undefined
+  return chosen ? [chosen.replace(/(\.app\/Contents)\/Developer$/, "$1")] : []
+}
 
 /** Namespace and mount flags every bubblewrap run starts with; the probe uses the same ones */
 const BWRAP_BASE = ["--die-with-parent", "--new-session", "--unshare-user", "--cap-drop", "ALL", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
@@ -100,10 +113,13 @@ export function blockedAdvice(detail: string): string {
 export function sandboxStatus(access: AccessManager): ReturnType<typeof sandboxBackend> | "off" {
   return access.sandboxActive ? sandboxBackend(access.root) : "off"
 }
-/** @param opened What the user granted, as opposed to what every command gets */
-export function seatbeltProfile(grants: Grant[], opened: Grant[] = []): string {
+/**
+ * @param opened What the user granted, as opposed to what every command gets
+ * @param root The workspace
+ */
+export function seatbeltProfile(grants: Grant[], opened: Grant[] = [], root = grants[0]?.path ?? "/"): string {
   const clause = (path: string, directory: boolean) => `(${directory ? "subpath" : "literal"} ${JSON.stringify(canonicalPath(path))})`
-  const reads = readable().map((path) => clause(path, statSync(path).isDirectory()))
+  const reads = [...readable(), ...xcode(), ...gitsOwnFiles(root).filter((path) => existsSync(path) && !isSecretPath(path, "/"))].map((path) => clause(path, statSync(path).isDirectory()))
   const writes: string[] = []
   for (const g of grants) {
     reads.push(clause(g.path, g.directory))
@@ -114,13 +130,24 @@ export function seatbeltProfile(grants: Grant[], opened: Grant[] = []): string {
   // The last clause that matches decides. ⚠ No `-` at the end of a bracket in these patterns: macOS
   // reads it as a range up to the `]`, refuses the whole profile, and then no command runs
   const template = `(regex #"(^|/)[.]env([.]|_|-)(example|sample|template|dist|defaults?)$")`
+  // ★ Names are closed only where the user's files are, as on Linux. For the whole disk this took the
+  // certificates of the system away, and with them every https connection, and kept \`venv\` from
+  // writing the ones that pip brings along
+  const inGrants = `(require-any ${grants.map((g) => clause(g.path, g.directory)).join(" ")})`
+  const secrets = `(require-any (regex #"(^|/)([.]ssh|[.]gnupg|[.]aws|[.]kube|[.]docker)(/|$)") (regex #"(^|/)([.]env(([.]|~|_|-)[^/]*)?|[.]netrc|[.]npmrc|[.]pypirc|[^/]*[.](pem|key|p12|pfx))$"))`
+  const published = grants.some((g) => /\/(?:node_modules|site-packages|\.git)\//.test(`${g.path}/`)) ? "" : ` (require-not (regex #"/(node_modules|site-packages|[.]git)/"))`
+  // The shells open /dev/stderr and what \`>(…)\` makes by themselves. A terminal only if it was made
+  // in the sandbox: another one is where the user types. Behind /dev is what git in /usr/bin looks up:
+  // which developer tools are chosen, whether their licence was accepted, and xcrun_db, where it notes
+  // what it found. ⚠ Not to be written: outside, the next git would start what stands in there
   return `(version 1)
 (deny default)
-(allow process* signal sysctl-read mach-lookup ipc-posix* network* file-read-metadata)
-(allow file-read* ${reads.join(" ")} (literal "/") (literal ${JSON.stringify(canonicalPath(process.execPath))}) (subpath "/dev"))
-(allow file-write* ${writes.join(" ")} (literal "/dev/null") (literal "/dev/tty"))
-${later.length > 0 ? `(deny file-write* ${later.join(" ")})\n` : ""}${reopened.length > 0 ? `(allow file-write* ${reopened.join(" ")})\n` : ""}(deny file-read-data file-write* ${privatePaths.join(" ")} (regex #"(^|/)([.]ssh|[.]gnupg|[.]aws|[.]kube|[.]docker)(/|$)") (regex #"(^|/)([.]env(([.]|~|_|-)[^/]*)?|[.]netrc|[.]npmrc|[.]pypirc|[^/]*[.](pem|key|p12|pfx))$"))
-${grants.length > 0 ? `(allow file-read-data (require-all ${template} (require-any ${grants.map((g) => clause(g.path, g.directory)).join(" ")})))\n` : ""}${writes.length > 0 ? `(allow file-write* (require-all ${template} (require-any ${writes.join(" ")})))\n` : ""}`
+(allow process* signal sysctl-read mach-lookup ipc-posix* network* file-read-metadata pseudo-tty)
+(allow file-read* ${reads.join(" ")} (literal "/") (literal ${JSON.stringify(canonicalPath(process.execPath))}) (subpath "/dev") (literal "/private/var/db/xcode_select_link") (literal "/Library/Preferences/com.apple.dt.Xcode.plist") (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db"))
+(allow file-write* ${writes.join(" ")} (literal "/dev/null") (literal "/dev/tty") (literal "/dev/zero") (literal "/dev/stdout") (literal "/dev/stderr") (subpath "/dev/fd"))
+(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (require-all (regex #"^/dev/ttys[0-9]+") (extension "com.apple.sandbox.pty")))
+${later.length > 0 ? `(deny file-write* ${later.join(" ")})\n` : ""}${reopened.length > 0 ? `(allow file-write* ${reopened.join(" ")})\n` : ""}(deny file-read-data file-write* ${privatePaths.join(" ")})
+${grants.length > 0 ? `(deny file-read-data file-write* (require-all ${inGrants} ${secrets}${published}))\n(allow file-read-data (require-all ${template} ${inGrants}))\n` : ""}${writes.length > 0 ? `(allow file-write* (require-all ${template} (require-any ${writes.join(" ")})))\n` : ""}`
 }
 
 /**
@@ -130,6 +157,7 @@ ${grants.length > 0 ? `(allow file-read-data (require-all ${template} (require-a
  *
  * ⚠ bubblewrap can only cover what exists, and making `.alfa` for that would leave it in
  *   every project. There a missing one stays writable; .git/hooks is made, as git itself does.
+ *   Where there is no `.git` yet it stays open on both, or `git init` fails.
  */
 function runLater(grants: readonly Grant[]): string[] {
   const out: string[] = []
@@ -137,7 +165,7 @@ function runLater(grants: readonly Grant[]): string[] {
     if (!grant.directory || grant.mode !== "write") continue
     out.push(join(grant.path, ".alfa"))
     const git = grant.path.endsWith("/.git") ? grant.path : join(grant.path, ".git")
-    out.push(...["hooks", "config", "config.worktree"].map((name) => join(git, name)))
+    if (existsSync(git)) out.push(...["hooks", "config", "config.worktree"].map((name) => join(git, name)))
     const modules = join(git, "modules")
     if (existsSync(modules)) for (const found of new Bun.Glob("**/{hooks,config}").scanSync({ cwd: modules, dot: true, onlyFiles: false })) out.push(join(modules, found))
   }
@@ -152,15 +180,20 @@ function openedAgain(grants: readonly Grant[], opened: readonly Grant[]): Grant[
 }
 const runLaterBases = (grants: readonly Grant[]): string[] => grants.filter((g) => g.directory).map((g) => g.path)
 
+const CACHES = { GOCACHE: "go-build", npm_config_cache: "npm", XDG_CACHE_HOME: "cache", PIP_CACHE_DIR: "pip", CLANG_MODULE_CACHE_PATH: "clang" }
+
 export function sandboxShell(shell: Shell, access: AccessManager, extra: Grant[] = []): Shell {
   const scratch = access.scratch()
-  const env = { ...(access.unrestricted ? buildChildEnv(process.env, process.platform, true).env : {}), TMPDIR: scratch, TMP: scratch, TEMP: scratch }
+  // The last one is for zsh, which writes the text of a here-document to /tmp/zsh… whatever TMPDIR says
+  const env = { ...(access.unrestricted ? buildChildEnv(process.env, process.platform, true).env : {}), TMPDIR: scratch, TMP: scratch, TEMP: scratch, TMPPREFIX: join(scratch, "zsh") }
   if (!access.sandboxActive) return { ...shell, env: { ...shell.env, ...env } }
   const grants = effectiveGrants([{ path: access.root, mode: "write", directory: true, persistent: false }, ...access.list(), ...extra, { path: scratch, mode: "write", directory: true, persistent: false } ])
   switch (sandboxBackend(access.root)) {
     case "seatbelt": {
-      const profile = seatbeltProfile(grants, access.list())
-      return { ...shell, env, file: "/usr/bin/sandbox-exec", argsFor: command => ["-p", profile, shell.file, ...shell.argsFor(command)] }
+      const profile = seatbeltProfile(grants, access.list(), access.root)
+      // With bubblewrap the home folder is an empty one that can be written. Here it is closed, and go and npm give up without their caches
+      const caches = Object.fromEntries(Object.entries(CACHES).flatMap(([name, folder]) => (process.env[name] === undefined ? [[name, join(scratch, folder)]] : [])))
+      return { ...shell, env: { ...caches, ...env }, file: SANDBOX_EXEC, argsFor: command => ["-p", profile, shell.file, ...shell.argsFor(command)] }
     }
     case "bubblewrap": {
       const args = [...BWRAP_BASE, ...bubblewrapMounts(grants, access.list())]

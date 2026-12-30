@@ -57,7 +57,8 @@ export class AccessManager {
   /** Allowed for this session by a "session" answer; see outsideRead */
   private outsideAllowed = false
   private outsideAsking?: Promise<void>
-  scratch(): string { return this.scratchPath ??= canonicalPath(mkdtempSync(join(tmpdir(), "alfa-shell-"))) }
+  /** Not below the /var/folders of macOS: a socket's path may have 104 letters there, and its name took 74 of them */
+  scratch(): string { return this.scratchPath ??= canonicalPath(mkdtempSync(join(tmpdir().includes("/var/folders/") ? "/private/tmp" : tmpdir(), "alfa-shell-"))) }
   dispose(): void { if (this.scratchPath) rmSync(this.scratchPath, { recursive: true, force: true }) }
   constructor(readonly root: string, private prompt: PromptFn, private file?: string, private auto: () => boolean = () => false, private outside?: OutsideReads,
     private policy?: FilePolicy, private options: { bypass?: () => boolean } = {}) {

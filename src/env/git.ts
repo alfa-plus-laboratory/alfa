@@ -10,6 +10,7 @@
  *   start nothing. What isn't known makes it a repository that git isn't quiet in.
  */
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join, parse, resolve, sep } from "node:path"
 import { canonicalPath, within } from "../fs/guard.ts"
 import { installed } from "./installed.ts"
@@ -41,6 +42,20 @@ function keptSettings(root: string): Array<[string, string]> {
     kept = { home, until: performance.now() + KEPT_MS, settings: listed.split("\0").filter(Boolean).map((each) => [each.split("\n", 1)[0]!, each.slice(each.indexOf("\n") + 1)]) }
   }
   return kept.settings
+}
+
+/**
+ * The files that the user's git reads for its own settings, those included and named there as
+ * well. For a sandbox where a closed file is refused: git takes that for an error and does nothing.
+ */
+export function gitsOwnFiles(root: string): string[] {
+  const xdg = process.env["XDG_CONFIG_HOME"], from = (file: string, path: string) => (/^~(?=\/)/.test(path) ? path.replace("~", () => process.env["HOME"] ?? homedir()) : resolve(file, "..", path))
+  const said = run(["config", "--global", "--includes", "--list", "--show-origin", "-z"], root, root, { ...plainEnv(), ...(xdg ? { XDG_CONFIG_HOME: xdg } : {}) })?.split("\0") ?? []
+  return [...new Set(said.flatMap((origin, at) => {
+    if (at % 2 !== 0 || !origin.startsWith("file:")) return []
+    const file = origin.slice(5), [key = "", ...value] = said[at + 1]!.split("\n")
+    return [file, ...(/^(?:include\.path|core\.(?:excludesfile|attributesfile))$/.test(key) ? [from(file, value.join("\n"))] : [])]
+  }))]
 }
 
 /** What a git that only looks has in its environment, besides plainEnv() */

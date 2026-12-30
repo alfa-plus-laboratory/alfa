@@ -2,14 +2,16 @@
  * An arbitrary script stepping out of bounds must be stopped by the kernel; testing only
  * the command-string scan is not enough.
  */
-import { test, expect } from "bun:test"
+import { afterAll, beforeAll, describe, test, expect } from "bun:test"
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { spawnSync } from "node:child_process"
 import { AccessManager } from "../src/security/access.ts"
 import { sandboxShell, sandboxBackend, effectiveGrants, bubblewrapMounts, sandboxBlocked, protectedMounts, seatbeltProfile } from "../src/security/sandbox.ts"
+import { shellFor } from "../src/security/shell.ts"
 import { resolveShell } from "../src/env/shell.ts"
+import { decides } from "./helpers/seatbelt.ts"
 test.skipIf(sandboxBackend(tmpdir()) === "unavailable")("the kernel blocks a script going out of bounds; granted, access works; revoked, new processes are denied again", () => {
   const dir = mkdtempSync(join(tmpdir(), "alfa-sandbox-")), root = join(dir, "repo"), other = join(dir, "other")
   mkdirSync(root); mkdirSync(other)
@@ -171,9 +173,92 @@ test("secrets are covered after everything else, templates stay readable, depend
   } finally { done() }
 })
 
+test.skipIf(process.platform === "win32")("★ Seatbelt closes names like server.pem where the user's files are, and not the certificates of the system", () => {
+  const { dir, root, grant, done } = repository(), fresh = join(dir, "fresh")
+  mkdirSync(fresh)
+  try {
+    const says = decides(seatbeltProfile([grant])), at = (operation: string, paths: string[]) => Object.fromEntries(paths.map((path) => [path, says(operation, path.startsWith("/") ? path : join(root, path))]))
+    const all = (paths: string[], said: "allow" | "deny") => Object.fromEntries(paths.map((path) => [path, said]))
+    const secret = [".env", ".env.local", "server.pem", "sub/id.key", ".ssh/config", "sub/.aws/credentials", ".npmrc"], brought = ["node_modules/x/ca.pem", ".venv/lib/python3.12/site-packages/certifi/cacert.pem"]
+    for (const operation of ["file-read-data", "file-write-data"]) {
+      expect(at(operation, secret)).toEqual(all(secret, "deny"))
+      expect(at(operation, ["src/a.ts", ".env.example", ...brought])).toEqual(all(["src/a.ts", ".env.example", ...brought], "allow"))
+    }
+    // The folder has to be there for the profile to name it; /usr is on every system, and Homebrew keeps its certificates below it on Intel
+    const system = ["/usr/local/etc/openssl@3/cert.pem", ...(existsSync("/etc/ssl") ? [`${realpathSync("/etc/ssl")}/cert.pem`] : [])]
+    expect(at("file-read-data", system)).toEqual(all(system, "allow"))
+    expect(at("file-write-data", system)).toEqual(all(system, "deny"))
+    // The shells open these by themselves. Another terminal is where the user types
+    const devices = ["/dev/null", "/dev/stderr", "/dev/fd/2", "/dev/fd/63", "/dev/ptmx"]
+    expect(at("file-write-data", devices)).toEqual(all(devices, "allow"))
+    expect(says("file-write-data", "/dev/ttys003")).toBe("deny")
+    expect(says("pseudo-tty", "")).toBe("allow")
+    const cache = "/private/var/folders/q5/x0000gn/T/xcrun_db"
+    expect([says("file-read-data", cache), says("file-write-data", cache)]).toEqual(["allow", "deny"])
+    // As with bubblewrap: `git init` makes them, and from the next command on they are closed
+    const inFresh = decides(seatbeltProfile([{ ...grant, path: fresh }]))
+    expect([says("file-write-data", join(root, ".git/config")), inFresh("file-write-data", join(fresh, ".git/config")), inFresh("file-write-data", join(fresh, ".alfa/mcp.json"))]).toEqual(["deny", "allow", "deny"])
+  } finally { done() }
+})
+
+test("★ zsh keeps the text of a here-document in the sandbox's own folder", () => {
+  const { dir, root, done } = repository(), access = new AccessManager(root, async () => "reject")
+  try {
+    expect(shellFor({ cwd: root, root, harmless: false }, access).shell.env["TMPPREFIX"]).toBe(join(access.scratch(), "zsh"))
+  } finally { access.dispose(); done(); rmSync(dir, { recursive: true, force: true }) }
+})
+
 /** With one sign it doesn't know macOS refuses the whole profile. Then the tests that need a working one would only skip themselves */
 test.skipIf(process.platform !== "darwin")("★ macOS takes the profile", () => {
   expect(sandboxBlocked(tmpdir())).toBeUndefined()
+})
+
+/** For each of these macOS or a program answered "Operation not permitted" where Linux sees nothing at all */
+describe.skipIf(sandboxBackend(tmpdir()) !== "seatbelt")("inside Seatbelt", () => {
+  const before = process.env["HOME"]
+  let dir = "", root = "", home = "", access: AccessManager
+  beforeAll(() => {
+    ({ dir, root } = repository())
+    access = new AccessManager(root, async () => "reject")
+    access.sandboxEnabled = true
+    process.env["HOME"] = home = join(dir, "home")
+    mkdirSync(home)
+    writeFileSync(join(home, ".gitconfig"), "[include]\n\tpath = ~/work.inc\n[core]\n\texcludesfile = ~/ignored\n"); writeFileSync(join(home, "work.inc"), "[user]\n\tname = included\n"); writeFileSync(join(home, "ignored"), "x\n")
+  })
+  afterAll(() => { process.env["HOME"] = before; access.dispose(); rmSync(dir, { recursive: true, force: true }) })
+  const run = (command: string, file?: string) => {
+    const shell = sandboxShell(file ? resolveShell({ platform: "darwin", env: { SHELL: file } }) : resolveShell(), access)
+    const { status, stdout, stderr } = spawnSync(shell.file, shell.argsFor(command), { cwd: root, env: { PATH: process.env["PATH"]!, HOME: home, ...shell.env }, encoding: "utf8", timeout: 60_000 })
+    return { status, stdout, stderr }
+  }
+  const fine = { status: 0, stderr: "" }
+
+  test("★ here-documents, in both shells", () => {
+    for (const shell of ["/bin/zsh", "/bin/bash"]) expect([shell, run("cat <<EOF\none\nEOF\ncat <<< two", shell)]).toEqual([shell, { ...fine, stdout: "one\ntwo\n" }])
+  })
+
+  test("★ the git of the system, with a ~/.gitconfig that includes another file", () => {
+    expect(run("/usr/bin/git config user.name")).toMatchObject({ status: 0, stdout: "included\n" })
+    expect(run("mkdir new && cd new && /usr/bin/git init -q && touch x y && /usr/bin/git status --short")).toMatchObject({ status: 0, stdout: "?? y\n" })
+    // What isn't one of git's own files stays closed
+    writeFileSync(join(home, "other"), "x")
+    expect(run(`cat '${join(home, "other")}'`).status).not.toBe(0)
+  })
+
+  test("★ the system's certificates, and an environment for Python, which brings its own", () => {
+    expect(run("head -c 1 /etc/ssl/cert.pem | wc -c")).toMatchObject({ status: 0, stdout: expect.stringMatching(/^\s*1\n$/) })
+    expect(run("python3 -m venv .venv && ls .venv/bin/python3")).toMatchObject({ status: 0, stdout: ".venv/bin/python3\n" })
+  }, 60_000)
+
+  test("★ /dev/stderr, a pipe as a file, and a terminal of its own", () => {
+    expect(run("echo one > /dev/stderr")).toEqual({ status: 0, stdout: "", stderr: "one\n" })
+    expect(run("echo two | tee >(cat >&2) > /dev/null; sleep 0.2", "/bin/bash")).toEqual({ status: 0, stdout: "", stderr: "two\n" })
+    expect(run("python3 -c 'import pty; print(pty.spawn([\"/bin/echo\", \"three\"]))' < /dev/null")).toMatchObject({ status: 0, stdout: expect.stringContaining("three") })
+  })
+
+  test("a temporary folder with room behind it for the name of a socket", () => {
+    expect(access.scratch().length).toBeLessThan(60)
+  })
 })
 
 test.skipIf(sandboxBackend(tmpdir()) !== "bubblewrap")("inside bubblewrap the system tools work and nothing can be left behind for later", () => {
