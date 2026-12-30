@@ -11,6 +11,7 @@
  */
 import { existsSync } from "node:fs"
 import { resolve } from "node:path"
+import { isNetworkPath } from "../fs/guard.ts"
 import type { ShellCommand, Word } from "../tool/bash/parse.ts"
 import { isPlain, plainCommand } from "../tool/bash/scan.ts"
 import { ofCommand } from "./auto/floors.ts"
@@ -77,7 +78,7 @@ const isGrave = (words: readonly Word[]): boolean => {
 const namesGuarded = ({ command, dir }: CommandView, root: string): boolean =>
   // `--env-file=.env` names one as well
   command.words.flatMap((word) => [...places(word, dir), ...(word.text.startsWith("-") && word.text.includes("=") ? [resolve(dir, word.text.slice(word.text.indexOf("=") + 1))] : [])])
-    .some((path) => existsSync(path) && isGuarded(path, root))
+    .some((path) => !isNetworkPath(path) && existsSync(path) && isGuarded(path, root))
 
 /**
  * The rules that an always for these commands of a line stores, every one of them. undefined =

@@ -152,6 +152,7 @@ function broken(name: string, permission: string, specifier: string, root: strin
   }
   if ((permission === "grep" || permission === "glob") && specifier.includes("/")) return `for files and folders write "Read(${specifier})", which searches keep to as well`
   if (isFile) {
+    if (WINDOWS && specifier.startsWith("\\\\")) return "a rule can't name a folder of another computer. Give it a drive letter in Windows and name that"
     if (specifier.startsWith("!")) return `"!" has no meaning here. An exception is a rule of its own, and "deny" is stronger than "allow"`
     if (/\{[^{}]*,[^{}]*\}/.test(specifier)) return "braces stand for themselves. Write one rule for each of the names in them"
     if (/^\$\{?\w/.test(specifier)) return `variables are not filled in. The home folder is "~/": "${name}(~/.ssh/**)"`
@@ -160,7 +161,7 @@ function broken(name: string, permission: string, specifier: string, root: strin
     const user = /^~[a-z_][\w-]*(?=\/)/.exec(specifier)?.[0]
     if (user && !(root !== undefined && existsSync(join(root, user)))) return `the home folder of somebody else is not filled in. Write "${name}(/${join(dirname(homedir()), specifier.slice(1))})"`
     const first = /^\/([^/*?[]+)/.exec(specifier)?.[1]
-    if (first && root !== undefined && existsSync(`/${first}`) && !existsSync(join(root, first))) return `"/" is the project folder, which has no ${first}. Write "${name}(/${specifier})" for the ${first} of this computer, or "${name}(.${specifier})" for one in the project`
+    if (first && !(WINDOWS && DRIVE.test(specifier)) && root !== undefined && existsSync(`/${first}`) && !existsSync(join(root, first))) return `"/" is the project folder, which has no ${first}. Write "${name}(/${specifier})" for the ${first} of this computer, or "${name}(.${specifier})" for one in the project`
   }
   if (permission === "webfetch") {
     const domain = /^domain:\s*(.*)$/s.exec(specifier)?.[1], host = (domain ?? specifier).replace(/^\w+:\/\//, "").replace(/[/:].*$/s, "")
@@ -368,33 +369,40 @@ function plainName(name: string): string {
 
 export type PathPattern = (path: string) => boolean
 
-const FOLDED = process.platform === "darwin" || process.platform === "win32"
+const WINDOWS = process.platform === "win32", FOLDED = process.platform === "darwin" || WINDOWS
 
 /**
  * .gitignore patterns: `*` stays in one folder, `**` doesn't, a pattern without a slash counts
  * at any depth, and whatever matches a folder matches everything in it; `x/**` is about the
  * folder x as well. `//` starts at the root of the disk, `~/` at home; everything else at the
- * workspace.
+ * workspace. On Windows `//c/x`, `C:/x` and `C:\x` are on that drive, and `//**` is on any.
  */
 export function pathPattern(specifier: string, root: string): PathPattern {
   const { starts, rest } = parted(specifier, root)
-  const expressions = starts.map((start) => new RegExp(`^${escape(start)}${rest === "" ? "" : `/${globSource(rest, start)}`}(?:/.*)?$`, FOLDED ? "is" : "s"))
+  const expressions = starts.map((start) => new RegExp(`^${start === "" && WINDOWS ? "[a-z]:" : escape(start)}${rest === "" ? "" : `/${globSource(rest, start)}`}(?:/.*)?$`, FOLDED ? "is" : "s"))
   // ★ Elsewhere a backslash is a letter
-  return (path) => expressions.some((each) => each.test(process.platform === "win32" ? path.replaceAll("\\", "/") : path))
+  return (path) => expressions.some((each) => each.test(WINDOWS ? path.replaceAll("\\", "/") : path))
 }
 
 /** The folder that a pattern begins with, under both its names if it has two: /tmp is a link on macOS, a home folder can be one */
 function parted(specifier: string, root: string): { starts: string[]; rest: string } {
   let base = root, pattern = specifier.replaceAll("\\\\", "/")
-  if (pattern.startsWith("//")) { base = "/"; pattern = pattern.slice(2) }
+  if (WINDOWS) pattern = pattern.replace(/\\(?![[\]])/g, "/")
+  const drive = WINDOWS ? DRIVE.exec(pattern) : null
+  if (drive) { base = `${(drive[1] ?? drive[2])!}:\\`; pattern = pattern.slice(drive[0].length) }
+  else if (pattern.startsWith("//")) { base = "/"; pattern = pattern.slice(2) }
   else if (pattern === "~" || pattern.startsWith("~/")) { base = homedir(); pattern = pattern.slice(2) }
   else if (/^\.?(?:\/|$)/.test(pattern)) pattern = pattern.replace(/^\.?\/*/, "")
   else if (!pattern.replace(/\/+$/, "").includes("/")) pattern = `**/${pattern}`
   pattern = pattern.replace(/(?:\/\*\*)?\/*$/, "")
   const at = pattern.search(/[*?[\\]/)
   const literal = at < 0 ? pattern : pattern.slice(0, pattern.lastIndexOf("/", at) + 1), rest = pattern.slice(literal.length)
-  return { starts: [...new Set([join(base, literal), canonicalPath(join(base, literal))].map((each) => each.replace(/\/+$/, "")))], rest }
+  if (WINDOWS && base === "/" && literal === "") return { starts: [""], rest }
+  return { starts: [...new Set([join(base, literal), canonicalPath(join(base, literal))].map((each) => each.replace(WINDOWS ? /[\\/]+$/ : /\/+$/, "")))], rest }
 }
+
+/** `C:/x`, also with slashes in front, and `//c/x` */
+const DRIVE = /^\/*([a-z]):(?:\/|$)|^\/\/([a-z])(?:\/|$)/i
 
 const escape = (text: string): string => text.replaceAll("\\", "/").replaceAll(/[.+^${}()|[\]*?]/g, "\\$&")
 

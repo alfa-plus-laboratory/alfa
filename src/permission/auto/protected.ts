@@ -16,7 +16,7 @@
  * one matters too, while for these files only writes do.
  */
 import { isAbsolute, relative } from "node:path"
-import { canonicalPath } from "../../fs/guard.ts"
+import { canonicalPath, plainPath } from "../../fs/guard.ts"
 import { isSecretPath } from "./secrets.ts"
 
 const DIRECTORIES = [
@@ -49,7 +49,7 @@ export function isProtectedPath(path: string, root: string): boolean {
   // ★ Compared case-folded: macOS and Windows file systems are case-insensitive, and an
   //   edit to `.ALFA/mcp.json` in a folder that doesn't exist yet creates the very
   //   directory the next session loads as `.alfa`
-  const parts = inside.split(/[\\/]/).filter((part) => part.length > 0 && part !== ".").map((part) => part.toLowerCase())
+  const parts = plainPath(inside).split(/[\\/]/).filter((part) => part.length > 0 && part !== ".").map((part) => part.toLowerCase())
   if (FILES.has(parts.at(-1) ?? "")) return true
   if (parts.some((part) => DIRECTORIES.includes(part))) return true
   return parts.some((part, index) => PAIRS.some(([first, second]) => part === first && parts[index + 1] === second))

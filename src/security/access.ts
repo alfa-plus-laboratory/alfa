@@ -30,7 +30,7 @@ import { configDir, dataDir } from "../util/xdg.ts"
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, renameSync, statSync } from "node:fs"
 import { dirname, resolve, join } from "node:path"
 import { atPrompt } from "../env/reader.ts"
-import { canonicalPath, within } from "../fs/guard.ts"
+import { canonicalPath, isNetworkPath, within } from "../fs/guard.ts"
 import { ensureDirSync } from "../fs/dir.ts"
 import { PermissionDeniedError } from "../tool/types.ts"
 import type { PromptFn } from "../permission/gate.ts"
@@ -158,7 +158,7 @@ export class AccessManager {
     if (ruled === "allow") return path
     if (this.inScope(path, mode)) return path
     const epoch = this.epoch
-    const directory = existsSync(path) && statSync(path).isDirectory()
+    const directory = !isNetworkPath(path) && existsSync(path) && statSync(path).isDirectory()
     const decision = await this.prompt({
       permission: `path.${mode}`, patterns: [path], alwaysPatterns: [path], forbidAlways: false, signal,
       reasons: [directory

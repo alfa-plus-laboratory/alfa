@@ -20,7 +20,7 @@
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, relative, resolve, sep } from "node:path"
-import { canonicalPath, within } from "../../fs/guard.ts"
+import { canonicalPath, plainPath, within } from "../../fs/guard.ts"
 import { configDir, dataDir } from "../../util/xdg.ts"
 import { DEFAULTS } from "../rules.ts"
 import { compile } from "../wildcard.ts"
@@ -28,7 +28,9 @@ import { compile } from "../wildcard.ts"
 export const ACCOUNT_SECRETS = new RegExp([
   /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.azure|\.password-store|\.config\/gcloud|\.local\/share\/keyrings|Library\/Keychains)(?:\/|$)/,
   /(?:^|\/)(?:\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.pgpass|\.my\.cnf|\.vault-token|\.config\/gh\/hosts\.yml|\.docker\/config\.json|\.kube\/config|\.codex\/auth\.json)$/,
-  /(?:^|\/)\.[a-z_]*_history$/,
+  // Where Windows has them
+  /(?:^|\/)(?:_netrc|AppData\/Roaming\/(?:GitHub CLI\/hosts\.yml|gcloud(?:\/.*)?))$/,
+  /(?:^|\/)(?:\.[a-z_]*_history|ConsoleHost_history\.txt)$/,
   // A program's environment holds the keys it was started with
   /^\/proc\/[^/]+\/(?:task\/[^/]+\/)?(?:environ|mem|fd|root|cwd)(?:\/|$)/,
   /^\/etc\/(?:g?shadow-?|sudoers(?:\.d)?(?:\/.*)?)$/,
@@ -55,8 +57,8 @@ function askedByName(path: string): boolean {
 }
 
 /** For files that are certainly no symlinks, when there are many of them */
-export function hasSecretName(path: string): boolean {
-  const folded = path.toLowerCase()
+export function hasSecretName(name: string): boolean {
+  const path = plainPath(name), folded = path.toLowerCase()
   return ACCOUNT_SECRETS.test(path) || (ANY_NAME.test(folded) && (askedByName(path) || (folded !== path && askedByName(folded))))
 }
 
@@ -73,7 +75,7 @@ export function isSecretPath(path: string, base: string, real?: string): boolean
   //   ~/.ssh/id_ed25519 is only caught on the resolved side. And both cases: on macOS
   //   and Windows `.ENV` opens `.env`, while the patterns are written in lower case. On
   //   a case-sensitive system the folded check only errs toward review
-  const isSecret = (each: string) => ownFile(each) || (hasSecretName(each) && (ACCOUNT_SECRETS.test(each) || hasSecretName(belowBase(each, base))))
+  const isSecret = (each: string) => ownFile(each) || (hasSecretName(each) && (ACCOUNT_SECRETS.test(plainPath(each)) || hasSecretName(belowBase(each, base))))
   return isSecret(absolute) || (place !== absolute && isSecret(place))
 }
 
@@ -83,7 +85,7 @@ export function isSecretPath(path: string, base: string, real?: string): boolean
  */
 function belowBase(path: string, base: string): string {
   const home = [resolve(base), canonicalPath(base)].find((each) => within(path, each))
-  return home === undefined || /(?:^|\/)\.?(?:secrets?|credentials?)(?:\/|$)/i.test(home) ? path : path.slice(home.length)
+  return home === undefined || /(?:^|\/)\.?(?:secrets?|credentials?)(?:\/|$)/i.test(plainPath(home)) ? path : path.slice(home.length)
 }
 
 /**

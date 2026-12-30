@@ -53,6 +53,7 @@ import { fileURLToPath } from "node:url"
 import { installed } from "../env/installed.ts"
 import { plainEnv } from "../env/whitelist.ts"
 import { imageType as sniff } from "../fs/binary.ts"
+import { isNetworkPath } from "../fs/guard.ts"
 
 export { sniff }
 
@@ -158,6 +159,9 @@ export async function collectImages(text: string, options: CollectOptions): Prom
   for (const raw of imageReferences(text, platform)) {
     const path = resolvePath(raw, options.cwd, home)
     if (!path || seen.has(path)) continue
+    // `//cdn.example.com/a.png` in a pasted page is another computer's folder for Windows. As
+    // Explorer writes one, with backslashes, it is meant
+    if (isNetworkPath(path) && !raw.startsWith("\\\\")) continue
     seen.add(path)
     try {
       if (!statSync(path).isFile()) continue

@@ -24,8 +24,10 @@ import { canonicalPath, within } from "../fs/guard.ts"
 import { findWorkspaceRoot } from "../fs/workspace.ts"
 import { isProtectedPath } from "./auto/protected.ts"
 import { hasSecretName, isSecretPath } from "./auto/secrets.ts"
-import { expand, filesBelow, follow, isDevice, isFolder, leavesOut, MANY, ofTheSystem, THIRD_PARTY, type Below } from "./files.ts"
+import { expand, filesBelow, follow, isDevice, isFolder, leavesOut, MANY, ofGitBash, ofTheSystem, THIRD_PARTY, type Below } from "./files.ts"
 import { FIND_WITH_VALUE, FIND_WORDS, GIT_LOOKING, LOOKING, PINS_VERSION, printsPatch, readOptions, VERSION_OF, type Known, type ReadOptions } from "./options.ts"
+
+const WINDOWS = process.platform === "win32"
 
 /** `edits` = nothing but looking, and making, copying or moving files in the workspace */
 export type Harmless = "looks" | "edits"
@@ -64,9 +66,9 @@ export type MayRead = (path: string, real?: string, below?: boolean) => boolean
 /** Thrown wherever the answer is no. ★ Any other error means the same, see judge() */
 class NotQuiet extends Error {
   /** @param about Says something to the user too, and about what */
-  constructor(why: string, readonly about?: "files" | "repository") { super(why) }
+  constructor(why: string, readonly about?: "files" | "place") { super(why) }
 }
-function no(why: string, about?: "files" | "repository"): never { throw new NotQuiet(why, about) }
+function no(why: string, about?: "files" | "place"): never { throw new NotQuiet(why, about) }
 
 export const holdsSecret = (path: string): string => `${path} may hold a secret`
 export const isTrusted = (path: string): string => `${path} is a file that other programs run or trust`
@@ -102,7 +104,7 @@ export function judge(line: string, workdir: string, root: string, mayRead: MayR
   // A line has one environment. Next to a command that needs the user's git lacks the settings that keep it from starting something
   if (!quiet()) for (const [at, dir] of reader.gits) {
     const why = reader.repo.starts(dir)
-    if (why) judged.commands[at] = { ...because(new NotQuiet(why, "repository")), outside: [] }
+    if (why) judged.commands[at] = { ...because(new NotQuiet(why, "place")), outside: [] }
   }
   return { ...judged, ...(quiet() ? { line: judged.commands.some((each) => each.harmless === "edits") ? "edits" : "looks" } : {}), secrets: [...reader.secrets] }
 }
@@ -239,6 +241,7 @@ class Judge {
     if (first.glob || first.uses) no("which program it runs shows only when it runs")
     if (!BUILT_IN.has(name)) this.installed(name)
     if (this.moved && args.some((word) => word.uses.includes("PWD"))) no("it uses $PWD after cd")
+    if (WINDOWS && args.some((word) => /(?:^|=)[\\/]{2}[^\\/\s]/.test(word.text))) no("it names another computer, and Windows would sign in to that", "place")
     if (args.some((word) => word.uses.includes("?")) && name !== "echo" && name !== "printf") no("it uses $? in something else than echo")
     const texts = args.map((word) => word.text)
     const known = Object.hasOwn(LOOKING, name) ? LOOKING[name]! : undefined
@@ -285,8 +288,8 @@ class Judge {
 
   /** A folder in the workspace, there already, and without a link on the way: for `..` behind one, shell and programs go to different places */
   private folder(path: string): string {
-    const dir = resolve(this.dir, path)
-    if (!statSync(dir).isDirectory() || canonicalPath(dir) !== resolve(canonicalPath(this.dir), path) || !within(canonicalPath(dir), this.home)) no(`${path} is not a folder of the workspace`)
+    const to = WINDOWS ? ofGitBash(path) : path, dir = resolve(this.dir, to)
+    if (!statSync(dir).isDirectory() || canonicalPath(dir) !== resolve(canonicalPath(this.dir), to) || !within(canonicalPath(dir), this.home)) no(`${path} is not a folder of the workspace`)
     return dir
   }
 
@@ -344,7 +347,11 @@ class Judge {
 
   /** Where the files of a word are */
   private names(word: Word): string[] {
-    return word.text === "-" ? [] : this.found(word).map((each) => follow(this.dir, each.text))
+    return word.text === "-" ? [] : this.found(word).map((each) => this.place(each.text))
+  }
+
+  private place(path: string): string {
+    return WINDOWS && ofGitBash(path).startsWith("/") ? no("alfa can't tell where Git Bash has this path") : follow(this.dir, path)
   }
 
   private show(word: Word): void {
@@ -441,12 +448,12 @@ class Judge {
       this.allowed(follow(inCommit === undefined || inCommit.startsWith("./") ? dir : findWorkspaceRoot(dir), inCommit ?? text))
     }
     const obstacle = within(canonicalPath(dir), this.home) ? this.repo.obstacle(dir) : "it looks at a folder outside the workspace"
-    if (obstacle) no(obstacle, "repository")
+    if (obstacle) no(obstacle, "place")
     const texts = words.map((word) => word.text), prints = printsPatch(sub, texts.filter((_, at) => !read.operands.includes(at)))
     if (prints && this.changed.length > 0) no(CHANGED_BEFORE, "files")
     // ★ `git show` and `git log -p` name no file, and show every one that the commits have. `cat .env` asks, so this does
     const files = this.mayRead ? this.repo.patch(dir, sub, texts, read.operands, prints) : []
-    if (typeof files === "string") no(files, "repository")
+    if (typeof files === "string") no(files, "place")
     for (const file of files) this.allowed(file, file)
     this.gits.set(at, dir)
   }
@@ -456,7 +463,7 @@ class Judge {
   private edit(name: string, args: Word[]): Harmless {
     if (args.some((word) => word.uses)) no(`${name} gets a name that shows only when it runs`)
     const known: Known = { operands: "names", ...(name === "mkdir" ? { flags: "pv", long: "parents" } : name === "touch" ? {} : { flags: name === "cp" ? "aprRfvn" : "fvn" }) }
-    const read = this.options(name, known, args), paths = read.operands.map((at) => follow(this.dir, args[at]!.text))
+    const read = this.options(name, known, args), paths = read.operands.map((at) => this.place(args[at]!.text))
     if (name === "mkdir" || name === "touch") {
       if (paths.length === 0) no(`${name} gets no name`)
       for (const path of paths) this.writes(path)

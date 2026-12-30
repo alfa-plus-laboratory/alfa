@@ -53,8 +53,28 @@ function realpathSafe(path: string): string {
   }
 }
 
+/**
+ * For comparing with names. On Windows with forward slashes, and without what may stand behind a
+ * name there and still opens the same file: `.env.`, `.npmrc::$DATA`
+ */
+export const plainPath: (path: string) => string = process.platform !== "win32" ? (path) => path
+  : (path) => path.replaceAll("\\", "/").replace(/([^/:]{2,}):[^/]*/g, "$1").replace(/([^/. ])[. ]+(?=\/|$)/g, "$1")
+
 /** As many as Linux follows before it gives up */
 const MAX_LINKS = 40
+
+/**
+ * On Windows: is it on another computer? ⚠ Only looking at such a path signs the user in to the
+ * computer that it names, so nobody may touch it before the user has said yes to it.
+ */
+export function isNetworkPath(path: string): boolean {
+  if (process.platform !== "win32" || !/^[\\/]{2}/.test(path)) return false
+  const share = (each: string) => parse(resolve(each)).root.toLowerCase()
+  // A project may lie on one itself, and alfa runs in it
+  if (ownShare === undefined) try { ownShare = share(realpathSync(process.cwd())) } catch { ownShare = "" }
+  return share(path) !== ownShare
+}
+let ownShare: string | undefined
 
 /**
  * Where a path really leads, whether something is there yet or not.
@@ -63,12 +83,20 @@ const MAX_LINKS = 40
  *   one, and then the link's own place was taken for the real one: `notes -> ../.zshenv`, which
  *   git clones as it is, passed every check as a file of the workspace. So where realpath
  *   gives up, the links are followed one by one.
+ *
+ * ★ And of what is there the disk says the name. macOS and Windows open a folder under several:
+ *   in another case or Unicode form, `GIT~1` for `.git`, a drive letter that stands for a folder.
+ *   A new file in it was outside the workspace, or no file of `.git`, by the name that was typed.
  */
 export function canonicalPath(path: string): string {
+  if (isNetworkPath(path)) return resolve(path)
   try {
     return realpathSync(path)
   } catch {
-    return followed(resolve(path))
+    const end = followed(resolve(path))
+    for (let top = dirname(end); ; top = dirname(top)) {
+      try { return join(realpathSync(top), end.slice(top.length)) } catch { if (top === dirname(top)) return end }
+    }
   }
 }
 
@@ -99,7 +127,7 @@ function followed(path: string): string {
  */
 function withoutSlash(target: string, opts: { cwd: string; root: string }): string | undefined {
   const inside = target.replace(/^\/+/, "")
-  if (inside === target || inside === "" || within(resolve(target), resolve(opts.root)) || existsSync(target)) return undefined
+  if (inside === target || inside === "" || within(resolve(target), resolve(opts.root)) || isNetworkPath(target) || existsSync(target)) return undefined
   return existsSync(resolve(opts.cwd, inside)) ? inside : undefined
 }
 

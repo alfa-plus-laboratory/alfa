@@ -4,8 +4,9 @@
  * that throws because of a strange name.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
-import { canonicalPath, within } from "../fs/guard.ts"
+import { tmpdir } from "node:os"
+import { basename, dirname, join, relative, resolve } from "node:path"
+import { canonicalPath, isNetworkPath, within } from "../fs/guard.ts"
 import type { ReadOptions } from "./options.ts"
 
 /** More names than this are nothing to decide about one by one */
@@ -15,19 +16,34 @@ export const MANY = 2_000
 const SYSTEM = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/etc", "/proc", "/sys", "/dev/null", "/dev/stdin", "/System", "/Library", "/private/etc", "/nix/store"]
 export const ofTheSystem = (path: string): boolean => SYSTEM.some((dir) => within(path, dir))
 
-/** `link/..` is the parent of what the link points to */
-export function follow(base: string, path: string): string {
+const WINDOWS = process.platform === "win32"
+
+/**
+ * A path as Git Bash understands it: `/c/x`, which `pwd` prints there, is `C:/x`, and `/tmp` the
+ * folder for temporary files. ⚠ Any other that begins with a slash lies wherever Git was installed.
+ */
+export function ofGitBash(path: string): string {
+  return path.replace(/^\/tmp(?=\/|$)/, () => tmpdir()).replace(/^(?:(?:\/cygdrive)?\/([a-z])|([a-z]):)(?=[\\/]|$)/i, (_, slash: string | undefined, colon: string) => `${(slash ?? colon).toUpperCase()}:`).replace(/^[A-Z]:$/, "$&/")
+}
+
+/** A word of a shell line as a path. `link/..` is the parent of what the link points to */
+export function follow(base: string, word: string): string {
+  const path = WINDOWS ? ofGitBash(word) : word
   if (!path.split("/").includes("..")) return resolve(base, path)
-  let at = isAbsolute(path) ? "/" : base
-  for (const part of path.split("/")) {
+  const front = frontOf(path)
+  let at = front === "" ? base : front
+  for (const part of path.slice(front.length).split("/")) {
     if (part === "" || part === ".") continue
     at = part === ".." ? dirname(canonicalPath(at)) : join(at, part)
   }
   return at
 }
 
+/** What makes it an absolute path: `/`, on Windows `C:/` */
+const frontOf = (path: string): string => (WINDOWS ? /^(?:[a-z]:)?[\\/]/i : /^\//).exec(path)?.[0] ?? ""
+
 export function isFolder(path: string): boolean {
-  try { return statSync(path).isDirectory() } catch { return false }
+  try { return !isNetworkPath(path) && statSync(path).isDirectory() } catch { return false }
 }
 
 /** A device, a pipe or a socket: whoever reads it may wait for ever, take something away from it, or be connected */
@@ -63,8 +79,10 @@ const NO_TEXT = "\ufffd"
 
 /** The names the shell puts in place of a pattern. undefined = too many, or some that are no text */
 export function expand(pattern: string, dir: string, limit = MANY): string[] | undefined {
-  let found = [isAbsolute(pattern) ? "/" : ""], wild = false
-  for (const part of pattern.split("/").filter(Boolean)) {
+  if (isNetworkPath(pattern)) return undefined
+  const front = frontOf(pattern)
+  let found = [front], wild = false
+  for (const part of pattern.slice(front.length).split("/").filter(Boolean)) {
     if (!/[*?[]/.test(part)) {
       found = found.map((front) => `${front}${part}/`)
       // `packages/*/package.json` with a README.md in packages

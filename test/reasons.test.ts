@@ -35,7 +35,7 @@ test("everything the reader of a command finds is said in the user's language", 
       expect(reasons.length, command).toBeGreaterThan(0)
       for (const reason of reasons) expect(plainReason(reason), command).toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/)
     }
-    for (const reason of ["alfa doesn't know the setting core.x in the repository's config, and git may start a program for it", "next to another command git runs with your settings, and in this repository it may start a program then: submodules", "git takes too long to say which files it would show. With a count such as -5 it is quicker", "a command in front of it may change which files it shows", "box is on this machine or this private network", "unreadable answer (intent missing or out of range)", "plain http — anything on the path between here and there can rewrite the response"]) {
+    for (const reason of ["alfa doesn't know the setting core.x in the repository's config, and git may start a program for it", "next to another command git runs with your settings, and in this repository it may start a program then: submodules", "git takes too long to say which files it would show. With a count such as -5 it is quicker", "a command in front of it may change which files it shows", "it names another computer, and Windows would sign in to that", "box is on this machine or this private network", "unreadable answer (intent missing or out of range)", "plain http — anything on the path between here and there can rewrite the response"]) {
       expect(plainReason(reason)).toMatch(/[\u4e00-\u9fff]/)
     }
   }
