@@ -11,7 +11,7 @@ import { basename, dirname, join, resolve } from "node:path"
 import { authorizePath, canonicalPath, within } from "../fs/guard.ts"
 import { escapePattern, grep, skippedFolders, toRegExp, type GrepResult } from "../fs/ripgrep.ts"
 import { hasSecretName } from "../permission/auto/secrets.ts"
-import { workspacePattern } from "../permission/pattern.ts"
+import { fromWorkspace, workspacePattern } from "../permission/pattern.ts"
 import { resultTokens } from "./fit.ts"
 import { limitsOf } from "./present.ts"
 import type { ToolContext, ToolDef } from "./types.ts"
@@ -51,7 +51,7 @@ export const GrepTool: ToolDef<Args> = {
     const pattern = (args.pattern ?? "").replace(/^[\r\n]+|[\r\n]+$/g, "")
     if (!pattern) throw new Error("pattern is required")
     refuseLineBreaks(pattern)
-    const named = resolve(ctx.cwd, args.path ?? ""), target = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
+    const named = fromWorkspace(resolve(ctx.cwd, args.path ?? ""), ctx.root), target = args.path ? await authorizePath(args.path, ctx, "read") : ctx.cwd
     await ctx.ask({ permission: "grep", patterns: [pattern], metadata: { path: target } })
 
     const stat = statSync(target, { throwIfNoEntry: false })

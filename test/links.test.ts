@@ -10,6 +10,7 @@ import { assertInsideWorkspace, canonicalPath } from "../src/fs/guard.ts"
 import { noteRead } from "../src/fs/freshness.ts"
 import { PermissionGate, type PromptRequest } from "../src/permission/gate.ts"
 import { runsFreely, type PermissionMode } from "../src/permission/mode.ts"
+import { filePatterns } from "../src/permission/pattern.ts"
 import { describeOperation } from "../src/permission/auto/evidence.ts"
 import type { PermissionRules } from "../src/permission/user-rules.ts"
 import { MEMORY_DIR } from "../src/prompt/memory.ts"
@@ -85,6 +86,22 @@ test("★ a link counts under its own name too, for the user's rules and as a fi
     expect((await tries("acceptEdits", {}, "edit", ".env")).stored).toEqual(["config/*", ".env"])
     expect((await tries("bypass", { deny: ["Read(.env)"] }, "read", ".env")).said).toContain('read on ".env" is set to deny')
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test("★ a file of the workspace is one however the way to the workspace is named", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "alfa-links-"))), root = join(dir, "code/repo"), other = join(dir, "short/repo")
+  try {
+    mkdirSync(join(root, "src"), { recursive: true }); mkdirSync(join(root, "away"))
+    writeFileSync(join(root, "src/a.ts"), "KEY\n"); symlinkSync("code", join(dir, "short")); symlinkSync("src", join(root, "linked"))
+    const patterns = (target: string) => filePatterns(canonicalPath(target), target, { cwd: root, root })
+    expect(patterns(join(other, "src/a.ts"))).toEqual(["src/a.ts"])
+    expect(patterns(join(other, "src/new.ts"))).toEqual(["src/new.ts"])
+    // A link inside keeps its own name, and what is outside stays there
+    expect(patterns(join(other, "linked/a.ts"))).toEqual(["src/a.ts", "linked/a.ts"])
+    expect(patterns(join(dir, "short/x.ts"))).toEqual([join(dir, "code/x.ts"), join(dir, "short/x.ts")])
+    const ctx = createToolContext({ cwd: root, root, sessionID: "s", access: new AccessManager(root, async () => "reject"), ask: async () => {}, onProgress() {}, onMetadata() {} }, { messageID: "m", callID: "c", abortSignal: new AbortController().signal })
+    expect((await GrepTool.execute({ pattern: "KEY", path: join(other, "src") }, ctx)).output).toStartWith("src/a.ts:")
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 let server: StubServer, bench: HostBench, calls: Array<{ name: string; args: object }>
