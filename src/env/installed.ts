@@ -18,7 +18,7 @@ export function installed(name: string, root: string, path = process.env["PATH"]
     if (!isAbsolute(dir) || !outside(dir)) continue
     // Passed, because Bun.which otherwise reads the PATH this program was started with
     const file = Bun.which(name, { PATH: dir })
-    if (file && outside(file)) return file
+    if (file && outside(file) && !isPlaceholder(file)) return file
   }
   return undefined
 }
@@ -40,7 +40,13 @@ export function startable(command: string, root: string, path?: string): string 
   return /\.(?:cmd|bat)$/i.test(file) ? file.slice(0, -4).replaceAll("/", "\\") : file
 }
 
-/** On a Mac without the developer tools /usr/bin/python3 only opens a window that offers to install them */
+/** On a Mac without the developer tools git, python3, make and the compilers in /usr/bin only open a window that offers to install them */
 export function isPlaceholder(file: string): boolean {
-  return process.platform === "darwin" && file.startsWith("/usr/bin/python") && !existsSync("/Library/Developer/CommandLineTools/usr/bin/python3") && !existsSync("/Applications/Xcode.app")
+  return process.platform === "darwin" && /^\/usr\/bin\/(?:git|python3?|pip3|make|gmake|cc|c\+\+|gcc|g\+\+|clang|clang\+\+|swift|swiftc|ld|svn)$/.test(file) && developerFolder() === undefined
+}
+
+/** Where those programs of /usr/bin lead: as `xcode-select -p` says it. undefined = there are none */
+export function developerFolder(): string | undefined {
+  return [process.env["DEVELOPER_DIR"], "/var/db/xcode_select_link", "/Applications/Xcode.app/Contents/Developer", "/Library/Developer/CommandLineTools"]
+    .filter((path): path is string => !!path && existsSync(path)).map(canonicalPath)[0]
 }
