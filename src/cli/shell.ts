@@ -245,7 +245,8 @@ export class Shell {
       this.paint()
       return
     }
-    if (key.ctrl && key.name === "v" && this.deps.pasteImage) {
+    // Windows Terminal keeps Ctrl-V for its own paste, which is text
+    if ((key.ctrl || key.meta) && key.name === "v" && this.deps.pasteImage) {
       this.note = t.clipboardReading
       this.paint()
       // Inserted as a paste, at wherever the cursor is when the image is ready: the same

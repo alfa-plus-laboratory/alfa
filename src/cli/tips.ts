@@ -40,6 +40,7 @@ export interface TipSignals {
   staleSessions: number
 }
 
+const WINDOWS = process.platform === "win32"
 const FIRST = (): string => t.placeholder
 
 const POOL: (() => string)[] = [
@@ -51,8 +52,9 @@ const POOL: (() => string)[] = [
   () => uiText("/setting — model, theme, permissions", "/setting 管理模型、主题与权限", "/setting でモデル・テーマ・権限"),
   () => uiText("Shift-Tab cycles the permission mode", "Shift-Tab 切换权限模式", "Shift-Tab で権限モード切替"),
   () => uiText("Enter while it works adds to the task", "运行中按 Enter，消息会交给当前任务", "実行中の Enter で指示を差し込めます"),
-  () => uiText("Ctrl-J or Alt-Enter adds a new line", "Ctrl-J 或 Alt-Enter 换行", "Ctrl-J か Alt-Enter で改行"),
-  () => uiText("Ctrl-V pastes a clipboard image", "Ctrl-V 粘贴剪贴板里的图片", "Ctrl-V でクリップボード画像を貼付"),
+  // Windows Terminal takes Alt-Enter and Ctrl-V for itself
+  () => WINDOWS ? uiText("Ctrl-J adds a new line", "Ctrl-J 换行", "Ctrl-J で改行") : uiText("Ctrl-J or Alt-Enter adds a new line", "Ctrl-J 或 Alt-Enter 换行", "Ctrl-J か Alt-Enter で改行"),
+  () => { const key = WINDOWS ? "Alt-V" : "Ctrl-V"; return uiText(`${key} pastes a clipboard image`, `${key} 粘贴剪贴板里的图片`, `${key} でクリップボード画像を貼付`) },
   () => uiText("/agentflow runs subagents in parallel", "/agentflow 让多个子代理并行工作", "/agentflow でサブエージェント並列化"),
   () => uiText("/agents lists subagents, working or finished", "/agents 查看子代理的进度和结果", "/agents で作業中・終了済みを確認"),
   () => uiText("/jobs lists background processes", "/jobs 查看后台进程", "/jobs でバックグラウンド処理を確認"),

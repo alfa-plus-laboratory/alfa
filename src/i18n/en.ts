@@ -606,7 +606,7 @@ export const en = {
     ["ctrl-j", "newline"],
     ["up / down", "earlier messages"],
     ["@", "add a file or an image"],
-    ["ctrl-v", "paste an image"],
+    ["ctrl-v / alt-v", "paste an image"],
     ["ctrl-c", "clear the input; twice to exit"],
   ] as Array<[string, string]>,
 }

@@ -64,7 +64,7 @@ Interactive keys:
   enter                 send; while it works, it sees the message at its next step
   ctrl-j / alt-enter    newline
   ctrl-l                redraw the screen
-  ctrl-v                paste an image from the clipboard (also: @image.png)
+  ctrl-v / alt-v        paste an image from the clipboard (also: @image.png)
   esc                   interrupt the current turn
   /detail               show a tool call in full
   shift-tab             next permission mode
