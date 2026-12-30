@@ -95,6 +95,16 @@ describe("Windows", () => {
     expect(shell.posix).toBe(true)
   })
 
+  test("★ Git in another place is found by the git.exe on PATH, and a bash behind the WSL launcher too", () => {
+    for (const git of ["D:\\Git\\cmd\\git.exe", "D:\\Git\\mingw64\\bin\\git.exe"]) {
+      expect(win({ files: ["D:\\Git\\bin\\bash.exe"], path: { git, bash: "C:\\Windows\\System32\\bash.exe", powershell: "powershell.exe" } }).file).toBe("D:\\Git\\bin\\bash.exe")
+    }
+    const apps = "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps", env = { ...WINDOWS_ENV, Path: `C:\\Windows\\System32;${apps};E:\\msys64\\usr\\bin\\` }
+    const files = ["C:\\Windows\\System32\\bash.exe", `${apps}\\bash.exe`], path = { bash: files[0]!, powershell: "powershell.exe" }
+    expect(win({ env, files: [...files, "E:\\msys64\\usr\\bin\\bash.exe"], path }).file).toBe("E:\\msys64\\usr\\bin\\bash.exe")
+    expect(win({ env, files, path }).label).toBe("powershell")
+  })
+
   test("with no POSIX shell, falls back: pwsh → powershell → cmd", () => {
     expect(win({ path: { pwsh: "pwsh.exe", powershell: "powershell.exe", cmd: "cmd.exe" } }).label).toBe("pwsh")
     expect(win({ path: { powershell: "powershell.exe", cmd: "cmd.exe" } }).label).toBe("powershell")
