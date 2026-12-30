@@ -14,8 +14,9 @@
  * standard input, with an empty environment, and never by one that lies in the workspace.
  */
 import { spawn } from "node:child_process"
+import { existsSync } from "node:fs"
 import { basename, extname } from "node:path"
-import { installed, isPlaceholder } from "../env/installed.ts"
+import { installed } from "../env/installed.ts"
 
 export interface SyntaxProblem {
   /** 1-based */
@@ -111,7 +112,7 @@ function scriptProblem(text: string, loader: "ts" | "tsx" | "jsx"): SyntaxProble
 async function pythonProblem(text: string, root: string): Promise<SyntaxProblem | undefined> {
   // -I -S: no code of the folder, the user or an installed package runs before ours
   const script = "import ast,sys\ntry:\n ast.parse(sys.stdin.buffer.read())\nexcept SyntaxError as e:\n print(e.lineno or 1, *sys.version_info[:2], e.msg)"
-  const out = await parse(["python3", "python"], ["-I", "-S", "-c", script], text, root)
+  const out = await parse(installed("python3", root) ?? installed("python", root), ["-I", "-S", "-c", script], text)
   const hit = /^(\d+) (\d+) (\d+) (.+)/.exec(out?.stdout ?? "")
   if (!hit) return undefined
   const line = Number(hit[1]), version = `Python ${hit[2]}.${hit[3]}`, at = text.split("\n")[line - 1] ?? ""
@@ -125,14 +126,22 @@ async function pythonProblem(text: string, root: string): Promise<SyntaxProblem 
 async function shellProblem(text: string, root: string): Promise<SyntaxProblem | undefined> {
   if (/^#!/.test(text) && !/^#!.*\b(?:ba|da)?sh\b/.test(text)) return undefined
   // extglob, because -n reads `shopt -s extglob` without doing it, and then fails at `!(…)`
-  const out = await parse(["bash"], ["--noprofile", "--norc", "-O", "extglob", "-n"], text, root)
+  const bash = [installed("bash", root), ...NEWER].find((file) => file !== undefined && file !== "/bin/bash" && existsSync(file)) ?? "/bin/bash"
+  const out = await parse(bash, ["--noprofile", "--norc", "-O", "extglob", "-n"], text)
   if (!out || out.code === 0) return undefined
   const hit = /line (\d+): (.+)/.exec(out.stderr)
-  return hit ? { line: Number(hit[1]), message: hit[2]! } : undefined
+  if (!hit) return undefined
+  // The script may be for a server. What the old one complains about can be lines away from what it doesn't know
+  if (NEWER_BASH.test(text) && (await parse(bash, ["--noprofile", "--norc", "-c", "echo $BASH_VERSINFO"], ""))?.stdout.trim() === "3") return undefined
+  return { line: Number(hit[1]), message: hit[2]! }
 }
 
-async function parse(programs: string[], args: string[], text: string, root: string): Promise<{ code: number | null; stdout: string; stderr: string } | undefined> {
-  const file = programs.map((name) => installed(name, root)).find((found) => found && !isPlaceholder(found))
+/** The bash of macOS is from 2007. Whoever has a newer one has it from Homebrew, and not always first in PATH */
+const NEWER = ["/opt/homebrew/bin/bash", "/usr/local/bin/bash"]
+/** What bash 3.2 takes for a mistake: `|&`, `&>>`, `;&`, `;;&`, `[[ -v x ]]`, `coproc`, `{fd}>` and a `case` inside `$(…)` */
+const NEWER_BASH = /\|&|&>>|;&|\[\[[^\n]*\s-v\s|\bcoproc\b|\{\w+\}[<>]|\$\([^)]*\bcase\b/
+
+async function parse(file: string | undefined, args: string[], text: string): Promise<{ code: number | null; stdout: string; stderr: string } | undefined> {
   if (!file || process.platform === "win32") return undefined
   return new Promise((resolve) => {
     const child = spawn(file, args, { cwd: "/", env: { PATH: "/usr/bin:/bin" }, stdio: ["pipe", "pipe", "pipe"] })

@@ -69,6 +69,28 @@ describe("syntaxProblem", () => {
     expect(await line("tool", "#!/bin/bash\nif true; then\n  echo a\n")).toBe(4)
   })
 
+  test.skipIf(process.platform === "win32")("★ what the old bash of macOS doesn't know is no error", async () => {
+    const space = workspace("syntax"), path = process.env["PATH"], bin = workspace("bin")
+    try {
+      // What bash 3.2 answers, whatever is installed here
+      const bash = (version: number) => chmodSync(bin.write("bash", `#!/bin/sh\nfor each; do [ "$each" = -c ] && { echo ${version}; exit; }; done\ncat >/dev/null\necho "bash: line 2: syntax error near unexpected token" >&2\nexit 2\n`), 0o755)
+      process.env["PATH"] = `${bin.root}:${path}`
+      const problem = (text: string) => syntaxProblem(join(space.root, "deploy.sh"), text, space.root)
+      for (const text of ["make |& tee log", "make &>> log", "case $1 in\n a) echo a ;;&\n b) echo b ;&\nesac", "[[ -v HOME ]] && ls", "coproc NAME { cat; }", "exec {fd}>out", "x=$(case $1 in\n a) echo a;;\nesac)"]) {
+        bash(3)
+        expect([text, await problem(`${text}\n`)]).toEqual([text, undefined])
+        bash(5)
+        expect([text, (await problem(`${text}\n`))?.line]).toEqual([text, 2])
+      }
+      bash(3)
+      expect((await problem("if true; then\n  ls\n"))?.line).toBe(2)
+    } finally {
+      process.env["PATH"] = path
+      space.dispose()
+      bin.dispose()
+    }
+  })
+
   // A repository can bring its own `python3`, and an edit must not start it
   test("★ no parser from the workspace, and nothing of the file runs", async () => {
     const space = workspace("syntax"), path = process.env["PATH"]
