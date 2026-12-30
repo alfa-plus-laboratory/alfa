@@ -95,6 +95,11 @@ describe("what isn't text", () => {
   test("a file that isn't there: similar names, or how to look for it", async () => {
     space.write("src/server.ts", "")
     expect(await failure(read("src/servers.js"))).toBe(`File not found: src/servers.js\nSimilar names here:\n${join(space.root, "src/server.ts")}`)
+    // Nobody can type the blank in front of PM, nor see that a name is decomposed
+    for (const name of ["Shot at 10.15\u202fPM.txt", "ガイド.md".normalize("NFD")]) space.write(`desk/${name}`, "")
+    expect(await failure(read("desk/Shot at 10.15 PM.txt"))).toContain(`Similar names here:\n${join(space.root, "desk")}/Shot at 10.15\u202fPM.txt`)
+    // macOS finds this one by either form
+    if (process.platform !== "darwin") expect(await failure(read("desk/ガイド.md"))).toContain("Similar names here:")
     // Nobody is asked about a place outside the project where nothing is
     const access = { authorize: async () => { throw new Error("asked") } }
     expect(await failure(read("/src/server.ts", {}, { access }))).toBe("There is no /src/server.ts, but the project folder has src/server.ts. Send the call again with src/server.ts, without the slash in front.")

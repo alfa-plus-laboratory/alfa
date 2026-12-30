@@ -91,9 +91,12 @@ const QUOTED = new RegExp(`(@?)(['"])([^'"\\n]+?\\.${EXT})\\2`, "gi")
  * first image extension followed by something that can't continue an ASCII path — so
  * `@a.png看一下` and `@a.png, then` both stop at `.png`, while `a.png.bak` is no match.
  * A trailing `.` counts as the end of a sentence only when nothing follows it.
+ *
+ * ★ macOS writes U+202F, a narrow blank, in front of the PM of a screenshot's name. For a
+ *   regular expression that is white space, and the picture was left out without a word.
  */
 const BARE = new RegExp(
-  `(^|[\\s(\\[{<（【「『“‘])(@?)((?:\\\\.|[^\\s\\\\'"])+?\\.${EXT})(?=$|[^A-Za-z0-9_.\\-/\\\\]|\\.(?:$|\\s))`,
+  `(^|[\\s(\\[{<（【「『“‘])(@?)((?:\\\\.|\\u202f|[^\\s\\\\'"])+?\\.${EXT})(?=$|[^A-Za-z0-9_.\\-/\\\\]|\\.(?:$|\\s))`,
   "gi",
 )
 

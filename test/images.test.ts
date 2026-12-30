@@ -58,6 +58,10 @@ describe("which paths in a line count", () => {
     expect(imageReferences("'/Users/me/Screen Shot.png' and @\"my shot.jpeg\"")).toEqual(["/Users/me/Screen Shot.png", "my shot.jpeg"])
   })
 
+  test("★ a screenshot of macOS has a narrow no-break space in front of its PM", () => {
+    expect(imageReferences("/Users/me/Desktop/Screenshot\\ 2026-01-02\\ at\\ 10.15.30\u202fPM.png what is this")).toEqual(["/Users/me/Desktop/Screenshot 2026-01-02 at 10.15.30\u202fPM.png"])
+  })
+
   /**
    * ★ Chinese doesn't put a space after the path, and English puts a period after it —
    *   both must end the path at the extension, or the most natural way to write the

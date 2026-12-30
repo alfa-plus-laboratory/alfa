@@ -248,12 +248,14 @@ function statOrUndefined(path: string) {
  */
 export function missingFile(label: string, path: string): string {
   const dir = dirname(path), base = basename(path)
-  const stem = base.toLowerCase().replace(/\.[^.]+$/, "")
+  // A screenshot of macOS has U+202F in front of its PM, which nobody can type, and names there may be decomposed
+  const plain = (name: string) => name.normalize("NFC").replace(/\s/g, " ").toLowerCase()
+  const stem = plain(base).replace(/\.[^.]+$/, "")
   let similar: string[] = []
   try {
     similar = readdirSync(dir)
       .filter((item) => {
-        const lower = item.toLowerCase(), other = lower.replace(/\.[^.]+$/, "")
+        const lower = plain(item), other = lower.replace(/\.[^.]+$/, "")
         return other.length > 1 && stem.length > 1 && (lower.includes(stem) || stem.includes(other))
       })
       .slice(0, 3)
