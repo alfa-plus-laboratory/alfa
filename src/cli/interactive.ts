@@ -7,7 +7,7 @@ import { TurnQueue } from "../host/queue.ts"
 import { trustConcernNote } from "../host/trust.ts"
 import { t, uiText } from "../i18n/index.ts"
 import { aggregateCacheDiagnostics } from "../llm/cache/index.ts"
-import { bwrapBlocked, sandboxBackend } from "../security/sandbox.ts"
+import { sandboxBlocked, sandboxBackend } from "../security/sandbox.ts"
 import { killAll as killAllJobs } from "../tool/bash/jobs.ts"
 import { describeError } from "../util/redact.ts"
 import { dataDir } from "../util/xdg.ts"
@@ -70,7 +70,7 @@ export async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<
   }
   deps.settleContext()
   banner(deps)
-  const sandboxNotice = sandboxStartupMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(deps.access.root), blocked: bwrapBlocked(deps.access.root) })
+  const sandboxNotice = sandboxStartupMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(deps.access.root), blocked: sandboxBlocked(deps.access.root) })
   if (sandboxNotice) deps.reply(sandboxNotice)
   noticeUpdate(deps)
   // "Take a look first" isn't finished — either just chosen on the opening card, or cut
@@ -356,7 +356,7 @@ export async function boxed(deps: InteractiveDeps, keyboard: Keyboard): Promise<
  */
 export async function piped(deps: InteractiveDeps): Promise<number> {
   banner(deps)
-  const sandboxNotice = sandboxStartupMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(deps.access.root), blocked: bwrapBlocked(deps.access.root) })
+  const sandboxNotice = sandboxStartupMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(deps.access.root), blocked: sandboxBlocked(deps.access.root) })
   if (sandboxNotice) deps.reply(sandboxNotice)
   noticeUpdate(deps)
   // ★ On this path the trust re-check is **not** re-run automatically. This is the

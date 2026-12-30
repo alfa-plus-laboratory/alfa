@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { spawnSync } from "node:child_process"
 import { AccessManager } from "../src/security/access.ts"
-import { sandboxShell, sandboxBackend, effectiveGrants, bubblewrapMounts, bwrapBlocked, protectedMounts, seatbeltProfile } from "../src/security/sandbox.ts"
+import { sandboxShell, sandboxBackend, effectiveGrants, bubblewrapMounts, sandboxBlocked, protectedMounts, seatbeltProfile } from "../src/security/sandbox.ts"
 import { resolveShell } from "../src/env/shell.ts"
 test.skipIf(sandboxBackend(tmpdir()) === "unavailable")("the kernel blocks a script going out of bounds; granted, access works; revoked, new processes are denied again", () => {
   const dir = mkdtempSync(join(tmpdir(), "alfa-sandbox-")), root = join(dir, "repo"), other = join(dir, "other")
@@ -96,7 +96,7 @@ test("explicitly disabled returns the host shell; re-enabling reapplies file iso
  *   kernel tests above "pass" because nothing could run at all. Runs only where that is
  *   the situation (CI's Ubuntu runner before it lifts the restriction).
  */
-test.skipIf(!(process.platform === "linux" && Bun.which("bwrap") && bwrapBlocked(tmpdir())))("an installed but blocked bubblewrap is unavailable, and the error says why", () => {
+test.skipIf(!(process.platform === "linux" && Bun.which("bwrap") && sandboxBlocked(tmpdir())))("an installed but blocked bubblewrap is unavailable, and the error says why", () => {
   expect(sandboxBackend(tmpdir())).toBe("unavailable")
   const dir = mkdtempSync(join(tmpdir(), "alfa-sandbox-blocked-"))
   const access = new AccessManager(dir, async () => "reject")
@@ -169,6 +169,11 @@ test("secrets are covered after everything else, templates stay readable, depend
     const list = mounts(bubblewrapMounts([grant]))
     expect(list.findIndex(([kind]) => kind === "hidden")).toBeGreaterThan(list.findLastIndex(([kind]) => kind !== "hidden" && kind !== "--tmpfs"))
   } finally { done() }
+})
+
+/** With one sign it doesn't know macOS refuses the whole profile. Then the tests that need a working one would only skip themselves */
+test.skipIf(process.platform !== "darwin")("★ macOS takes the profile", () => {
+  expect(sandboxBlocked(tmpdir())).toBeUndefined()
 })
 
 test.skipIf(sandboxBackend(tmpdir()) !== "bubblewrap")("inside bubblewrap the system tools work and nothing can be left behind for later", () => {

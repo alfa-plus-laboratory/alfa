@@ -3,7 +3,7 @@
  * the path ledger, and the child process inherits it.
  * When enabled and no backend is available, execution is refused — no automatic
  * downgrade; only an explicit user opt-out returns to the host shell (auto keeps the
- * setting). A backend is available only if it actually runs here; see bwrapBlocked.
+ * setting). A backend is available only if it actually runs here; see sandboxBlocked.
  * MCP and trusted extensions are host code and fall outside this promise.
  * Linux mounts the runtime libraries and authorized directories onto an empty root; macOS
  * uses Seatbelt to deny file reads and writes by default. macOS ICU timezone data is
@@ -54,13 +54,15 @@ const BWRAP_BASE = ["--die-with-parent", "--new-session", "--unshare-user", "--c
 
 /** @param root The workspace: a bwrap in there is not the system's */
 export function sandboxBackend(root: string): "seatbelt" | "bubblewrap" | "unavailable" {
-  if (process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) return "seatbelt"
-  if (process.platform === "linux" && installed("bwrap", root) && bwrapBlocked(root) === undefined) return "bubblewrap"
+  if (process.platform === "darwin" && existsSync(SANDBOX_EXEC) && sandboxBlocked(root) === undefined) return "seatbelt"
+  if (process.platform === "linux" && installed("bwrap", root) && sandboxBlocked(root) === undefined) return "bubblewrap"
   return "unavailable"
 }
 
+const SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+
 /**
- * Why an installed bubblewrap can't run here, or undefined when it can (or isn't installed).
+ * Why the sandbox of this system can't run here, or undefined when it can (or isn't installed).
  *
  * ★ Installed is not the same as usable. Ubuntu 23.10 and later let AppArmor refuse
  *   unprivileged user namespaces, and bwrap then dies with "setting up uid map:
@@ -68,27 +70,29 @@ export function sandboxBackend(root: string): "seatbelt" | "bubblewrap" | "unava
  *   the sandbox as on, then failed every shell command with that message. It also made
  *   the sandbox tests look like they passed: "reading outside is refused" held only
  *   because nothing could run at all. So one real run, with the same flags as every
- *   command, decides; the answer is cached for the process.
+ *   command, decides; the answer is cached for the process. The same on macOS: it refuses a
+ *   sandbox inside another one, and a profile with one sign it doesn't know.
  */
-export function bwrapBlocked(root: string): string | undefined {
-  if (process.platform !== "linux") return undefined
-  const bwrap = installed("bwrap", root)
-  if (!bwrap) return undefined
-  if (probed?.path === bwrap) return probed.blocked
+export function sandboxBlocked(root: string): string | undefined {
+  const mac = process.platform === "darwin", program = mac ? SANDBOX_EXEC : process.platform === "linux" ? installed("bwrap", root) : undefined
+  if (!program || !existsSync(program)) return undefined
+  if (probed?.path === program) return probed.blocked
   let blocked: string | undefined
   try {
-    const run = Bun.spawnSync([bwrap, "--ro-bind", "/", "/", ...BWRAP_BASE, "--", "true"], { env: plainEnv(), stdout: "ignore", stderr: "pipe", timeout: 5_000 })
-    if (run.exitCode !== 0) blocked = run.stderr.toString().trim() || `bwrap exited with ${run.exitCode ?? "a signal"}`
+    const args = mac ? ["-p", seatbeltProfile([{ path: root, mode: "write", directory: true, persistent: false }]), "/usr/bin/true"] : ["--ro-bind", "/", "/", ...BWRAP_BASE, "--", "true"]
+    const run = Bun.spawnSync([program, ...args], { env: plainEnv(), stdout: "ignore", stderr: "pipe", timeout: 5_000 })
+    if (run.exitCode !== 0) blocked = run.stderr.toString().trim() || `${mac ? "sandbox-exec" : "bwrap"} exited with ${run.exitCode ?? "a signal"}`
   } catch (error) {
     blocked = (error as Error).message
   }
-  probed = { path: bwrap, blocked }
+  probed = { path: program, blocked }
   return blocked
 }
 let probed: { path: string; blocked: string | undefined } | undefined
 
-/** What to do about a blocked bwrap, for the error the model reads (English on purpose) */
-function blockedAdvice(detail: string): string {
+/** What to do about a blocked sandbox, for the error the model reads (English on purpose) */
+export function blockedAdvice(detail: string): string {
+  if (detail.startsWith("sandbox-exec")) return `macOS refuses it (${detail}). If alfa was started by a program that is in a sandbox itself, start it from a terminal.`
   return /uid map|user namespace|Operation not permitted|Permission denied/i.test(detail)
     ? `bubblewrap is installed but cannot create a user namespace here (${detail}). On Ubuntu 23.10 and later, AppArmor restricts unprivileged user namespaces; bwrap needs an AppArmor profile that allows \`userns\`. The alfa-sandbox skill has the steps.`
     : `bubblewrap is installed but failed to start (${detail}).`
@@ -163,7 +167,7 @@ export function sandboxShell(shell: Shell, access: AccessManager, extra: Grant[]
       return { ...shell, env, file: installed("bwrap", access.root)!, argsFor: command => [...args, "--", shell.file, ...shell.argsFor(command)] }
     }
     default: {
-      const blocked = bwrapBlocked(access.root)
+      const blocked = sandboxBlocked(access.root)
       throw new Error(blocked
         ? `OS sandbox unavailable: ${blockedAdvice(blocked)} Shell execution is blocked until that is fixed or the user turns the sandbox off in Settings. File tools remain available.`
         : "OS sandbox unavailable. Shell execution is blocked. On Linux install bubblewrap through your OS package manager; on Windows use WSL. File tools remain available.")

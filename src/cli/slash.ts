@@ -9,7 +9,7 @@ import { resolve } from "node:path"
 import { skillTurn } from "../host/skill-command.ts"
 import type { HostSession, TurnInput } from "../host/types.ts"
 import { uiText } from "../i18n/index.ts"
-import { bwrapBlocked, sandboxBackend, sandboxStatus } from "../security/sandbox.ts"
+import { sandboxBlocked, sandboxBackend, sandboxStatus } from "../security/sandbox.ts"
 import type { ToolPart } from "../session/schema.ts"
 import { killAll as killAllJobs } from "../tool/bash/jobs.ts"
 import { describeError } from "../util/redact.ts"
@@ -255,7 +255,7 @@ export async function slashCommand(
     const value = text.slice(8).trim()
     if (value && value !== "on" && value !== "off") { deps.reply(uiText("Usage: /sandbox on|off", "用法：/sandbox on|off", "使用方法：/sandbox on|off")); return true }
     if (value) await deps.setSandbox(value === "on")
-    deps.reply(sandboxMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(deps.access.root), blocked: bwrapBlocked(deps.access.root) }))
+    deps.reply(sandboxMessage({ preference: deps.access.sandboxEnabled, active: deps.access.sandboxActive, backend: sandboxBackend(deps.access.root), blocked: sandboxBlocked(deps.access.root) }))
     return true
   }
   if (text === "/setting" || text === "/settings" || text === "/config") {

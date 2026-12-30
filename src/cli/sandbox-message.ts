@@ -15,12 +15,17 @@ export interface SandboxState {
   /** Whether shell isolation applies to the next command */
   active: boolean
   backend: "seatbelt" | "bubblewrap" | "unavailable"
-  /** bubblewrap is installed but can't run here (security/sandbox.ts bwrapBlocked) */
+  /** It is there but can't run here (security/sandbox.ts sandboxBlocked) */
   blocked?: string
 }
 
 /** Installed but refused by the kernel/AppArmor: a different fix from "install one" */
 function blockedText(detail: string): string {
+  if (detail.startsWith("sandbox-exec")) return uiText(
+    `macOS refuses it (${detail}). If another program that is in a sandbox itself started alfa, start it from a terminal, or /sandbox off.`,
+    `macOS 拒绝了它（${detail}）。如果 alfa 是由另一个本身处于沙盒中的程序启动的，请从终端启动，或执行 /sandbox off。`,
+    `macOS が拒否しました（${detail}）。サンドボックス内の別のプログラムから alfa を起動した場合は、ターミナルから起動するか、/sandbox off を実行してください。`,
+  )
   return uiText(
     `bubblewrap is installed but can't create a user namespace here (${detail}). On Ubuntu 23.10 and later AppArmor restricts this: give bwrap an AppArmor profile that allows userns (ask alfa how), or /sandbox off.`,
     `已安装 bubblewrap，但本机不允许它创建 user namespace（${detail}）。Ubuntu 23.10 及以后的 AppArmor 会限制这一点：给 bwrap 加一个允许 userns 的 AppArmor 配置（可以直接问 alfa 怎么做），或执行 /sandbox off。`,
