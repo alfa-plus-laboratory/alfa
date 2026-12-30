@@ -184,6 +184,9 @@ test.skipIf(process.platform === "win32")("★ Seatbelt closes names like server
       expect(at(operation, secret)).toEqual(all(secret, "deny"))
       expect(at(operation, ["src/a.ts", ".env.example", ...brought])).toEqual(all(["src/a.ts", ".env.example", ...brought], "allow"))
     }
+    // What the commands put into their own temporary folder is theirs: pip unpacks its certificates to it
+    const own = join(root, "..", "own"), inOwn = decides(seatbeltProfile([grant, { ...grant, path: own }], [], root, own))
+    expect(["file-read-data", "file-write-data"].flatMap((operation) => [inOwn(operation, join(own, "tmp1cacert.pem")), inOwn(operation, join(root, "server.pem"))])).toEqual(["allow", "deny", "allow", "deny"])
     // The folder has to be there for the profile to name it; /usr is on every system, and Homebrew keeps its certificates below it on Intel
     const system = ["/usr/local/etc/openssl@3/cert.pem", ...(existsSync("/etc/ssl") ? [`${realpathSync("/etc/ssl")}/cert.pem`] : [])]
     expect(at("file-read-data", system)).toEqual(all(system, "allow"))
@@ -247,7 +250,8 @@ describe.skipIf(sandboxBackend(tmpdir()) !== "seatbelt")("inside Seatbelt", () =
 
   test("★ the system's certificates, and an environment for Python, which brings its own", () => {
     expect(run("head -c 1 /etc/ssl/cert.pem | wc -c")).toMatchObject({ status: 0, stdout: expect.stringMatching(/^\s*1\n$/) })
-    expect(run("python3 -m venv .venv && ls .venv/bin/python3")).toMatchObject({ status: 0, stdout: ".venv/bin/python3\n" })
+    // venv keeps to itself why pip failed, so pip is asked again
+    expect(run("python3 -m venv .venv || .venv/bin/python3 -m ensurepip --default-pip; ls .venv/bin/python3 .venv/bin/pip")).toMatchObject({ status: 0, stdout: expect.stringMatching(/^\.venv\/bin\/pip\n\.venv\/bin\/python3\n$/) })
   }, 60_000)
 
   // /usr/bin/cc only leads to Xcode, or to the command line tools

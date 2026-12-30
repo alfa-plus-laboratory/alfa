@@ -116,8 +116,9 @@ export function sandboxStatus(access: AccessManager): ReturnType<typeof sandboxB
 /**
  * @param opened What the user granted, as opposed to what every command gets
  * @param root The workspace
+ * @param scratch The temporary folder of the commands
  */
-export function seatbeltProfile(grants: Grant[], opened: Grant[] = [], root = grants[0]?.path ?? "/"): string {
+export function seatbeltProfile(grants: Grant[], opened: Grant[] = [], root = grants[0]?.path ?? "/", scratch?: string): string {
   const clause = (path: string, directory: boolean) => `(${directory ? "subpath" : "literal"} ${JSON.stringify(canonicalPath(path))})`
   const reads = [...readable(), ...xcode(), ...gitsOwnFiles(root).filter((path) => existsSync(path) && !isSecretPath(path, "/"))].map((path) => clause(path, statSync(path).isDirectory()))
   const writes: string[] = []
@@ -132,8 +133,10 @@ export function seatbeltProfile(grants: Grant[], opened: Grant[] = [], root = gr
   const template = `(regex #"(^|/)[.]env([.]|_|-)(example|sample|template|dist|defaults?)$")`
   // ★ Names are closed only where the user's files are, as on Linux. For the whole disk this took the
   // certificates of the system away, and with them every https connection, and kept \`venv\` from
-  // writing the ones that pip brings along
-  const inGrants = `(require-any ${grants.map((g) => clause(g.path, g.directory)).join(" ")})`
+  // writing the ones that pip brings along. Nor in the temporary folder: what is there the commands
+  // made themselves, pip unpacks its certificates to it
+  const users = grants.filter((g) => g.path !== scratch)
+  const inGrants = `(require-any ${users.map((g) => clause(g.path, g.directory)).join(" ")})`
   const secrets = `(require-any (regex #"(^|/)([.]ssh|[.]gnupg|[.]aws|[.]kube|[.]docker)(/|$)") (regex #"(^|/)([.]env(([.]|~|_|-)[^/]*)?|[.]netrc|[.]npmrc|[.]pypirc|[^/]*[.](pem|key|p12|pfx))$"))`
   const published = grants.some((g) => /\/(?:node_modules|site-packages|\.git)\//.test(`${g.path}/`)) ? "" : ` (require-not (regex #"/(node_modules|site-packages|[.]git)/"))`
   // The shells open /dev/stderr and what \`>(…)\` makes by themselves. A terminal only if it was made
@@ -147,7 +150,7 @@ export function seatbeltProfile(grants: Grant[], opened: Grant[] = [], root = gr
 (allow file-write* ${writes.join(" ")} (literal "/dev/null") (literal "/dev/tty") (literal "/dev/zero") (literal "/dev/stdout") (literal "/dev/stderr") (subpath "/dev/fd"))
 (allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (require-all (regex #"^/dev/ttys[0-9]+") (extension "com.apple.sandbox.pty")))
 ${later.length > 0 ? `(deny file-write* ${later.join(" ")})\n` : ""}${reopened.length > 0 ? `(allow file-write* ${reopened.join(" ")})\n` : ""}(deny file-read-data file-write* ${privatePaths.join(" ")})
-${grants.length > 0 ? `(deny file-read-data file-write* (require-all ${inGrants} ${secrets}${published}))\n(allow file-read-data (require-all ${template} ${inGrants}))\n` : ""}${writes.length > 0 ? `(allow file-write* (require-all ${template} (require-any ${writes.join(" ")})))\n` : ""}`
+${users.length > 0 ? `(deny file-read-data file-write* (require-all ${inGrants} ${secrets}${published}))\n(allow file-read-data (require-all ${template} ${inGrants}))\n` : ""}${writes.length > 0 ? `(allow file-write* (require-all ${template} (require-any ${writes.join(" ")})))\n` : ""}`
 }
 
 /**
@@ -190,7 +193,7 @@ export function sandboxShell(shell: Shell, access: AccessManager, extra: Grant[]
   const grants = effectiveGrants([{ path: access.root, mode: "write", directory: true, persistent: false }, ...access.list(), ...extra, { path: scratch, mode: "write", directory: true, persistent: false } ])
   switch (sandboxBackend(access.root)) {
     case "seatbelt": {
-      const profile = seatbeltProfile(grants, access.list(), access.root)
+      const profile = seatbeltProfile(grants, access.list(), access.root, canonicalPath(scratch))
       // With bubblewrap the home folder is an empty one that can be written. Here it is closed, and go and npm give up without their caches
       const caches = Object.fromEntries(Object.entries(CACHES).flatMap(([name, folder]) => (process.env[name] === undefined ? [[name, join(scratch, folder)]] : [])))
       return { ...shell, env: { ...caches, ...env }, file: SANDBOX_EXEC, argsFor: command => ["-p", profile, shell.file, ...shell.argsFor(command)] }
