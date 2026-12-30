@@ -3,7 +3,7 @@
  * and the few others that don't need a POSIX system; see .github/workflows/binaries.yml.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { runCheck } from "../src/agent/check.ts"
@@ -25,7 +25,7 @@ import { createToolContext } from "../src/tool/context.ts"
 describe.skipIf(process.platform !== "win32")("on Windows", () => {
   let dir = "", root = ""
   beforeAll(() => {
-    dir = realpathSync(mkdtempSync(join(tmpdir(), "alfa-win-"))); root = join(dir, "Project")
+    dir = canonicalPath(mkdtempSync(join(tmpdir(), "alfa-win-"))); root = join(dir, "Project")
     for (const path of [".env", ".npmrc", "src/a.ts", "config/secrets.py", ".git/hooks/pre-push"]) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), "x\n") }
   })
   afterAll(() => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) } catch { /* a program that was stopped may still hold it */ } })
@@ -44,6 +44,9 @@ describe.skipIf(process.platform !== "win32")("on Windows", () => {
     try {
       expect(await access.authorize(join(other, "src/new.ts"), root, "write")).toBe(join(root, "src/new.ts"))
       expect(filePatterns(join(other, "SRC/new.ts"), join(other, "SRC/new.ts"), { cwd: root, root })[0]).toBe(join("src", "new.ts"))
+      // The short name of a folder, where the disk makes such names
+      const short = join(root, "GIT~1", "hooks", "new")
+      if (existsSync(dirname(short))) expect(filePatterns(short, short, { cwd: root, root })[0]).toBe(join(".git", "hooks", "new"))
     } finally { access.dispose() }
   })
 

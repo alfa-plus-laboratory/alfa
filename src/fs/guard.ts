@@ -2,7 +2,7 @@
  * Paths are canonicalized before authorization. The old synchronous guard is kept for
  * hosts without an authorizer; test fixtures must not turn into allow-by-default.
  */
-import { existsSync, readlinkSync, realpathSync } from "node:fs"
+import { existsSync, readlinkSync, realpathSync as byLinks } from "node:fs"
 import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path"
 
 export class OutsideWorkspaceError extends Error {
@@ -38,6 +38,9 @@ export function assertInsideWorkspace(target: string, opts: { cwd: string; root:
 
   return absolute
 }
+
+/** ⚠ On Windows only the native one says the name on the disk. The other follows links and leaves `PROJECT` and `GIT~1` as they were typed */
+const realpathSync: (path: string) => string = process.platform === "win32" ? byLinks.native : byLinks
 
 export function within(path: string, root: string): boolean {
   if (path === root) return true
