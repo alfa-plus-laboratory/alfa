@@ -5,6 +5,8 @@
  *   `!*.md` and the folder `app/[id]` of a web framework all matched nothing, and a model takes
  *   "no match" as proof that the code isn't there.
  */
+import { oneForm } from "./guard.ts"
+
 export interface PathGlob {
   match(path: string): boolean
   /** Can anything below this folder match? What can't need not be looked at */
@@ -16,7 +18,7 @@ export interface PathGlob {
 /** @param anyDepth A pattern without a slash counts in every folder, as ripgrep has it */
 export function pathGlob(text: string, options: { anyDepth?: boolean } = {}): PathGlob {
   const wanted: string[] = [], unwanted: string[] = []
-  for (const part of split(text)) {
+  for (const part of split(oneForm(text))) {
     const not = part.startsWith("!"), pattern = part.slice(not ? 1 : 0).replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/$/, "/**")
     if (pattern) (not ? unwanted : wanted).push(pattern, ...(/^\.\w+$/.test(pattern) ? [`*${pattern}`] : []))
   }
@@ -26,8 +28,8 @@ export function pathGlob(text: string, options: { anyDepth?: boolean } = {}): Pa
   const globs = yes.map((pattern) => new Bun.Glob(pattern)), folders = yes.map(foldersOf)
   const plain = wanted.map((pattern) => pattern.replace(/^(?:\*\*\/)+/, ""))
   return {
-    match: (path) => globs.some((glob) => glob.match(path)) && !no.some((glob) => glob.match(path)),
-    into: (folder) => folders.some((reaches) => reaches(folder)),
+    match: (name) => { const path = oneForm(name); return globs.some((glob) => glob.match(path)) && !no.some((glob) => glob.match(path)) },
+    into: (folder) => folders.some((reaches) => reaches(oneForm(folder))),
     ...(options.anyDepth && no.length === 0 && plain.every((pattern) => !pattern.includes("/")) ? { names: plain.flatMap(readings) } : {}),
   }
 }

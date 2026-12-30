@@ -53,6 +53,9 @@ function realpathSafe(path: string): string {
   }
 }
 
+/** macOS finds a file under both Unicode forms of its name, and lists it in the one it was made with. For comparing them */
+export const oneForm: (name: string) => string = process.platform === "darwin" ? (name) => name.normalize("NFC") : (name) => name
+
 /**
  * For comparing with names. On Windows with forward slashes, and without what may stand behind a
  * name there and still opens the same file: `.env.`, `.npmrc::$DATA`

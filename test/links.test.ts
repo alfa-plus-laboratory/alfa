@@ -12,7 +12,8 @@ import { PermissionGate, type PromptRequest } from "../src/permission/gate.ts"
 import { runsFreely, type PermissionMode } from "../src/permission/mode.ts"
 import { filePatterns } from "../src/permission/pattern.ts"
 import { describeOperation } from "../src/permission/auto/evidence.ts"
-import type { PermissionRules } from "../src/permission/user-rules.ts"
+import { parseRules, UserRules, type PermissionRules } from "../src/permission/user-rules.ts"
+import { pathGlob } from "../src/fs/glob.ts"
 import { MEMORY_DIR } from "../src/prompt/memory.ts"
 import { ApplyPatchTool } from "../src/tool/apply-patch.ts"
 import { createToolContext } from "../src/tool/context.ts"
@@ -102,6 +103,20 @@ test("★ a file of the workspace is one however the way to the workspace is nam
     const ctx = createToolContext({ cwd: root, root, sessionID: "s", access: new AccessManager(root, async () => "reject"), ask: async () => {}, onProgress() {}, onMetadata() {} }, { messageID: "m", callID: "c", abortSignal: new AbortController().signal })
     expect((await GrepTool.execute({ pattern: "KEY", path: join(other, "src") }, ctx)).output).toStartWith("src/a.ts:")
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test.skipIf(process.platform !== "darwin")("★ macOS opens a folder in any case and either Unicode form, and it is the same folder for alfa", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "alfa-links-"))), [disk, typed] = [["プロジェクト", "ガイド"].map((name) => name.normalize("NFD")), ["プロジェクト", "ガイド"]] as [string[], string[]]
+  const root = join(dir, disk[0]!, "Repo"), other = join(dir, typed[0]!, "repo"), access = new AccessManager(root, async () => "reject")
+  try {
+    mkdirSync(join(root, "docs"), { recursive: true }); writeFileSync(join(root, `docs/${disk[1]}.md`), "x")
+    // Not every disk is like that
+    if (!existsSync(other)) return
+    for (const name of ["new.ts", "new/a.ts"]) expect(await access.authorize(join(other, name), root, "write")).toBe(join(canonicalPath(root), name))
+    const listed = join(root, `docs/${disk[1]}.md`)
+    for (const rule of ["Read(ガイド.md)", "Read(**/ガイド.md)", "Read(docs/ガイド*)", "Read(docs/ガイド.md)"]) expect([rule, new UserRules(parseRules({ deny: [rule] }, root), root).file(listed, "read")?.action]).toEqual([rule, "deny"])
+    expect(pathGlob("**/ガイド*.md").match(`docs/${disk[1]}.md`)).toBe(true)
+  } finally { access.dispose(); rmSync(dir, { recursive: true, force: true }) }
 })
 
 let server: StubServer, bench: HostBench, calls: Array<{ name: string; args: object }>

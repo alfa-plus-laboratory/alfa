@@ -20,7 +20,7 @@ import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { domainToASCII } from "node:url"
-import { canonicalPath, within } from "../fs/guard.ts"
+import { canonicalPath, oneForm, within } from "../fs/guard.ts"
 import type { Word } from "../tool/bash/parse.ts"
 import { baseName, plainCommand } from "../tool/bash/scan.ts"
 import type { AskInput } from "../tool/types.ts"
@@ -378,10 +378,10 @@ const WINDOWS = process.platform === "win32", FOLDED = process.platform === "dar
  * workspace. On Windows `//c/x`, `C:/x` and `C:\x` are on that drive, and `//**` is on any.
  */
 export function pathPattern(specifier: string, root: string): PathPattern {
-  const { starts, rest } = parted(specifier, root)
-  const expressions = starts.map((start) => new RegExp(`^${start === "" && WINDOWS ? "[a-z]:" : escape(start)}${rest === "" ? "" : `/${globSource(rest, start)}`}(?:/.*)?$`, FOLDED ? "is" : "s"))
+  const { starts, rest } = parted(oneForm(specifier), root)
+  const expressions = starts.map((start) => new RegExp(`^${start === "" && WINDOWS ? "[a-z]:" : escape(oneForm(start))}${rest === "" ? "" : `/${globSource(rest, start)}`}(?:/.*)?$`, FOLDED ? "is" : "s"))
   // ★ Elsewhere a backslash is a letter
-  return (path) => expressions.some((each) => each.test(WINDOWS ? path.replaceAll("\\", "/") : path))
+  return (path) => expressions.some((each) => each.test(WINDOWS ? path.replaceAll("\\", "/") : oneForm(path)))
 }
 
 /** The folder that a pattern begins with, under both its names if it has two: /tmp is a link on macOS, a home folder can be one */
