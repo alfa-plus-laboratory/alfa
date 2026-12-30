@@ -137,7 +137,7 @@ describe("setting up from a script", () => {
   function newcomer() {
     const dir = mkdtempSync(join(tmpdir(), "alfa-auth-"))
     dirs.push(dir)
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ALFA|OPENAI|ANTHROPIC)_/.test(name)))
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:(?:ALFA|OPENAI|ANTHROPIC)_|CI$)/.test(name)))
     return {
       config: () => JSON.parse(readFileSync(join(dir, "config", "alfa", "config.json"), "utf8")) as Config,
       async run(...args: string[]) {

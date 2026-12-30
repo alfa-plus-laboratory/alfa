@@ -228,7 +228,7 @@ describe("arguments of 10 KB", () => {
 
   test.skipIf(process.platform === "win32")("★ and run", async () => {
     const { output } = await run(`sh -c '${"echo aaaaaaaa; ".repeat(700)}' | tail -1; echo ${name} | wc -c`)
-    expect(output).toContain("aaaaaaaa\n10001")
+    expect(output).toMatch(/aaaaaaaa\n *10001\n/)
   })
 })
 

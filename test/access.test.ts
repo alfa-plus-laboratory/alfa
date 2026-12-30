@@ -1,6 +1,6 @@
 /** Guards real cross-directory behavior, not just the string of some rule. */
 import { test, expect } from "bun:test"
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs"
+import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AccessManager } from "../src/security/access.ts"
@@ -11,7 +11,7 @@ import { createToolContext } from "../src/tool/context.ts"
 import type { AskDecision } from "../src/tool/types.ts"
 
 function fixture(decision: AskDecision = "session") {
-  const dir = mkdtempSync(join(tmpdir(), "alfa-access-"))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "alfa-access-")))
   const root = join(dir, "a"), other = join(dir, "b")
   mkdirSync(root); mkdirSync(other)
   writeFileSync(join(other, "file.ts"), "export const value = 1\n")

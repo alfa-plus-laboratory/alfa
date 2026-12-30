@@ -68,7 +68,8 @@ export const broken = (chunks: Chunk[]): Response =>
   new Response(new ReadableStream({
     async start(controller) {
       controller.enqueue(new TextEncoder().encode(chunks.map((one) => `data: ${JSON.stringify(one)}\n\n`).join("")))
-      await Bun.sleep(20)
+      // Long enough for a busy machine to have read the first part
+      await Bun.sleep(150)
       controller.error(new Error("the test server breaks the connection"))
     },
   }), { headers: { "content-type": "text/event-stream" } })
