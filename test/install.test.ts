@@ -54,6 +54,17 @@ describe.skipIf(process.platform === "win32")("install.sh", () => {
     expect(result.file).toEqual(PROGRAM)
   })
 
+  test("★ under Rosetta a Mac says x86_64, and gets the build for Apple silicon", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "alfa-mac-"))
+    try {
+      for (const [name, text] of [["uname", 'case "$1" in -s) echo Darwin ;; *) echo x86_64 ;; esac'], ["sysctl", 'echo "$TRANSLATED"']] as const) writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 })
+      for (const [translated, arch] of [["1", "arm64"], ["0", "x64"], ["", "x64"]] as const) {
+        const { asked } = await run(() => 404, { PATH: `${bin}:${process.env["PATH"]}`, TRANSLATED: translated, ALFA_SKIP_CHECKSUM: "1" })
+        expect([translated, asked.at(-1)]).toEqual([translated, `alfa-darwin-${arch}`])
+      }
+    } finally { rmSync(bin, { recursive: true, force: true }) }
+  })
+
   test("★ a damaged file, packed or raw, is refused and nothing is installed", async () => {
     for (const bad of [`${NAME}.gz`, NAME]) {
       const result = await run((name) => (name === bad ? Buffer.from("damaged") : name.endsWith(".gz") ? 404 : undefined))

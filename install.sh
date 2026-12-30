@@ -45,7 +45,10 @@ case "$os" in
   *) die "unsupported system: $os (Windows: irm https://github.com/${REPO}/releases/latest/download/install.ps1 | iex)" ;;
 esac
 case "$arch" in
-  x86_64 | amd64) arch=x64 ;;
+  x86_64 | amd64)
+    arch=x64
+    # A terminal that runs under Rosetta says x86_64 on an Apple silicon Mac
+    if [ "$os" = darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then arch=arm64; fi ;;
   arm64 | aarch64) arch=arm64 ;;
   *) die "unsupported architecture: $arch" ;;
 esac
