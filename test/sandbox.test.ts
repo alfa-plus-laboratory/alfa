@@ -250,6 +250,11 @@ describe.skipIf(sandboxBackend(tmpdir()) !== "seatbelt")("inside Seatbelt", () =
     expect(run("python3 -m venv .venv && ls .venv/bin/python3")).toMatchObject({ status: 0, stdout: ".venv/bin/python3\n" })
   }, 60_000)
 
+  // /usr/bin/cc only leads to Xcode, or to the command line tools
+  test("★ the compiler of the system", () => {
+    expect(run("echo 'int main(void) { return 0; }' > a.c && /usr/bin/cc a.c -o a.out && ./a.out && echo ran")).toMatchObject({ status: 0, stdout: "ran\n" })
+  }, 60_000)
+
   test("★ /dev/stderr, a pipe as a file, and a terminal of its own", () => {
     expect(run("echo one > /dev/stderr")).toEqual({ status: 0, stdout: "", stderr: "one\n" })
     expect(run("echo two | tee >(cat >&2) > /dev/null; sleep 0.2", "/bin/bash")).toEqual({ status: 0, stdout: "", stderr: "two\n" })

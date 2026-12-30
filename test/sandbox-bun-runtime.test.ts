@@ -38,7 +38,8 @@ test("synthetic protected fixtures stay unreadable and unwritable", () => {
   access.sandboxEnabled = true
   try {
     const shell = sandboxShell(resolveShell(), access)
-    const result = spawnSync(shell.file, shell.argsFor(`${quote(process.execPath)} test runtime.test.ts`), {
+    // Without --no-env-file Bun opens .env itself and gives up at "Operation not permitted"
+    const result = spawnSync(shell.file, shell.argsFor(`${quote(process.execPath)} --no-env-file test runtime.test.ts`), {
       cwd: root, env: { ...buildChildEnv(process.env).env, ...shell.env }, encoding: "utf8", timeout: 10_000,
     })
     // With what it wrote: a bare exit code from a machine nobody can log in to says nothing
