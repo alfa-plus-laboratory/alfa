@@ -30,6 +30,8 @@ curl -fsSL https://github.com/alfa-plus-laboratory/alfa/releases/latest/download
 irm https://github.com/alfa-plus-laboratory/alfa/releases/latest/download/install.ps1 | iex
 ```
 
+Windows では [Git for Windows](https://gitforwindows.org) も入れてください。alfa はその bash でコマンドを実行し、ない場合は毎回確認します。[Windows でのその他の違い](docs/terminal.md#on-windows)。
+
 スクリプトは対応プラットフォームの圧縮バイナリを取得し、SHA-256 を検証してから展開します。インストール先は macOS/Linux では `~/.local/bin`、Windows では `%LOCALAPPDATA%\Programs\alfa` です。ディレクトリが `PATH` にない場合は、表示されたコマンドで追加してください。スクリプトは shell 設定や環境変数を自動変更しません。その後 `alfa` を実行してモデルを設定します。
 
 [Releases](https://github.com/alfa-plus-laboratory/alfa/releases/latest) からバイナリ（そのまま、または `.gz`）とチェックサムを手動で取得することもできます。
@@ -85,10 +87,10 @@ Chat Completions API を持つサーバーなら使えます：llama.cpp、vLLM�
 
 作業中は、入力欄の上の行に何をしているかと経過時間を表示し、その下に計画の進み具合、サブエージェント、バックグラウンドのコマンドを表示します。フッターにはコンテキストの使用量、プロンプトのうちプロバイダーのキャッシュから来た割合、使ったトークン数、出力速度を表示します。
 
-- Enter で送信。作業中に送ったメッセージは、次のステップで alfa に届きます。Ctrl-J / Alt-Enter で改行。
+- Enter で送信。作業中に送ったメッセージは、次のステップで alfa に届きます。Ctrl-J / Alt-Enter で改行(Windows Terminal では Ctrl-J)。
 - Esc で中断。Ctrl-C で消去または中断、空入力で二度押すと終了。Ctrl-D で終了。
 - Shift-Tab で権限モードを変更します。`@` でワークスペースのパスを補完し、`/help` でコマンドの一覧を表示します。
-- `@shot.png`、ファイルのドラッグ、または Ctrl-V(クリップボードのスクリーンショット)で画像を添付できます。Cmd-V はテキストしか貼り付けないため、コピーした画像には Ctrl-V を使います。貼り付けた `data:image/…` URL(Google 画像の「画像アドレスをコピー」で得られるもの)も画像として添付されます。
+- `@shot.png`、ファイルのドラッグ、または Ctrl-V(クリップボードのスクリーンショット。Windows Terminal では Alt-V)で画像を添付できます。Cmd-V はテキストしか貼り付けないため、コピーした画像には Ctrl-V を使います。貼り付けた `data:image/…` URL(Google 画像の「画像アドレスをコピー」で得られるもの)も画像として添付されます。
 - `/rewind` でファイル、会話、またはその両方を、あるメッセージの前に戻せます。git は不要です。Shell コマンドによる変更は対象外です。
 - そのほかの設定は `/settings` にあります：テーマ、ツール出力、権限、フォルダー、信頼、言語、思考と推論の深さ、圧縮。
 

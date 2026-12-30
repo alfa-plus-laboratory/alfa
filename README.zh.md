@@ -30,6 +30,8 @@ curl -fsSL https://github.com/alfa-plus-laboratory/alfa/releases/latest/download
 irm https://github.com/alfa-plus-laboratory/alfa/releases/latest/download/install.ps1 | iex
 ```
 
+在 Windows 上请同时安装 [Git for Windows](https://gitforwindows.org)：alfa 用它的 bash 运行命令，没有它时每条命令都会询问。[Windows 上的其他差异](docs/terminal.md#on-windows)。
+
 安装脚本下载对应平台的压缩包，校验 SHA-256 后再解压。macOS/Linux 默认安装到 `~/.local/bin`，Windows 默认安装到 `%LOCALAPPDATA%\Programs\alfa`。若安装目录不在 `PATH` 中，按脚本打印的命令添加；脚本不会自动修改 shell 配置或环境变量。随后运行 `alfa` 配置模型。
 
 也可以在 [Releases](https://github.com/alfa-plus-laboratory/alfa/releases/latest) 手动下载二进制（原始文件或 `.gz`）及校验文件。
@@ -85,10 +87,10 @@ alfa 支持三种协议：`anthropic`、`openai-responses`（OpenAI 的 Response
 
 工作时，输入框上方一行显示它在做什么、用了多久；下面几行是计划进度、子代理和后台命令。底栏显示上下文占用、提示词中来自厂商缓存的比例、已用 token 和输出速度。
 
-- Enter 发送；alfa 工作时，它会在下一步看到你的消息。Ctrl-J / Alt-Enter 换行。
+- Enter 发送；alfa 工作时，它会在下一步看到你的消息。Ctrl-J / Alt-Enter 换行（Windows Terminal 中用 Ctrl-J）。
 - Esc 中断。Ctrl-C 清空或中断，空输入连续两次退出；Ctrl-D 退出。
 - 输入 `/` 显示命令候选；↑↓ 选择、Tab 补全、Enter 执行。Shift-Tab 切换权限模式。
-- 用 `@shot.png`、把文件拖进终端，或 Ctrl-V 粘贴剪贴板截图来附加图片。Cmd-V 只能粘贴文字，复制的图片要用 Ctrl-V；粘贴的 `data:image/…` 链接（Google 图片“复制图片地址”得到的就是它）也会作为图片附加。
+- 用 `@shot.png`、把文件拖进终端，或 Ctrl-V（Windows Terminal 中用 Alt-V）粘贴剪贴板截图来附加图片。Cmd-V 只能粘贴文字，复制的图片要用 Ctrl-V；粘贴的 `data:image/…` 链接（Google 图片“复制图片地址”得到的就是它）也会作为图片附加。
 - `/rewind` 把文件、对话或两者恢复到某条消息之前，不需要 git。Shell 命令造成的改动不在范围内。
 - 其他设置都在 `/settings`：主题、工具输出、权限、目录、信任、语言、思考与推理强度、压缩。`/help` 列出所有命令。
 

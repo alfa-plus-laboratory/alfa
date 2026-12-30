@@ -209,7 +209,7 @@ Three settings that are easy to miss, as they are written in `config.json`:
 Ask alfa what it may do right now, and it looks: which mode holds, whether the sandbox is on,
 which folders are open to it.
 
-For a host in your SSH configuration, ask “inspect pc1, then test the connection with true”.
+For a host in your SSH configuration (not on Windows yet), ask “inspect pc1, then test the connection with true”.
 alfa uses your own OpenSSH with its configuration, keys and agent. The first connection to
 each host asks: Enter or y for one call, s for every call to that host in this conversation,
 subagents included. In `auto` the silent check decides instead, and in `bypass` nothing does.
@@ -412,7 +412,8 @@ folder that a command goes through. A `*` in a name counts if it could stand for
 
 `//` starts an absolute path, `~/` is the home directory, other paths belong to the workspace,
 with the patterns of .gitignore. `secrets/**` is about the folder `secrets` as well, and
-`app/[id]/page.tsx` about the folder of that name.
+`app/[id]/page.tsx` about the folder of that name. On Windows `//c/Users/**`, `C:/Users/**` and
+`C:\Users\**` are on drive C, `//**` is on any drive, and `//Users/**` on the current one.
 
 **Sites.** `WebFetch(domain:…)` is one host, `*.example.com` those below it. A redirect to a site
 is checked like the site. Commands have rules of their own, such as `Bash(curl *)`.
@@ -428,6 +429,26 @@ allows. Only an SSH host can be allowed for the session.
 
 In `auto` nothing is said about what passed. A call that is blocked shows with its reason;
 alfa reads the same reason and tries something safer, or asks you.
+
+## On Windows
+
+Commands run in the bash of [Git for Windows](https://gitforwindows.org), which alfa finds by its
+usual folders and by the `git` on your `PATH`; `ALFA_SHELL` names another one. Without a bash they
+run in PowerShell or cmd. alfa can't read those lines, so it asks about every command, and `plan`
+and `-p` run none.
+
+- Paths such as `C:/repo/a.ts` and `/c/repo/a.ts` are the same file for a rule. A folder of another
+  computer (`//server/share`) is asked about before anything looks at it, because Windows signs in
+  to that computer with your account.
+- Stopping a command ends the shell and what it runs directly. A program that was started through
+  a pipe or an npm script may go on, and then alfa says so. Look at the port or the Task Manager.
+- Of a pipe only the last exit code is reported.
+- Output that is not UTF-8, as many programs write it in Chinese and Japanese Windows, comes out
+  garbled. For Python `PYTHONUTF8=1` in front of the command helps.
+- Python and shell files are not checked for syntax errors after an edit.
+- There is no sandbox and no ssh tool. Inside WSL both work, as on Linux.
+- An MCP server that starts with `npx` or another `.cmd` can't have `&`, `%`, `^`, `|`, `<`, `>` or
+  `"` in its arguments. Put such a value into `env`, or start `node` with the server's script.
 
 ## Prompt cache
 

@@ -9,7 +9,7 @@ alfa -p "Which tests cover the parser?"
 git diff | alfa -p "Review this" --output-format json
 ```
 
-- `text` (default): the final answer on stdout and nothing else. In a pipe or a file it comes in one piece when the run is over, on a terminal while the model writes it. Tool calls, notes, errors and what the model says before a tool call go to stderr. A run stopped with Ctrl-C or SIGTERM writes the answer as far as it had come.
+- `text` (default): the final answer on stdout and nothing else. In a pipe or a file it comes in one piece when the run is over, on a terminal while the model writes it. Tool calls, notes, errors and what the model says before a tool call go to stderr. A run stopped with Ctrl-C or SIGTERM (not on Windows, where that ends it at once) writes the answer as far as it had come.
 - `json`: one line, the `result` line described below.
 - `stream-json`: every step as a line, then the result.
 
@@ -42,7 +42,7 @@ Both directions are JSON, one object per line, in the shapes of Claude Code's `s
 - The `permissions` are rules as in `config.json`, and hold in every mode, `bypassPermissions` included. In a shell line a rule is matched on the plain text, as a guardrail; a program can open any file and start any other, and the border against that is a sandbox around alfa. [Your own rules](terminal.md#your-own-rules) says what they cover. One that can't be read or could never apply is answered with an error that names it.
 - `{"type":"control_response",…}`: the answer to a request of alfa's.
 
-When stdin closes, the running turn is finished and the process ends. SIGTERM stops the turn first. Both still write its result.
+When stdin closes, the running turn is finished and the process ends. SIGTERM stops the turn first. Both still write its result. Windows has no SIGTERM: ending the process there loses the result and leaves background commands running, so send `interrupt` and close stdin.
 
 ### Lines out
 

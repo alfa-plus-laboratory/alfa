@@ -30,6 +30,8 @@ curl -fsSL https://github.com/alfa-plus-laboratory/alfa/releases/latest/download
 irm https://github.com/alfa-plus-laboratory/alfa/releases/latest/download/install.ps1 | iex
 ```
 
+On Windows install [Git for Windows](https://gitforwindows.org) as well: alfa runs commands in its bash, and without it asks about every one. [What else is different there](docs/terminal.md#on-windows).
+
 The installer downloads the compressed binary for your platform and verifies its SHA-256 checksum before unpacking it. It installs to `~/.local/bin` on macOS/Linux or `%LOCALAPPDATA%\Programs\alfa` on Windows. If that directory is missing from `PATH`, follow the command printed by the installer; it does not change your shell configuration or environment variables automatically. Then run `alfa` to set up your model.
 
 You can also download a binary, raw or as `.gz`, and its checksum from [Releases](https://github.com/alfa-plus-laboratory/alfa/releases/latest).
@@ -87,11 +89,11 @@ The conversation goes into the terminal's own scrollback: answers, errors, appro
 
 While it works, the line above the input shows what it's doing and for how long; the rows below it show the plan's progress, subagents and background commands. The footer shows how full the context is, how much of the prompt came from the provider's cache, the tokens spent and the output speed.
 
-- Enter sends. While alfa works, it sees your message at its next step. Ctrl-J / Alt-Enter inserts a newline.
+- Enter sends. While alfa works, it sees your message at its next step. Ctrl-J / Alt-Enter inserts a newline (in Windows Terminal Ctrl-J).
 - Esc interrupts. Ctrl-C clears or interrupts; twice on empty input exits. Ctrl-D exits.
 - `/rewind` puts files, the conversation, or both back to before one of your messages. It needs no git. Changes made by shell commands are not covered.
 - Shift-Tab cycles permission modes; Ctrl-L redraws the terminal. Type `@` to complete workspace paths; `/help` lists commands.
-- Attach images with `@shot.png`, by dragging a file into the terminal, or with Ctrl-V for a clipboard screenshot. Cmd-V pastes text only, so a copied image needs Ctrl-V; a pasted `data:image/…` URL (what "Copy image address" gives on Google Images) is attached too.
+- Attach images with `@shot.png`, by dragging a file into the terminal, or with Ctrl-V (in Windows Terminal Alt-V) for a clipboard screenshot. Cmd-V pastes text only, so a copied image needs Ctrl-V; a pasted `data:image/…` URL (what "Copy image address" gives on Google Images) is attached too.
 - `/settings` has everything else: theme, tool output, permissions, folders, trust, language, thinking and effort, compaction.
 
 More in the [guide to the terminal](docs/terminal.md).
