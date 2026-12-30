@@ -82,11 +82,15 @@ type Args = z.infer<typeof Parameters>
 
 /** What to know about this machine's shell. In front: a restriction read after the examples comes too late */
 function shellNote(): string {
+  const shell = resolveShell()
   // Only we know this, because we chose the shell. A model saw `taskkill /F /PID 1234` fail
   // for a reason that had nothing to do with what it wrote, and tried one rewording after another
   if (process.platform === "win32") {
     return `This is git-bash on Windows. It turns an argument that starts with a slash into a path, so \`taskkill /F /PID 1234\` fails. Put \`MSYS_NO_PATHCONV=1\` in front of a command with such arguments. Write paths with forward slashes or in quotes, and /dev/null, never nul. Of a pipe only the last command's exit code is reported: put \`set -o pipefail;\` in front when it counts. To stop something you started in the background, use ${callHint("job")}.\n\n`
   }
+  // ★ The tool is called bash, and the model writes for one. Short, because the list for a small window has these too
+  if (shell.label === "zsh") return "This is zsh: quote * and ?, $x stays one word, no == in [ ], status and path are taken.\n\n"
+  if (process.platform === "darwin" && shell.file === "/bin/bash") return "This bash is 3.2: no mapfile, declare -A or ${x^^}.\n\n"
   return ""
 }
 

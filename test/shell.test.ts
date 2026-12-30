@@ -8,6 +8,7 @@
  * and they are exactly why the whole bash tool broke on Windows last time.
  */
 import { describe, expect, test } from "bun:test"
+import { join } from "node:path"
 import { resolveShell } from "../src/env/shell.ts"
 
 /**
@@ -59,6 +60,13 @@ describe("POSIX", () => {
   test("the command is wrapped as a single -c argument", () => {
     expect(resolveShell({ platform: "linux", env: {} }).argsFor("ls -la | wc -l")).toEqual(["-c", "ls -la | wc -l"])
   })
+})
+
+test.skipIf(process.platform === "win32")("★ the model is told what zsh reads differently, because the tool is called bash", () => {
+  const told = (SHELL: string) => Bun.spawnSync([process.execPath, "-e", `const { BashTool } = await import(${JSON.stringify(join(import.meta.dir, "../src/tool/bash.ts"))}); console.log(BashTool.description(), BashTool.compact.description())`], { env: { ...process.env, SHELL } }).stdout.toString()
+  expect(told("/bin/zsh").match(/This is zsh/g)).toHaveLength(2)
+  expect(told("/opt/bin/bash")).not.toMatch(/zsh|3\.2/)
+  if (process.platform === "darwin") expect(told("/usr/local/bin/fish")).toContain("This bash is 3.2")
 })
 
 describe("Windows", () => {
