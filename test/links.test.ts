@@ -83,7 +83,7 @@ test("★ a link counts under its own name too, for the user's rules and as a fi
     const gate = new PermissionGate(async () => "reject", { root })
     gate.restoreApproved([{ permission: "edit", pattern: "conf/*", action: "allow" }])
     await gate.ask({ permission: "edit", patterns: ["conf/x.txt", "closed/x.txt"] })
-    expect((await tries("acceptEdits", {}, "edit", ".env")).stored).toEqual(["config/*", ".env"])
+    expect((await tries("acceptEdits", {}, "edit", ".env")).stored).toEqual([".env"])
     expect((await tries("bypass", { deny: ["Read(.env)"] }, "read", ".env")).said).toContain('read on ".env" is set to deny')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

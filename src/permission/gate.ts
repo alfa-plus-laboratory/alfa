@@ -379,7 +379,8 @@ export class PermissionGate {
   private lasting(input: AskInput): string[] | undefined {
     const { permission, patterns } = input
     // Next to `.env`, a link, stands the harmless name that it leads to, and that isn't what was asked about
-    if (permission !== "bash") return [...new Set(patterns.flatMap((pattern, at) => (this.isDelicate(permission, pattern) ? [pattern] : at > 0 || permission === "read" ? [] : [narrowAlways(permission, pattern)])))]
+    const onlyDelicate = permission === "read" || (permission === "edit" && this.mode === "acceptEdits")
+    if (permission !== "bash") return [...new Set(patterns.flatMap((pattern, at) => (this.isDelicate(permission, pattern) ? [pattern] : at > 0 || onlyDelicate ? [] : [narrowAlways(permission, pattern)])))]
     const view = this.view(input), left = view ? this.undecided(view) : []
     if (!view?.posix || view.scan.forceAsk || left.length === 0 || left.some((each) => each.away) || this.touchesGuarded(view)) return undefined
     return alwaysRules(view, left, this.root)
