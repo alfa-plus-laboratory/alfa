@@ -344,10 +344,13 @@ class Judge {
   }
 
   private show(word: Word): void {
-    for (const path of this.names(word)) {
+    const paths = this.names(word)
+    for (const [at, path] of paths.entries()) {
       const real = canonicalPath(path)
       this.allowed(path, real)
       this.opens(path, real)
+      // Where the shell puts names in its place the pattern is no file: `cat ../*.md` asked about one called `*.md`
+      if (at === 0 && paths.length > 1) continue
       if (!within(real, this.home) && !ofTheSystem(real)) this.outside.push(real)
     }
   }

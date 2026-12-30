@@ -143,8 +143,8 @@ describe("a day of commands", () => {
   test("★ of the commands that may come with other words, no option that runs a program or reaches elsewhere is covered", async () => {
     for (const [approved, later] of Object.entries({
       "npm run build": ["npm run build --script-shell=./x", "npm run build --prefix ../other", "npm run build -- --out ../x"], "npm test": ["npm test --node-options='-r ./x'", "npm test -w other"], "make build": ["make build SHELL=./x", "make build -f x.mk", "make build --eval='x'", "make build \"deploy\""],
-      "go test ./...": ["go test -toolexec ./x ./...", "go test -exec=./x ./...", "go test -vettool=./x ./...", "go test -C ../x ./..."], "cargo build": ["cargo build --config 'build.rustc-wrapper=\"./x\"'", "cargo build --manifest-path ../x/Cargo.toml"], "pytest": ["pytest -p x", "pytest -c x.ini", "pytest ../other", "pytest --pastebin=all"], "git commit -m x": ["git commit -F notes.txt", "git commit --template=x", "git commit -m two -- ../other/Makefile", `git commit -m "" ${dir}/other/Makefile`, "git commit -mfoom ../other/Makefile"],
-      "git add src/a.ts": ["git add ../other/Makefile", `git add ${dir}/other/Makefile`, `git add ${ROOT}/../other`, "git add ~/x"],
+      "go test ./...": ["go test -toolexec ./x ./...", "go test -exec=./x ./...", "go test -vettool=./x ./...", "go test -C ../x ./..."], "cargo build": ["cargo build --config 'build.rustc-wrapper=\"./x\"'", "cargo build --manifest-path ../x/Cargo.toml"], "pytest": ["pytest -p x", "pytest -c x.ini", "pytest ../other", "pytest --pastebin=all"], "git commit -m x": ["git commit -F notes.txt", "git commit --template=x", "git commit -m two -- ../other/Makefile", `git commit -m "" ${dir}/other/Makefile`, "git commit -mfoom ../other/Makefile", "git commit -m x :/other"],
+      "git add src/a.ts": ["git add ../other/Makefile", `git add ${dir}/other/Makefile`, `git add ${ROOT}/../other`, "git add ~/x", "git add :/", "git add ':(top)other/x.ts'"],
     })) expect([approved, (await askedAfter(approved, later)).filter(([, asked]) => !asked)]).toEqual([approved, []])
   })
 
