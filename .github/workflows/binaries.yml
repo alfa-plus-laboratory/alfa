@@ -74,3 +74,9 @@ jobs:
 
       - name: Install it with this platform's install script
         run: bun script/smoke-install.ts dist
+
+      # ci.yml runs the whole suite on Linux and macOS, and much of it needs a POSIX system. These
+      # files don't, and the first one is about Windows alone
+      - name: Tests on Windows
+        if: matrix.target == 'windows-x64'
+        run: bun test ./test/windows.test.ts ./test/shell.test.ts ./test/shell-parse.test.ts ./test/keys.test.ts ./test/width.test.ts ./test/markdown.test.ts ./test/edit-replace.test.ts
